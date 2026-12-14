@@ -4,6 +4,11 @@
       "id": "codex",
       "module": "../apps/server/src/agents/codex-runner.ts",
       "export": "CodexAdapter"
+    },
+    {
+      "id": "claude",
+      "module": "../apps/server/src/agents/claude-runner.ts",
+      "export": "ClaudeAdapter"
     }
   ],
   "skills": [
@@ -11,6 +16,16 @@
       "id": "video-talkcraft",
       "module": "../apps/server/src/skills/talkcraft.ts",
       "export": "TalkcraftAdapter"
+    },
+    {
+      "id": "video-shotcraft",
+      "module": "../apps/server/src/skills/shotcraft.ts",
+      "export": "ShotcraftAdapter"
+    },
+    {
+      "id": "table-video",
+      "module": "../apps/server/src/skills/table-video.ts",
+      "export": "TableVideoAdapter"
     }
   ],
   "renderer": {
