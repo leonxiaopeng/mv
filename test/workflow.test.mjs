@@ -221,6 +221,16 @@ test('Agent 连续提问、重启等待、重复回答保护及继续制作',asy
  assert.equal(store.messages(p.id).filter(message=>message.role==='user').length,2);
  assert.equal(store.jobs(p.id).filter(job=>job.stage==='storyboard').length,0);
 });
+test('不同 Skill 的交互使用同一协议',async t=>{
+ for(const [skillId,type] of [['alternative','question'],['another-skill','revision_request']]){
+  const {w,store,p,agent,skill}=await setup(t);
+  w.skills[skillId]={...skill,id:skillId};
+  const project=store.get(p.id);project.config.plan.skill=skillId;store.save(project);
+  agent.execute=async(task,ctx)=>task.stage==='plan'?{workDir:ctx.cwd,interaction:{type,interactionId:skillId,question:'请确认风格',artifactRefs:[]}}:{workDir:ctx.cwd};
+  await toPlanReview(w,p);
+  const item=store.interactions(p.id)[0];assert.equal(item.type,type);assert.equal(item.status,'pending');
+ }
+});
 test('运行中用户消息排队并在当前任务结束后交给 Agent',async t=>{
  const {w,store,p,agent}=await setup(t);
  let release;const gate=new Promise(resolve=>{release=resolve});
@@ -238,6 +248,19 @@ test('运行中用户消息排队并在当前任务结束后交给 Agent',async 
  assert.ok(store.jobs(p.id).some(job=>job.stage==='conversation'),JSON.stringify(store.jobs(p.id).map(job=>({stage:job.stage,status:job.status}))));
  await w.tick();assert.equal(chatSeen,true);
  assert.equal(store.get(p.id).status,'PLAN_REVIEW');
+});
+test('对话执行中收到的第二条消息会自动排入下一轮',async t=>{
+ const {w,store,p,agent}=await setup(t);
+ let release,entered;const gate=new Promise(resolve=>{release=resolve}),started=new Promise(resolve=>{entered=resolve});
+ let chats=0;
+ agent.execute=async(task)=>{if(task.stage==='conversation'){chats++;if(chats===1){entered();await gate}return {workDir:'',summary:'收到'}}return {workDir:''}};
+ w.postMessage(p.id,'第一条');const first=w.tick();await started;
+ w.postMessage(p.id,'第二条');release();await first;
+ assert.equal(store.messages(p.id).find(message=>message.text==='第二条').status,'queued');
+ await w.tick();
+ assert.equal(chats,2);
+ assert.equal(store.messages(p.id).find(message=>message.text==='第二条').status,'delivered');
+ assert.equal(store.get(p.id).status,'CREATED');
 });
 test('重启恢复运行中的任务',async t=>{
  const {w,store,p}=await setup(t);

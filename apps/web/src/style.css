@@ -137,3 +137,30 @@ button.link{background:none;color:#80b3ff;padding:2px 0;font-weight:400;text-ali
 .candidate-body button{margin-top:4px}
 .candidate-body a{font-size:10px}
 @media(max-width:1280px){.analysis-grid{grid-template-columns:1fr}.analysis-review .sticky{position:static}}
+
+/* Keep the application shell's semantic element styles out of nested workspaces. */
+.creative-analysis .analysis-main{display:block;min-width:0;min-height:0}
+.creative-analysis .analysis-side,.creative-analysis .analysis-review{padding:0;border:0;background:transparent}
+.creative-analysis .panel{min-width:0;margin:0 0 16px;overflow-wrap:anywhere}
+.creative-analysis .plan-card,.creative-analysis .need-row,.creative-analysis .candidate{width:100%;max-width:none}
+.creative-analysis .plan-card{padding:12px 14px;border:1px solid var(--line);border-radius:7px;background:#121820}
+.creative-analysis .candidate{padding:0}
+.creative-analysis .plan-card>header,.creative-analysis .need-row>header{padding:0;border:0;background:transparent;justify-content:flex-start}
+.creative-analysis .plan-card>header>span,.creative-analysis .need-row>header>span{display:inline}
+.creative-analysis .asset-grid,.creative-analysis .candidate-grid{min-width:0}
+.creative-analysis .analysis-head>div:first-child{min-width:0;overflow-wrap:anywhere}
+.creative-analysis .analysis-meta{flex-shrink:0}
+.creative-analysis .field-label select,.creative-analysis input[type=file]{min-width:0;max-width:100%}
+.agent-conversation{min-width:0;overflow-wrap:anywhere}
+.conversation-history{display:flex;flex-direction:column;gap:8px;max-height:360px;overflow:auto}
+.conversation-message,.conversation-request{padding:10px 12px;border:1px solid var(--line);border-radius:6px;background:#121820}
+.conversation-message p,.conversation-request p{margin:5px 0;white-space:pre-wrap;overflow-wrap:anywhere}
+.conversation-message small{font-size:10px}
+.conversation-request{margin-top:12px;border-color:#596783}
+.conversation-request label{display:flex;align-items:flex-start;gap:8px;margin:8px 0}
+.conversation-request input[type=checkbox],.conversation-request input[type=radio]{width:auto;margin:3px 0 0;flex:none}
+.conversation-compose{display:flex;align-items:flex-end;gap:10px;margin-top:12px}
+.conversation-compose textarea{margin:0;min-height:70px}
+.conversation-compose button{flex:none}
+@media(max-width:1550px){.analysis-grid{grid-template-columns:1fr}.analysis-review .sticky{position:static}}
+@media(max-width:760px){.analysis-head{flex-direction:column}.analysis-meta{align-items:flex-start;flex-direction:row;flex-wrap:wrap}.conversation-compose{display:block}.conversation-compose button{margin-top:8px}}

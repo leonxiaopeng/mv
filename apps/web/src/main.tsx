@@ -4,7 +4,7 @@ import {api} from './api/client';
 import {CreateProject} from './pages/CreateProject';
 import {ProjectReview} from './pages/ProjectReview';
 import './style.css';
-const statusGroups:[string,string[]][]=[['待你审核',['PLAN_REVIEW','DELIVERY_REVIEW']],['制作中',['ANALYZING','PLANNING','PRODUCTION']],['已完成',['COMPLETED']],['需要处理',['FAILED','CREATED','REVISION_REQUIRED']]];
+const statusGroups:[string,string[]][]=[['待你审核',['PLAN_REVIEW','DELIVERY_REVIEW','WAITING_INPUT']],['制作中',['ANALYZING','PLANNING','PRODUCTION']],['已完成',['COMPLETED']],['需要处理',['FAILED','CREATED','REVISION_REQUIRED']]];
 function ProjectNav({projects,selected,onSelect}:{projects:any[],selected:string|null,onSelect:(id:string)=>void}){
  const groups=statusGroups.map(([name,statuses])=>({name,items:projects.filter(project=>statuses.includes(project.status))}));
  return <nav className="project-nav">{groups.filter(group=>group.items.length).map(group=><section key={group.name}><h3>{group.name}<span>{group.items.length}</span></h3>{group.items.map(project=><button key={project.id} className={'project-nav-item '+(selected===project.id?'active':'')} onClick={()=>onSelect(project.id)}><strong>{project.title}</strong><small>{project.status} · {(project.assets||[]).length} 个素材</small></button>)}</section>)}</nav>;

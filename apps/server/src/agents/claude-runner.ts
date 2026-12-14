@@ -49,8 +49,10 @@ export class ClaudeAdapter {
   // outside it, so grant read access explicitly (writes stay denied by the sandbox).
   for(const dir of ctx.readDirs||[])args.push('--add-dir',dir);
   if(task.model)args.push('--model',task.model);
-  const output=await run('/usr/bin/sandbox-exec',args,{...ctx,input:ctx.prompt});
-  assertClaudeResult(output);
-  return {workDir:ctx.cwd};
+  const protocol='\n需要用户输入时，结束本轮并最终只输出 JSON：{"interaction":{"type":"question|choice|approval|revision_request","interactionId":"新 UUID","question":"问题","options":[],"artifactRefs":[]},"summary":"进度"}。不要自行回答或批准。';
+  const output=await run('/usr/bin/sandbox-exec',args,{...ctx,input:ctx.prompt+protocol});
+  const result=assertClaudeResult(output);
+  const final=String(result.result||'').trim();let parsed:any;try{parsed=JSON.parse(final.replace(/^```(?:json)?\s*|\s*```$/g,''))}catch{}
+  return {workDir:ctx.cwd,summary:parsed?.summary||(!parsed?.interaction?final:undefined),interaction:parsed?.interaction};
  }
 }

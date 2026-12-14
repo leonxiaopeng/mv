@@ -149,6 +149,8 @@ export class Workflow {
   for(const id of order)if(project.checkpoints?.[id])project.checkpoints[id]={...project.checkpoints[id],status:'pending',approvedHash:undefined,invalidatedAt:new Date().toISOString()};
  }
  retry(id){return this.store.transaction(()=>{const project=this.store.get(id);assert(project.status==='FAILED','只有失败任务可以重试');const failed=this.store.jobs(id).filter((job:any)=>job.status==='failed').at(-1);const extra=failed?.sceneId?{sceneId:failed.sceneId,repairOnly:failed.repairOnly}:failed?.targetSceneId?{targetSceneId:failed.targetSceneId}:{};return this.enqueue(project,project.failedStage,{...extra,...(failed?{resumeFromJobId:failed.id,resumeError:failed.error}:{})})})}
+ postMessage(id,text){return this.store.transaction(()=>{const project=this.store.get(id);assert(typeof text==='string'&&text.trim(),'消息不能为空');const value=this.store.message({id:randomUUID(),projectId:id,taskId:this.current?.project===id?this.current.id:null,role:'user',text:text.trim(),status:'queued',createdAt:new Date().toISOString()});if(!this.store.jobs(id).some((job:any)=>['queued','running','waiting'].includes(job.status)))this.enqueue(project,'conversation',{previousStatus:project.status});return value})}
+ answerInteraction(id,interactionId,version,answer){return this.store.transaction(()=>{const project=this.store.get(id),item=this.store.getInteraction(interactionId);assert(item&&item.projectId===id,'交互请求不存在');assert(item.status==='pending'&&item.version===version,'问题已回答或版本已变化，请刷新页面');const job=this.store.jobs(id).find((entry:any)=>entry.id===item.taskId);assert(job?.status==='waiting'&&project.status==='WAITING_INPUT','对应任务已失效，请刷新页面');assert(typeof answer==='string'||Array.isArray(answer),'回答格式无效');const values=Array.isArray(answer)?answer:[answer];assert(values.length>0&&values.every(v=>typeof v==='string'&&v.trim()),'回答不能为空');if(item.type==='choice')assert(values.every(v=>item.options?.some((option:any)=>option.value===v))&&(!item.multiple||values.length>0)&&(item.multiple||values.length===1),'选项无效');if(item.type==='approval')assert(values.length===1&&['approve','reject'].includes(values[0]),'审核回答必须为 approve 或 reject');item.status='answered';item.answer=answer;item.updatedAt=new Date().toISOString();this.store.interaction(item);this.store.message({id:randomUUID(),projectId:id,taskId:job.id,interactionId,role:'user',text:values.join('、'),createdAt:item.updatedAt});job.status='completed';this.store.job(job);project.status=job.previousStatus||project.status;this.store.save(project);return this.enqueue(project,job.stage,{sceneId:job.sceneId,targetSceneId:job.targetSceneId,repairOnly:job.repairOnly,previousStatus:job.previousStatus,resumeFromJobId:job.id,interactionAnswer:{interactionId,answer},sessionId:job.sessionId})})}
  editorFor(project:any){return Object.values(this.editors).find((editor:any)=>editor.forSkills?.includes(project.config?.production?.skill)) as any}
  saveEditor(id:string,editor:any,token:string,project:any){
   return this.store.transaction(()=>{
@@ -172,7 +174,7 @@ export class Workflow {
   const job=this.current;
   if(job?.project===id)this.abort?.abort();
   else this.store.transaction(()=>{
-   for(const queued of this.store.jobs(id).filter((entry:any)=>entry.status==='queued')){queued.status='cancelled';this.store.job(queued);const project=this.store.get(id);project.status='FAILED';project.failedStage=queued.stage;project.error='用户取消';this.store.save(project)}
+   for(const queued of this.store.jobs(id).filter((entry:any)=>['queued','waiting'].includes(entry.status))){queued.status='cancelled';this.store.job(queued);const project=this.store.get(id);project.status='FAILED';project.failedStage=queued.stage;project.error='用户取消';this.store.save(project);for(const item of this.store.interactions(id).filter((item:any)=>item.taskId===queued.id&&item.status==='pending'))this.store.interaction({...item,status:'invalidated',updatedAt:new Date().toISOString()})}
   });
  }
  async tick(){
@@ -236,6 +238,19 @@ export class Workflow {
     job.status='completed';this.store.job(job);this.store.save(project);return;
    }
 
+   if(job.stage==='conversation'){
+    const config=project.config.plan,agent=this.agents[config.agent];
+    const messages=this.store.messages(project.id);
+    const prompt=`你正在与视频项目用户对话。项目：${project.title}。当前状态：${project.status}。历史对话：${JSON.stringify(messages)}。请回复用户最新消息。需要用户进一步决定时，按统一交互协议输出请求。`;
+    if(resumeDir&&existsSync(resumeDir))await cp(resumeDir,cwd,{recursive:true,force:true});
+    const result=await agent.execute({id:job.id,stage:'conversation',brief:project.brief,model:config.model,sessionId:job.sessionId,interactionAnswer:job.interactionAnswer},{cwd,prompt,onLog,signal:this.abort.signal});
+    for(const message of messages.filter((entry:any)=>entry.status==='queued'))this.store.updateMessage({...message,status:'delivered',taskId:job.id});
+    if(result?.interaction){this.pauseForInteraction(project,job,result.interaction,result.sessionId);return}
+    this.store.message({id:randomUUID(),projectId:project.id,taskId:job.id,role:'agent',text:result?.summary||log||'已收到消息',createdAt:new Date().toISOString()});
+    project.status=job.previousStatus||project.status;this.store.save(project);
+    job.status='completed';return;
+   }
+
    // —— creative stages ——
    // The plan gates storyboard and production; the storyboard checkpoint gates
    // production. Both approvals are bound to the exact revision hash.
@@ -293,14 +308,17 @@ export class Workflow {
     sourceFolder:project.sourceFolder,approvedPlan:focusedPlan,
     approvedStoryboard:focus?{...project.revisions.storyboard.artifact,scenes:[focus]}:project.revisions.storyboard?.artifact,
     feedback:focus?project.feedback.filter((entry:any)=>entry.sceneId===focus.id):project.feedback,
-    model:config.model,
+    model:config.model,conversation:this.store.messages(project.id),interactionAnswer:job.interactionAnswer,sessionId:job.sessionId,
    };
-   const prompt=(await skill.prepareTask(task))+(job.resumeFromJobId?`\n这是失败任务的继续执行。工作目录保留了上次运行的文件，请在现有进度上修复并完成当前阶段；上次错误：${job.resumeError||'未知错误'}。`:'');
+   const prompt=(await skill.prepareTask(task))+(job.resumeFromJobId?`\n这是当前任务的继续执行。工作目录保留了上次运行的文件，请在现有进度上完成当前阶段。${job.resumeError?'上次错误：'+job.resumeError+'。':''}`:'')+`\n平台对话历史与用户回答：${JSON.stringify(task.conversation)}。如需用户输入，按统一交互协议提出问题，不要自行越过审核。`;
    const readDirs=typeof skill.readDirs==='function'?await skill.readDirs():undefined;
    const transcriptPath=path.join(cwd,'agent-transcript.log');let transcript='';
    const appendLog=(text:string)=>{transcript=(transcript+text).slice(-2_000_000);onLog(text)};
-   await agent.execute(task,{cwd,prompt,onLog:appendLog,signal:this.abort.signal,readDirs});
+   const agentResult=await agent.execute(task,{cwd,prompt,onLog:appendLog,signal:this.abort.signal,readDirs});
+   for(const message of task.conversation.filter((entry:any)=>entry.status==='queued'))this.store.updateMessage({...message,status:'delivered',taskId:job.id});
    await writeFile(transcriptPath,transcript);
+   if(agentResult?.summary)this.store.message({id:randomUUID(),projectId:project.id,taskId:job.id,role:'agent',text:agentResult.summary,createdAt:new Date().toISOString()});
+   if(agentResult?.interaction){this.pauseForInteraction(project,job,agentResult.interaction,agentResult.sessionId);return}
 
    if(job.stage==='plan'){
     const raw=await this.readPlanFile(cwd);
@@ -324,9 +342,12 @@ export class Workflow {
      if(!id||!knownRecipes.has(id))fakeCards.push(`${scene.id}: ${id||'（未写 ID）'}`);
     }
     assert(!fakeCards.length,`创作方案引用了不存在的动效配方（${motionFamilies.join('+')}）：${fakeCards.join('、')}。请先实际读取卡片文件，只写真实存在的 ID`);
-    const reads=observedReads(transcript);
+    const reads=observedReads(transcript,cwd);
     const roots=[...(typeof skill.readDirs==='function'?await skill.readDirs():[]),cwd];
-    const evidence=verifySkillSources({claimed:plan.skillSources,observed:reads.paths.length?reads.paths:undefined,roots});
+    // 区分已观察到的读取、未观察到读取和执行器没有可解析记录。
+    // 日志不完整时只标注未核实，不能据此断定 Agent 没有读取文件。
+    const observed=reads.paths.length?reads.paths:reads.toolEvents>0?[]:undefined;
+    const evidence=verifySkillSources({claimed:plan.skillSources,observed,roots});
     project.assetManifest=mergePlanInferences(project.assetManifest,plan,{transcript,planHash:hash(plan)});
     await this.refreshAssetManifestFile(project,projectDir);
     project.revisions.plan={plan,evidence,transcript:transcript.slice(-40_000),cwd,jobId:job.id,hash:hash(plan),provenance:{agentId:agent.id,skillId:skill.id},assetManifestHash:hash(project.assetManifest),createdAt:new Date().toISOString()};
@@ -389,7 +410,19 @@ export class Workflow {
    const project=this.store.get(job.project);
    project.status='FAILED';project.failedStage=job.stage;project.error=e.message;this.store.save(project);
    job.status='failed';job.error=e.message;
-  }finally{job.log=log;job.finishedAt=new Date().toISOString();this.store.job(job);this.current=null;this.busy=false}
+  }finally{job.log=log;job.finishedAt=new Date().toISOString();this.store.job(job);this.current=null;this.busy=false;
+   if(job.status!=='waiting'&&this.store.messages(job.project).some((message:any)=>message.role==='user'&&message.status==='queued')&&!this.store.jobs(job.project).some((entry:any)=>['queued','running','waiting'].includes(entry.status))){const current=this.store.get(job.project);this.enqueue(current,'conversation',{previousStatus:current.status})}
+  }
+ }
+ pauseForInteraction(project:any,job:any,input:any,sessionId?:string){
+  assert(['question','choice','approval','revision_request'].includes(input?.type),'Agent 交互类型无效');
+  assert(typeof input.interactionId==='string'&&input.interactionId.trim(),'Agent 交互缺少 interactionId');
+  assert(!this.store.getInteraction(input.interactionId),'交互 ID 重复');
+  const question=String(input.question||'').trim();assert(question||['approval','revision_request'].includes(input.type),'Agent 交互缺少问题');
+  const options=input.type==='choice'?input.options:[];if(input.type==='choice')assert(Array.isArray(options)&&options.length>0&&options.every((v:any)=>typeof v.label==='string'&&typeof v.value==='string'),'交互选项无效');
+  const now=new Date().toISOString();const item={projectId:project.id,taskId:job.id,interactionId:input.interactionId,stage:job.stage,type:input.type,question,options,artifactRefs:Array.isArray(input.artifactRefs)?input.artifactRefs:[],multiple:Boolean(input.multiple),status:'pending',version:randomUUID(),createdAt:now,updatedAt:now};
+  this.store.interaction(item);this.store.message({id:randomUUID(),projectId:project.id,taskId:job.id,interactionId:item.interactionId,role:'agent',text:question||'请审核关联产物',createdAt:now});
+  job.status='waiting';job.sessionId=sessionId;job.previousStatus=project.status;this.store.job(job);project.status='WAITING_INPUT';this.store.save(project);
  }
  async readPlanFile(cwd:string){
   try{return JSON.parse(await readFile(path.join(cwd,'creative-plan.json'),'utf8'))}
