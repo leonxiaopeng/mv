@@ -59,7 +59,7 @@ export function ProjectReview({project:p,action,openEditor,capabilities}:{projec
    {revision&&<StyleAndEditor project={p} revision={revision} action={action} openEditor={openEditor} canReview={p.checkpoints?.storyboard?.status==='pending'||p.checkpoints?.delivery?.status==='pending'}/>}
    {!talkcraft&&revision&&scene?<MotionLibrary project={p} scene={scene} action={action}/>:null}
   </>}
-  <div className="actions">{p.status==='FAILED'&&<button onClick={()=>action('retry')}>重试任务</button>}{generating&&<button onClick={()=>action('cancel')}>取消任务</button>}{p.outputJob&&<a href={`/media/${p.id}/final`} download="final.mp4">下载高清 MP4</a>}</div>
+  <div className="actions">{p.status==='FAILED'&&<button onClick={()=>action('retry')}>从当前进度重试</button>}{generating&&<button onClick={()=>action('cancel')}>取消任务</button>}{p.outputJob&&<a href={`/media/${p.id}/final`} download="final.mp4">下载高清 MP4</a>}</div>
   <Assets project={p}/>
   <details className="panel"><summary>素材清单与分析结果</summary><pre>{JSON.stringify(p.assetManifest||p.analysis,null,2)}</pre></details>
   <details className="panel" open><summary>实时任务日志</summary>{(p.jobs||[]).map((job:any)=><div key={job.id}><h3>{job.stage} · {job.status}</h3><pre>{job.log}{job.error}</pre></div>)}</details>

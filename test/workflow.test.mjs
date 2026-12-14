@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,mkdir,writeFile,rm} from 'node:fs/promises';
+import {mkdtemp,mkdir,readFile,writeFile,rm} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {Store} from '../apps/server/src/database/store.ts';
@@ -178,6 +178,25 @@ test('无效输出失败后可重试',async t=>{
  assert.equal(store.get(p.id).status,'FAILED');
  agent.execute=original;w.retry(p.id);await w.tick();
  assert.equal(store.get(p.id).status,'PRODUCTION');
+});
+test('重试沿用失败任务的工作目录和阶段',async t=>{
+ const {w,store,p,agent}=await setup(t);
+ let attempts=0;
+ agent.execute=async(task,ctx)=>{
+  if(task.stage!=='plan')return {workDir:ctx.cwd};
+  attempts++;
+  if(attempts===1){await writeFile(path.join(ctx.cwd,'draft.txt'),'已完成的草稿');throw Error('规划中断')}
+  assert.equal(await readFile(path.join(ctx.cwd,'draft.txt'),'utf8'),'已完成的草稿');
+  assert.match(ctx.prompt,/规划中断/);
+  await writeFile(path.join(ctx.cwd,'creative-plan.json'),JSON.stringify(plan()));
+  return {workDir:ctx.cwd};
+ };
+ await toPlanReview(w,p);
+ assert.equal(store.get(p.id).status,'FAILED');
+ w.retry(p.id);await w.tick();
+ assert.equal(store.get(p.id).status,'PLAN_REVIEW');
+ assert.equal(attempts,2);
+ assert.equal(store.jobs(p.id).filter(job=>job.stage==='analysis').length,1);
 });
 test('重启恢复运行中的任务',async t=>{
  const {w,store,p}=await setup(t);

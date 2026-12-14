@@ -1,7 +1,7 @@
 import {randomUUID} from 'node:crypto';
 import {mkdir,cp,writeFile,readFile,rm} from 'node:fs/promises';
 import path from 'node:path';
-import {realpathSync,statSync} from 'node:fs';
+import {existsSync,realpathSync,statSync} from 'node:fs';
 import {fileHash} from '../artifacts/collector.ts';
 import {run} from '../agents/process.ts';
 import {relativeAssetPath} from '../../../../packages/shared/src/assets.ts';
@@ -148,7 +148,7 @@ export class Workflow {
   const order=stage==='plan'?['plan','storyboard','delivery']:stage==='storyboard'?['storyboard','delivery']:['delivery'];
   for(const id of order)if(project.checkpoints?.[id])project.checkpoints[id]={...project.checkpoints[id],status:'pending',approvedHash:undefined,invalidatedAt:new Date().toISOString()};
  }
- retry(id){return this.store.transaction(()=>{const project=this.store.get(id);assert(project.status==='FAILED','只有失败任务可以重试');const failed=this.store.jobs(id).filter((job:any)=>job.status==='failed').at(-1);return this.enqueue(project,project.failedStage,failed?.sceneId?{sceneId:failed.sceneId,repairOnly:failed.repairOnly}:failed?.targetSceneId?{targetSceneId:failed.targetSceneId}:{})})}
+ retry(id){return this.store.transaction(()=>{const project=this.store.get(id);assert(project.status==='FAILED','只有失败任务可以重试');const failed=this.store.jobs(id).filter((job:any)=>job.status==='failed').at(-1);const extra=failed?.sceneId?{sceneId:failed.sceneId,repairOnly:failed.repairOnly}:failed?.targetSceneId?{targetSceneId:failed.targetSceneId}:{};return this.enqueue(project,project.failedStage,{...extra,...(failed?{resumeFromJobId:failed.id,resumeError:failed.error}:{})})})}
  editorFor(project:any){return Object.values(this.editors).find((editor:any)=>editor.forSkills?.includes(project.config?.production?.skill)) as any}
  saveEditor(id:string,editor:any,token:string,project:any){
   return this.store.transaction(()=>{
@@ -187,6 +187,7 @@ export class Workflow {
    for(const dir of ['assets','scenes','previews','output','keyframes'])await mkdir(path.join(projectDir,dir),{recursive:true});
    const cwd=path.join(projectDir,'scenes',job.id);
    await rm(cwd,{recursive:true,force:true});await mkdir(cwd,{recursive:true});
+   const resumeDir=job.resumeFromJobId?path.join(projectDir,'scenes',job.resumeFromJobId):null;
 
    if(job.stage==='analysis'){
     project.assetManifest=await this.refreshAssetManifest(project,projectDir);
@@ -273,7 +274,8 @@ export class Workflow {
     for(const item of prior.artifactManifest.artifacts){const target=path.join(cwd,item.path);await mkdir(path.dirname(target),{recursive:true});await cp(path.join(prior.cwd,item.path),target)}
     await writeFile(path.join(cwd,'approved-storyboard.json'),JSON.stringify(project.revisions.storyboard?.artifact||prior.artifact,null,2));
    }
-   if(project.revisions.plan){await writeFile(path.join(cwd,'approved-plan.json'),JSON.stringify(project.revisions.plan.plan,null,2));await writeFile(path.join(cwd,'creative-plan.json'),JSON.stringify(project.revisions.plan.plan,null,2))}
+   if(resumeDir&&existsSync(resumeDir))await cp(resumeDir,cwd,{recursive:true,force:true});
+   if(project.revisions.plan){await writeFile(path.join(cwd,'approved-plan.json'),JSON.stringify(project.revisions.plan.plan,null,2));if(!resumeDir||!existsSync(path.join(cwd,'creative-plan.json')))await writeFile(path.join(cwd,'creative-plan.json'),JSON.stringify(project.revisions.plan.plan,null,2))}
    await mkdir(path.join(cwd,'public/assets'),{recursive:true});
    for(const asset of project.assets){const target=path.join(cwd,'public/assets',relativeAssetPath(asset));await mkdir(path.dirname(target),{recursive:true});await cp(asset.path,target)}
    await this.prepareWorkspace(cwd);
@@ -293,7 +295,7 @@ export class Workflow {
     feedback:focus?project.feedback.filter((entry:any)=>entry.sceneId===focus.id):project.feedback,
     model:config.model,
    };
-   const prompt=await skill.prepareTask(task);
+   const prompt=(await skill.prepareTask(task))+(job.resumeFromJobId?`\n这是失败任务的继续执行。工作目录保留了上次运行的文件，请在现有进度上修复并完成当前阶段；上次错误：${job.resumeError||'未知错误'}。`:'');
    const readDirs=typeof skill.readDirs==='function'?await skill.readDirs():undefined;
    const transcriptPath=path.join(cwd,'agent-transcript.log');let transcript='';
    const appendLog=(text:string)=>{transcript=(transcript+text).slice(-2_000_000);onLog(text)};
