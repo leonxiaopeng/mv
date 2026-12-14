@@ -16,18 +16,31 @@ test('从 stream-json 记录中提取实际读取的文件路径',()=>{
  assert.ok(result.paths.includes('/Users/x/.agents/skills/video-shotcraft/SKILL.md'));
  assert.ok(result.paths.includes('/Users/x/.agents/skills/table-video/SKILL.md'));
 });
-test('识别 Codex shell 引号和 Skill 根目录变量中的读取路径',()=>{
+test('识别引号、变量与 cd 后相对路径的读取，且不把重定向当成读取',()=>{
  const root='/Users/x/.codex/skills/video-talkcraft';
+ const cwd='/Users/x/work/job';
  const transcript=[
   JSON.stringify({type:'item.completed',item:{type:'command_execution',command:`/bin/zsh -lc 'cat ${root}/SKILL.md'`}}),
-  JSON.stringify({type:'item.completed',item:{type:'command_execution',command:`/bin/zsh -c "s=${root}\nsed -n '1,20p' \"$s/references/cinematography.md\"\ncat \"$s/references/cards/strike-and-replace.md\""`}}),
+  // Codex 常把多条命令塞进一个脚本，先 cd 再用相对路径读取。
+  JSON.stringify({type:'item.completed',item:{type:'command_execution',command:`/bin/zsh -c "cd ${root}\nls template/cards | rg 'slow-push|scribble'\nhead -65 references/shot-design.md\ncat references/cards/strike-and-replace.md > /dev/null 2>&1"`}}),
+  JSON.stringify({type:'item.completed',item:{type:'command_execution',command:`/bin/zsh -c "s=${root}\nsed -n '1,20p' \\"$s/references/cinematography.md\\""`}}),
   JSON.stringify({type:'item.completed',item:{type:'command_execution',command:`printf '${root}/references/not-read.md' > plan.json`}}),
+  JSON.stringify({type:'item.completed',item:{type:'command_execution',command:`echo hello > ${root}/references/written-not-read.md`}}),
  ].join('\n');
- const result=observedReads(transcript);
+ const result=observedReads(transcript,cwd);
  assert.ok(result.paths.includes(`${root}/SKILL.md`));
+ assert.ok(result.paths.includes(`${root}/references/shot-design.md`));
  assert.ok(result.paths.includes(`${root}/references/cinematography.md`));
  assert.ok(result.paths.includes(`${root}/references/cards/strike-and-replace.md`));
  assert.ok(!result.paths.includes(`${root}/references/not-read.md`));
+ assert.ok(!result.paths.includes(`${root}/references/written-not-read.md`));
+});
+test('相对路径按任务目录解析，避免遗漏 Skill 之外的素材阅读',()=>{
+ const cwd='/Users/x/work/job';
+ const transcript=JSON.stringify({type:'item.completed',item:{type:'command_execution',command:'/bin/zsh -c "head -30 public/assets/audio/字幕.srt"'}});
+ const result=observedReads(transcript,cwd);
+ assert.ok(result.paths.includes('public/assets/audio/字幕.srt'));
+ assert.ok(result.paths.includes(path.join(cwd,'public/assets/audio/字幕.srt')));
 });
 test('Skill 依据必须真实存在；缺少读取记录时明确标注未记录',async t=>{
  const root=await mkdtemp(path.join(os.tmpdir(),'evidence-'));t.after(()=>rm(root,{recursive:true,force:true}));

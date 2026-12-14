@@ -1,30 +1,124 @@
 import path from 'node:path';
-export async function projectRoutes({req,res,url,parts,store,workflow,json,body}:any){
+import {readFile} from 'node:fs/promises';
+import {planCapabilities} from '../skills/capability-planner.ts';
+import {presets} from '../skills/presets.ts';
+import {assertPreset} from '../skills/presets.ts';
+import {analyzeAsset} from '../assets/analyzer.ts';
+import {assetPath} from '../../../../packages/shared/src/assets.ts';
+
+const publicProject=(project:any,{jobs=[]}={})=>{
+ // The provider-only path of a material record is a controller detail; the UI
+ // only needs the project-relative path and analysis result.
+ const manifest=project.assetManifest?{...project.assetManifest,assets:project.assetManifest.assets.map(({path:_path,...asset}:any)=>asset)}:null;
+ return {...project,assetManifest:manifest,jobs};
+};
+
+// Project-scoped API. Everything user-visible about plans, assets and
+// checkpoints goes through here so the frontend never reads raw project bodies
+// for decisions.
+export async function projectRoutes({req,res,url,parts,store,workflow,json,body,base,skills,editors,providers,registry}:any){
  if(parts[0]!=='api'||parts[1]!=='projects'||!parts[2])return false;
  const id=parts[2],operation=parts.slice(3).join('/');
  if(req.method==='GET'&&operation==='events'){
-  store.get(id);res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache','Connection':'keep-alive'});let last='';const emit=()=>{const value=JSON.stringify({...store.get(id),jobs:store.jobs(id)});if(value!==last){last=value;res.write('data: '+JSON.stringify({changed:true})+'\n\n')}else res.write(': heartbeat\n\n')};emit();const timer=setInterval(emit,1000);req.on('close',()=>clearInterval(timer));return true;
+  store.get(id);
+  res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache','Connection':'keep-alive'});
+  let last='';
+  const emit=()=>{const value=JSON.stringify({...store.get(id),jobs:store.jobs(id)});if(value!==last){last=value;res.write('data: '+JSON.stringify({changed:true})+'\n\n')}else res.write(': heartbeat\n\n')};  emit();const timer=setInterval(emit,1000);req.on('close',()=>clearInterval(timer));return true;
  }
  if(req.method==='GET'){
-  const p=store.get(id);
-  if(operation==='editor/changes'){const editor=workflow.editorFor(p),revision=p.revisions.production||p.revisions.storyboard;json(res,200,editor&&revision?await editor.collectChanges(revision.cwd):[]);return true}
-  if(operation==='workbench'){const editor=workflow.editorFor(p),revision=p.revisions.production||p.revisions.storyboard;json(res,200,revision&&editor?{supported:true,...await editor.checkCompatibility(path.resolve(revision.cwd,revision.artifact?.source?.root||'.'))}:{supported:false,compatible:false,report:'当前项目没有可检查的 Talkcraft 工程'});return true}
-  json(res,200,operation==='artifacts'?Object.values(p.revisions).map((r:any)=>r.artifactManifest):operation==='storyboard'?p.revisions.storyboard:operation==='plan'?p.revisions.plan:operation==='jobs'?store.jobs(id):{...p,jobs:store.jobs(id)});return true;
+  const project=store.get(id);
+  if(operation==='editor/changes'){const editor=workflow.editorFor(project),revision=project.revisions.production||project.revisions.storyboard;json(res,200,editor&&revision?await editor.collectChanges(revision.cwd):[]);return true}
+  if(operation==='workbench'){
+   const editor=workflow.editorFor(project),revision=project.revisions.production||project.revisions.storyboard;
+   // Table-VideoSOP projects have no native editor; ask the Skill manifest so
+   // the UI isn't told "waiting for contract" for a Skill that never had one.
+   let manifestHasEditor:boolean|null=null;
+   const skill=skills?.[project.config?.production?.skill];
+   if(typeof skill?.describe==='function')manifestHasEditor=Boolean((await skill.describe()).capabilities?.native_editor?.available);
+   json(res,200,editor&&revision?{supported:true,...await editor.checkCompatibility(path.resolve(revision.cwd,revision.artifact?.source?.root||'.'))}:{supported:false,compatible:false,manifestHasEditor,report:manifestHasEditor===false?'当前 Skill 没有原生编辑器；使用通用 Remotion 预览与审核':editor?'当前项目还没有可检查的工程':'当前项目没有可检查的 Talkcraft 工程'});
+   return true;
+  }
+  if(operation==='creative-plan'){json(res,200,project.revisions.plan?{plan:project.revisions.plan.plan,revision:{hash:project.revisions.plan.hash,jobId:project.revisions.plan.jobId,evidence:project.revisions.plan.evidence,createdAt:project.revisions.plan.createdAt},manifest:publicProject(project).assetManifest,needs:project.assetNeeds||[],checkpoint:project.checkpoints?.plan||null}:{plan:null,manifest:publicProject(project).assetManifest});return true}
+  if(operation==='assets'){json(res,200,publicProject(project).assetManifest);return true}
+  if(operation==='capabilities'){const presetId=project.preset&&project.preset!=='custom'?project.preset:null;if(!presetId)json(res,200,project.capabilityReport||null);else json(res,200,await planCapabilities({presetId,skills,editors}));return true}
+  if(operation.startsWith('asset-frame/')){const filename=operation.slice('asset-frame/'.length);const manifest=project.assetManifest;const allowed=(manifest?.assets||[]).flatMap((asset:any)=>asset.keyframes||[]).some((file:string)=>path.basename(file)===filename);if(!allowed)throw new Error('关键帧不属于当前项目');const file=path.join(base,'projects',id,'keyframes',filename);res.writeHead(200,{'Content-Type':'image/jpeg','Cache-Control':'private, max-age=600'});res.end(await readFile(file));return true}
+  json(res,200,operation==='artifacts'?Object.values(project.revisions).map((revision:any)=>revision.artifactManifest):operation==='storyboard'?project.revisions.storyboard:operation==='plan'?project.revisions.plan:operation==='jobs'?store.jobs(id):publicProject(project,{jobs:store.jobs(id)}));
+  return true;
  }
- const input=JSON.parse((await body(req,operation==='editor/save'?20*1024*1024:1024*1024)).toString()||'{}');let result;
+ const limit=operation==='editor/save'?20*1024*1024:operation==='assets/add'?1024*1024:1024*1024;
+ const input=JSON.parse((await body(req,limit)).toString()||'{}');
+ let result:any;
  switch(operation){
-  case 'editor/open':{const p=store.get(id),editor=workflow.editorFor(p),revision=p.revisions.production||p.revisions.storyboard;if(!editor||!revision)throw new Error('当前项目没有可用编辑器工程');const native=revision.artifact?.source?.root||'.';result=await editor.open(id,path.resolve(revision.cwd,native));editor.session.sourceHash=revision.hash;break}
-  case 'editor/save':{const p=store.get(id),editor=workflow.editorFor(p);if(!editor)throw new Error('当前项目没有可用编辑器');result=workflow.saveEditor(id,editor,input.token,input.project);break}
-  case 'editor/close':{const p=store.get(id),editor=workflow.editorFor(p);if(editor)await editor.close(id);result={ok:true};break}
+  case 'editor/open':{
+   const project=store.get(id),editor=workflow.editorFor(project),revision=project.revisions.production||project.revisions.storyboard;
+   if(!editor||!revision)throw new Error('当前项目没有可用编辑器工程');
+   const native=revision.artifact?.source?.root||'.';
+   result=await editor.open(id,path.resolve(revision.cwd,native));
+   editor.session.sourceHash=revision.hash;break;
+  }
+  case 'editor/save':{const project=store.get(id),editor=workflow.editorFor(project);if(!editor)throw new Error('当前项目没有可用编辑器');result=workflow.saveEditor(id,editor,input.token,input.project);break}
+  case 'editor/close':{const project=store.get(id),editor=workflow.editorFor(project);if(editor)await editor.close(id);result={ok:true};break}
   case 'analyze':case 'start':result=workflow.start(id);break;
   case 'plan/approve':result=workflow.approve(id,'plan',input.hash);break;
   case 'storyboard/approve':result=workflow.approve(id,'storyboard',input.hash);break;
   case 'final/approve':result=workflow.approve(id,'production',input.hash);break;
   case 'approve':result=workflow.approve(id,input.stage,input.hash);break;
   case 'revisions':case 'revise':result=workflow.revise(id,input.stage,input.feedback,{sceneId:input.sceneId,visualNotes:input.visualNotes,assets:input.assets});break;
+  case 'plan/replan':case 'replan':result=workflow.replan(id,input.feedback);break;
   case 'retry':result=workflow.retry(id);break;
   case 'cancel':workflow.cancel(id);result={ok:true};break;
+  // Add material found by a provider or supplied by the user. The analyzer
+  // runs before the material is linked into the project, so an unreadable file
+  // never becomes "analyzed".
+  case 'assets/add':{
+   const project=store.get(id);
+   const relativePath=assetPath(input.relativePath||input.name||'asset.png');
+   const record=await analyzeAsset({name:path.basename(relativePath),relativePath,path:input.path,needId:input.needId,source:input.source||{kind:'manual',provider:input.provider},license:input.license});
+   if(!project.assetManifest)throw new Error('素材清单尚未生成，请先执行分析');
+   if(project.assetManifest.assets.some((asset:any)=>asset.relativePath===relativePath))throw new Error('素材路径重复：'+relativePath);
+   project.assetManifest={...project.assetManifest,assets:[...project.assetManifest.assets,record]};
+   project.assets.push({name:record.relativePath.split('/').at(-1),relativePath,path:input.path,origin:'provider',needId:input.needId,addedAt:new Date().toISOString()});
+   if(input.needId&&project.assetNeeds)project.assetNeeds=project.assetNeeds.map((need:any)=>need.id===input.needId?{...need,status:'existing',matchedAssetId:record.id,acquiredAssetId:record.id}:need);
+   project.assetsDirty=false;
+   project.assets=project.assets;
+   project.assetsDirty=false;
+   await workflow.refreshAssetManifestFile(project,path.join(base,'projects',id));
+   result=record;break;
+  }
+  case 'assets/note':{
+   const project=store.get(id);
+   if(!project.assetManifest)throw new Error('素材清单尚未生成');
+   const record=project.assetManifest.assets.find((asset:any)=>asset.id===input.assetId);
+   if(!record)throw new Error('素材不存在');
+   const text=String(input.description||'').trim();
+   record.description=text;
+   record.inference=text?{text,by:'user',evidence:'用户在工作台填写',verified:true,at:new Date().toISOString()}:null;
+   if(text&&record.analysisStatus==='probed')record.analysisStatus='described';
+   if(!text&&record.analysisStatus==='described')record.analysisStatus='probed';
+   if(input.licenseStatus){record.license={...record.license,status:input.licenseStatus,note:input.licenseNote||record.license?.note}}
+   await workflow.refreshAssetManifestFile(project,path.join(base,'projects',id));
+   result=record;break;
+  }
+  case 'assets/needs':{
+   const project=store.get(id);
+   if(!input.needs||!Array.isArray(input.needs))throw new Error('素材需求格式错误');
+   project.assetNeeds=project.assetNeeds?.map((need:any)=>{const update=input.needs.find((item:any)=>item.id===need.id);return update?{...need,...update}:need})||input.needs;
+   if(project.revisions.plan){
+    const plan={...project.revisions.plan.plan,assets:{...project.revisions.plan.plan.assets,needs:project.assetNeeds}};
+    project.revisions.plan={...project.revisions.plan,plan};
+   }
+   store.save(project);result=project.assetNeeds;break;
+  }
+  case 'preset':{
+   const project=store.get(id);
+   if(project.status!=='CREATED')throw new Error('项目已开始，不能更换制作预设；请新建项目');
+   const preset=assertPreset(input.preset);
+   project.preset=preset.id;project.config.preset=preset.id;
+   for(const stage of ['plan','storyboard','production'])project.config[stage]={...project.config[stage],skill:preset.skillId};
+   store.save(project);result=project.config;break;
+  }
   default:throw new Error('未知项目操作');
  }
  json(res,200,result);return true;
 }
+export const __test={presets};

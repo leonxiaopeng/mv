@@ -2,13 +2,17 @@
 
 本地 AI 视频生产工作台：Skill 生成内容，产物适配器收集实际文件，状态机控制审批与自动推进。
 
+流程：**素材导入 → Skill 能力发现 → 素材分析 → 创作规划 → 素材检索与缺口检查 → 用户审核 → 按对应 Skill 流程执行**。
+
 ## 产品边界
 
 AI Video Studio 是 Codex 等 Agent 与视频 Skill 外面的可视化生产控制层。用户决定创作目标、关键素材、风格和个别镜头的表现；AI 依据所选 Skill 决定实现。工作台负责项目素材来源、任务调度、版本、逐镜反馈和强制审批，不把某个 Agent、模型或 Skill 写死在流程里。
 
-动效库读取 Skill 已有的配方和镜头卡。用户指定卡片时，作为该镜头的优先复用约束；AI 仍可按素材改造、组合或新写。产物里的 `motionRefs` 是可核对卡片 ID 的来源声明，不等于代码层面的复用已自动验证。
+Skill 不是同一种「完整视频生成器」：能力通过真实文件检测后注册为七类（workflow / visual_design / storyboard / asset_guidance / motion_recipes / sound_design / native_editor）。Table-VideoSOP 以流程、DESIGN 与文字镜头剧本为主、由 Agent 自行写 Remotion；Talkcraft 以分镜规范、108 张动效卡与 Workbench 为主。选择制作预设时先跑能力检查，缺能力直接阻塞，不靠「同时加载两个 Skill 的提示词」冒充兼容。
 
-Talkcraft Workbench 已有多轨预览、镜头状态、动效库和调参能力，符合拆解契约的工程应优先接入它。本工作台只做只读契约检测，不自动修改共享 Workbench 的项目链接或绕过本工作台审批。当前样例工程实测缺少 Workbench 契约文件，不能宣称已复用其审片界面；需要先由 Talkcraft 产出兼容工程，再验证接入。
+动效库读取 Skill 已有的配方和镜头卡。用户指定卡片时，作为该镜头的优先复用约束；AI 仍可按素材改造、组合或新写。产物里的 `motionRefs` 是可核对卡片 ID 的来源声明，平台会拒绝不存在的卡 ID（方案阶段与分镜阶段各查一次），但不等于代码层面的复用已自动验证。
+
+Talkcraft Workbench 已有多轨预览、镜头状态、动效库和调参能力，符合拆解契约的工程应优先接入它。本工作台只做只读契约检测，不自动修改共享 Workbench 的项目链接或绕过本工作台审批。Table-VideoSOP 没有原生编辑器，平台明确使用通用 Remotion 预览，不强行启动 Workbench。
 
 ## 启动
 
@@ -27,27 +31,31 @@ npm run dev
 AGENTS.md
 apps/web/src/{pages,components,api}
 apps/server/src/
-  routes/          本地项目 API 和 SSE
+  routes/          本地项目 API、SSE 与素材来源 API
   workflow/        machine.ts、guards.ts、transitions.ts
   jobs/worker.ts   持久化队列调度
   agents/          Codex 与 Claude 执行、进程管理与写入隔离
-  skills/          Talkcraft / Shotcraft / TableVideo 任务准备与结果校验
+  skills/          能力检测(detect)、注册表(registry)、预设(presets)、能力规划(capability-planner)、适配器
+  assets/          统一素材分析(analyzer)与素材来源 providers（local/manual/upload/web/page-capture/openverse）
   artifacts/       实际文件发现、标准化、校验与哈希
   database/        SQLite
   config/          插件注册表
-  media/           素材分析与基础质量校验
-packages/shared/   数据类型与运行时协议
+  media/           媒体质量校验与关键帧工具
+packages/shared/   数据类型、Skill 能力词汇、运行时协议
 packages/remotion/ 渲染器及 Player 接入
 projects/<id>/
   assets/          原始输入快照
-  analysis.json    素材分析
-  plan.json        已批准的分镜大纲
-  storyboard.json  当前分镜版本记录
-  manifest.json    实际产物索引
-  scenes/<job>/    每阶段隔离工作目录，可保留 Skill 原生子目录结构
-  previews/        审核预览
-  output/final.mp4 审批后的高清导出
- data/studio.db    状态、审批与任务
+  asset-manifest.json  素材清单（客观信息 + 标注过的 AI 推断）
+  creative-plan.json   已批准的创作方案（含素材需求与缺口）
+  storyboard.json      当前分镜版本记录
+  manifest.json        实际产物索引
+  scenes/<job>/        每阶段隔离工作目录，可保留 Skill 原生子目录结构
+  keyframes/           视频关键帧
+  previews/            审核预览
+  output/final.mp4     审批后的高清导出
+ data/studio.db         状态、审批与任务
+ data/skill-registry.json  Skill 能力清单与来源版本
+ data/uploads/<project>/_manual  用户手动补充素材
 config/adapters.json
 ```
 
@@ -55,9 +63,17 @@ config/adapters.json
 
 ## 使用与产物接入
 
-浏览器创建项目，选择一个素材文件夹（音频、SRT、录屏、图片、文稿可混放在任意子目录），填写主题、时长、风格。系统只生成目录与媒体元信息清单，素材之间的语义关系由所选 Skill 自行分析。
+浏览器创建项目：选择制作预设（A Talkcraft 完整制作 / B Table-VideoSOP 完整制作 / C Table-VideoSOP 流程 + Talkcraft 动效资源（实验）），选择整个素材文件夹，填写创作要求。默认参数是「Go GMP 调度模型」、`voice`、`16:9`；同名项目不会被覆盖，只能新建版本（自动加 `vN`）或打开原项目。
 
-流程是三段各自审核：`分析 → 分镜大纲 → 分镜与首镜 → 完整成片 → 高清导出`。**分镜大纲**（plan）先让 Skill 读完整素材与自己的参考文件，产出一份 `plan.json`（素材理解、主口播认定、视觉方向、逐镜规划、实际读取的 Skill 依据、需要用户决定的问题）。用户批准大纲后才允许生成分镜，且分镜必须覆盖大纲里批准的每一个镜头：漏镜头直接失败，不会静默跳过。返修任一阶段会作废它自己与下游的批准和产物。
+公共状态是 `CREATED → ANALYZING → PLANNING → PLAN_REVIEW → PRODUCTION → DELIVERY_REVIEW → COMPLETED`（加 `REVISION_REQUIRED / FAILED`）。Skill 内部步骤（SHOTBOOK、DESIGN、样片、Workbench 回传等）由各自的 manifest 以检查点声明，平台只记录「待审核 / 已批准 + 版本哈希」，不写死某个 Skill 的专有阶段。
+
+**素材分析**：FFprobe/FFmpeg/文本解析生成 `asset-manifest.json`，含类型、时长、画幅、字幕条数、关键帧路径、来源与授权。`description` 只有两种来源：用户填写，或 AI 推断且运行记录中确有文件读取；未验证的推断会标出来，`analysisStatus` 也不会被谎称为已分析。
+
+**创作规划**（PLAN_REVIEW）：Skill 读素材与自己的规则，产出 `creative-plan.json`（schemaVersion 2）：素材理解、视觉方向、逐镜草案、每条素材需求的状态（`existing / to_retrieve / to_generate / to_animate / unavailable`）、动效建议（只允许真实存在的卡片 ID）。平台校验：镜头引用的文件必须在素材清单中；标为 `existing` 的需求必须指向真实资产 ID；动效卡必须在本地检测到的配方库里。分镜必须覆盖方案中批准的每个镜头，并使用已登记的素材。
+
+**素材需求**：在创作分析页可以直接对某条需求检索素材。来源包括项目内已有素材、用户手动补充目录、用户上传、公开网页/GitHub、真实浏览器页面截图（需 puppeteer/playwright）、Openverse 开放授权检索。每个来源实现 `search / preview / acquire / validate`；下载前校验 URL 与授权，HTML 页面按正文存为文档而不是「截图」，含非商业限制的授权直接拒绝，缺工具时明确报缺口。
+
+**审核与制作**：批准方案后才进入分镜与首镜，再逐镜制作；成片审核后导出。返修任一阶段、更换素材、重新规划都会作废受影响审批与检查点，平台不会代用户批准。
 
 Agent 在指定工作目录使用真实 Skill，可以保留其原生文件布局。生成标准分镜 sidecar，并写 `studio-artifacts.json` 索引，例如：
 
@@ -87,11 +103,15 @@ Agent、Skill、Artifact、Renderer 在 `config/adapters.json` 配置模块路�
 
 现在已实现 CodexAdapter、ClaudeAdapter、TalkcraftAdapter、ShotcraftAdapter、TableVideoAdapter、IndexedArtifactAdapter、RemotionRenderer。其他 Agent/Skill 需要相应适配器；不能只改名称。接口见 `packages/shared/src/types.ts`。
 
-`video-shotcraft` 和 `table-video` 通过 `apps/server/src/skills/native.ts` 的通用原生 Skill 适配器接入：只定位真实 Skill 目录、检查必需文件、按阶段生成任务书，不复制或改写 Skill 内容。`table-video` 的两阶段入口（prepare / execute）由平台阶段映射：分镜=准备，制作=执行；平台自己管理审批与版本，因此任务书要求 Agent 不初始化 Skill 的 `00_本期控制/state.json`。`video-shotcraft` 运行在自主自由创作或模板模式，不做需要逐阶段对话的共同创作。
+Skill 的能力清单由 `skills/detect.ts` 在本地检测：每项能力必须由一个或多个真实文件路径支撑，`describe()` 返回 capability→sources、版本（声明版本 + 内容指纹）与检查点；`skills/registry.ts` 记住上次验证的指纹，Skill 升级后标记需要重新验证。任务书只给当前阶段要读的索引，不把整库规则同时塞进上下文。
+
+`video-shotcraft` 和 `table-video` 通过 `apps/server/src/skills/native.ts` 的通用原生 Skill 适配器接入：只定位真实 Skill 目录、检查必需文件、按阶段生成任务书，不复制或改写 Skill 内容。`table-video` 的两阶段入口（prepare / execute）由平台阶段映射：规划=准备，分镜/制作=执行；平台自己管理审批与版本，因此任务书要求 Agent 不初始化 Skill 的 `00_本期控制/state.json`。`video-shotcraft` 运行在自主自由创作或模板模式，不做需要逐阶段对话的共同创作。
+
+实验预设 C 的兼容性检查不止「两个 Skill 都可用」：它还要求动效 Skill 已注册、配方索引可读、卡片源码只依赖 react/remotion（可复制进另一个 Remotion 工程）、且动效 Skill 自己的兼容性报告通过。当前本机 108 张卡全部只依赖 react/remotion；但这只证明源码形态可复用，没有实际跨工程渲染验证。
 
 Claude 适配器与 Codex 使用同样的 macOS `sandbox-exec` 边界：只能写任务目录、临时目录、Claude CLI 自身状态目录，禁止访问本机控制端口。`claude -p` 可能退出码为 0 但结果事件里报告 API 失败，适配器会解析 `stream-json` 的 result 事件并明确失败，不会把失败当成功。
 
-运行时可用 `TALKCRAFT_PATH`、`SHOTCRAFT_PATH`、`TABLE_VIDEO_PATH`、`REMOTION_RUNTIME_PATH`（node_modules 路径）、`CLAUDE_BIN`、`CLAUDE_STATE_DIRS`（额外可写的 CLI 状态目录，冒号分隔）、`CHROME_PATH`、`PORT`、`ADAPTER_CONFIG` 配置。Remotion 依赖目录与创作 Skill 选择相互独立，默认复用现有本机 runtime；指定目录不可用时回退到仓库 `node_modules`。
+运行时可用 `TALKCRAFT_PATH`、`SHOTCRAFT_PATH`、`TABLE_VIDEO_PATH`、`REMOTION_RUNTIME_PATH`（node_modules 路径）、`CLAUDE_BIN`、`CLAUDE_STATE_DIRS`（额外可写的 CLI 状态目录，冒号分隔）、`CHROME_PATH`、`ASSET_WEB_HOSTS`（外部素材允许的域名，逗号分隔；不设时仍拒绝本机/内网地址）、`PORT`、`ADAPTER_CONFIG` 配置。Remotion 依赖目录与创作 Skill 选择相互独立，默认复用现有本机 runtime；指定目录不可用时回退到仓库 `node_modules`。
 
 ## 验证与实际边界
 
@@ -105,6 +125,6 @@ node scripts/integration-native.mjs
 node scripts/reuse-preview-smoke.mjs
 ```
 
-34 项测试覆盖插件配置、替换实现、三段审批、幂等、返修作废下游、漏镜头拦截、篡改、重试、恢复、实时日志、不同原生目录的产物收集、Skill 依据核对，以及 Claude 沙箱与结果错误识别、三个 Skill 适配器的定位与任务书。真实渲染测试使用明确的合成场景，不代表真实 AI 创作验收。
+71 项测试覆盖插件配置、替换实现、预设能力检查、Skill 能力清单与版本指纹、素材分析（分类/关键帧引用/推断验证）、素材来源（本地/手动/上传/网页/截图缺工具/授权限制）、三段审批与检查点、幂等、返修作废下游、漏镜头与未登记素材拦截、编造动效卡拦截、重新规划、篡改、重试、恢复、实时日志、不同原生目录的产物收集、Skill 依据核对（含谎报读取被拒绝），以及 Claude 沙箱与结果错误识别、三个 Skill 适配器的定位与任务书。真实渲染测试使用明确的合成场景，不代表真实 AI 创作验收。
 
-完整对照与缺失项见 [实施审计](docs/implementation-audit.md)。尚未跑过真实用户素材的 Codex/Claude + Skill 生产闭环；plan 的读取记录核对只在 Claude 的 stream-json 上生效，Codex 记录无法稳定还原读取路径时只核对文件存在并如实标注；逐字对齐验证、Talkcraft 全量质检脚本、独立视觉审片和 Talkcraft Workbench 的自动安全接入尚未完成。渲染/打包阶段执行生成源码，目前未做容器隔离；本服务用于同机可信用户。
+完整对照与缺失项见 [实施审计](docs/implementation-audit.md) 与 [本次改造差异清单](docs/skill-aware-revamp.md)。尚未跑过真实用户素材的 Codex/Claude + Skill 生产闭环（本次尝试的演示项目在规划阶段遇到 Codex 网络超时，未产生方案）；plan 的读取记录核对覆盖 Claude stream-json 与 Codex 的 shell 命令（识别 `cat`/`sed`/`head`、变量、`cd` 后相对路径与 `zsh -c` 转义），无法解析任何工具调用的执行器才只核对文件存在并如实标注；页面截图需要 puppeteer/playwright（当前未安装），Openverse 在本机网络下不可达，两者都只报告缺口；逐字对齐验证、Talkcraft 全量质检脚本、独立视觉审片和 Talkcraft Workbench 的自动安全接入尚未完成。渲染/打包阶段执行生成源码，目前未做容器隔离；本服务用于同机可信用户。

@@ -11,8 +11,11 @@ export function includeAsset(value:string):boolean {
 export function assetKind(value:string):string {
   if(/\.(wav|mp3|m4a|aac|flac|ogg|aiff?)$/i.test(value))return 'audio';
   if(/\.(mp4|mov|mkv|webm|m4v|avi)$/i.test(value))return 'video';
-  if(/\.(png|jpe?g|webp|gif|svg|heic)$/i.test(value))return 'image';
-  if(/\.(srt|vtt|ass)$/i.test(value))return 'subtitle';
-  if(/\.(txt|md|json|csv|ya?ml|tsx?|jsx?|go|py|rs|html|css|sh|sql|xml)$/i.test(value))return 'text';
+  if(/\.(png|jpe?g|webp|gif|svg|heic|bmp|tiff?)$/i.test(value))return 'image';
+  if(/\.(srt|vtt|ass|ssa)$/i.test(value))return 'subtitle';
+  if(/\.(tsx?|jsx?|mjs|cjs|go|py|rs|java|kt|swift|c|cc|cpp|h|hpp|rb|php|sh|bash|zsh|sql|css|scss|less|html?|vue|svelte)$/i.test(value))return 'code';
+  if(/\.(md|markdown|txt|json|jsonc|csv|tsv|ya?ml|toml|ini|xml|log|pdf|docx?|xlsx?|pptx?)$/i.test(value))return 'document';
   return 'other';
 }
+export const isMediaKind=(kind:string)=>kind==='audio'||kind==='video'||kind==='image';
+export const isTextualKind=(kind:string)=>kind==='subtitle'||kind==='code'||kind==='document';

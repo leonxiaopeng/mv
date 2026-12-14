@@ -1,6 +1,37 @@
-import {access} from 'node:fs/promises';
+import {access,readFile} from 'node:fs/promises';
 import path from 'node:path';
 import {NativeSkillAdapter,type NativeSkillSpec,home} from './native.ts';
+import type {MotionRecipe,SkillCheckpoint,SkillPhase} from '../../../../packages/shared/src/types.ts';
+
+const tablePhases:SkillPhase[]=[
+ {id:'prepare-intake',title:'输入核对与素材盘点',reads:['references/intake.md','references/state-contract.md'],outputs:['creative-plan.json']},
+ {id:'prepare-plan',title:'路线、分段与文字镜头剧本',reads:['references/planning.md','assets/templates/镜头剧本.template.md'],outputs:['creative-plan.json'],checkpoint:'platform:plan'},
+ {id:'prepare-design',title:'DESIGN 与静态设计图',reads:['references/style-and-motion.md','assets/templates/DESIGN.template.md'],outputs:['DESIGN.md'],checkpoint:'platform:storyboard'},
+ {id:'execute-pilot',title:'首镜样片（带原声）',reads:['references/production.md','assets/motion/production-core/README.md'],outputs:['storyboard.json','studio-artifacts.json'],checkpoint:'platform:storyboard'},
+ {id:'execute-animate',title:'正式动画与总装',reads:['references/production.md','references/complete-motion.md'],outputs:['studio-artifacts.json'],checkpoint:'platform:production'},
+ {id:'execute-review',title:'审片、返修与交付',reads:['references/review-and-repair.md'],outputs:['delivery'],checkpoint:'platform:production'},
+];
+const tableCheckpoints:SkillCheckpoint[]=[
+ {id:'text-script',title:'文字镜头剧本确认',stage:'plan',description:'table-video 的分段与文字剧本审查；平台的大纲/方案审核承担该检查点，不额外暴露 Skill 内部 S 编号'},
+ {id:'design-still',title:'DESIGN 与代表静态确认',stage:'storyboard',description:'table-video 要求先确认 DESIGN 再做动画；平台在分镜/首镜审核中记录'},
+ {id:'pilot-sample',title:'带原声样片确认',stage:'storyboard',description:'复杂镜头先做带原声短样段；平台首镜样片审核对应此检查点'},
+ {id:'delivery',title:'成片交付确认',stage:'production',description:'table-video 的审片与交付检查点；平台负责最终审批'},
+];
+
+// table-video ships a motion process index and a "motion defaults" kit, not a
+// card library. Recipes are indexed by their real process IDs.
+async function tableMotionRecipes(root:string):Promise<MotionRecipe[]>{
+ const index=JSON.parse(await readFile(path.join(root,'assets/motion/process-index.json'),'utf8'));
+ return (index.processes||[]).map((process:any)=>({
+  id:process.id,
+  name:process.id,
+  category:'运动过程',
+  description:(process.relations||[]).slice(0,6).join(' / '),
+  source:(process.implementation||[])[0]?.path||'assets/motion/process-index.json',
+  preview:false,
+  inputs:[process.causalChain].filter(Boolean),
+ }));
+}
 
 // table-video produces narrated explainer videos / procedural motion graphics.
 // The newer package splits its entry into table-video-prepare / -execute; the
@@ -11,23 +42,45 @@ export const tableVideoSpec:NativeSkillSpec={
   candidates:[home('.agents/skills/table-video'),home('.claude/skills/table-video')],
   required:['SKILL.md','references/planning.md','references/style-and-motion.md','references/production.md','references/review-and-repair.md','assets/motion/production-core/scene.cjs','assets/motion/production-core/entry.jsx'],
   optional:{'图形输出':'sharp'},
+  capabilities:{
+    workflow:[['SKILL.md'],['references/state-contract.md','references/sop/02_制作SOP.md']],
+    visual_design:[['references/style-and-motion.md'],['assets/templates/DESIGN.template.md']],
+    storyboard:[['references/planning.md'],['assets/templates/镜头剧本.template.md']],
+    asset_guidance:[['references/intake.md'],['assets/templates/素材来源.template.md','references/sop/08_来源与许可.md']],
+    // Motion defaults are real code; the recipe index lists the shipped processes.
+    motion_recipes:[['assets/motion/process-index.json'],['assets/motion/production-core/motion-kit.cjs']],
+    sound_design:[['references/sop/06_音效与配乐_可选.md','assets/templates/动作与声音标记.template.md']],
+  },
+  resources:['references/intake.md','references/state-contract.md','references/planning.md','references/style-and-motion.md','references/production.md','references/complete-motion.md','references/review-and-repair.md','references/motion-check-method.md','references/library.md','references/project-rules.md','references/self-diagnosis.md','assets/motion/process-index.json','assets/templates/DESIGN.template.md','assets/templates/镜头剧本.template.md','assets/templates/素材来源.template.md','assets/motion/production-core/README.md'],
+  phases:tablePhases,
+  checkpoints:tableCheckpoints,
+  motionRecipes:tableMotionRecipes,
+  detail:'以流程规范（S01—S10）、DESIGN 视觉体系与文字镜头剧本为主；动画由 Agent 在 Remotion 中自行实现，不使用 Talkcraft 工作台。',
   intro:`这是 table-video（讲解视频与程序化动态图形 MG）：沿用用户的文稿和实际配音，先写文字镜头剧本、设计图与可动部件，再做动画。
-总入口可能要求转入兄弟目录 table-video-prepare / table-video-execute：storyboard 阶段读 prepare，production 阶段读 execute，其余共享规则以总入口 SKILL.md 为准。
-但不要运行 Skill 的 workflow/init-project/state 工具，不要创建或改写 00_本期控制/state.json 与 QA 表——平台自己管理分镜审批、版本与状态。Skill 里要求“交用户审阅”、等待确认、登记用户确认的节点，改成写进标准分镜和摘要，由工作台的分镜审核交给用户。
-新 MG 一律从 assets/motion/production-core 接入内容和部件，运动从 motion-kit.cjs 的默认件取，镜头用 cameraTiming 曲线，不要另写缓动或退回逐段线性插值。交审前按 Skill 规则做实际检查（含 scripts/stillness.mjs，如果 Node 与 ffmpeg 可用），检查结果只写实际跑过的项目。
+总入口可能要求转入兄弟目录 table-video-prepare / table-video-execute：规划与分镜阶段读 prepare，逐镜制作阶段读 execute，其余共享规则以总入口 SKILL.md 为准。
+但不要运行 Skill 的 workflow/init-project/state 工具，不要创建或改写 00_本期控制/state.json 与 QA 表——平台自己管理方案审批、版本与状态。Skill 里要求“交用户审阅”、等待确认、登记用户确认的节点，改成写进创作方案/标准分镜和摘要，由工作台审核交给用户。
+新 MG 一律从 assets/motion/production-core 接入内容和部件，运动从 motion-kit.cjs 的默认件取，镜头用 cameraTiming 曲线，不要另写缓动或退回逐段线性插值。assets/motion/process-index.json 列出的是随包分发的过程示例，只按本地因果关系统一参考，不要把整期主题套进示例。交审前按 Skill 规则做实际检查（含 scripts/stillness.mjs，如果 Node 与 ffmpeg 可用），检查结果只写实际跑过的项目。
 图片/视频生成、TTS、外部素材下载由用户手动提交：只准备完整提示词或任务包，不要代提交、不要安装依赖。`,
 };
 
 export class TableVideoAdapter extends NativeSkillAdapter{
   constructor(options:any={}){super(tableVideoSpec,options)}
-  async readDirs(){
-    const root=await this.locate();
-    const dirs=[root];
-    // The two-phase entry lives next to the package; grant read access only.
+  async siblings(){
+    const root=await this.locate(),dirs:string[]=[];
     for(const name of ['table-video-prepare','table-video-execute']){
       const dir=path.join(path.dirname(root),name);
       try{await access(path.join(dir,'SKILL.md'));dirs.push(dir)}catch{}
     }
     return dirs;
+  }
+  async readDirs(){
+    const root=await this.locate();
+    // The two-phase entry lives next to the package; grant read access only.
+    return [root,...await this.siblings()];
+  }
+  async check(){
+    const result:any=await super.check();
+    const siblings=await this.siblings();
+    return {...result,siblings,...(siblings.length<2?{notes:[...(result.notes||[]),'缺少两阶段入口 table-video-prepare / table-video-execute 之一']}:{})};
   }
 }

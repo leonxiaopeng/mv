@@ -3,7 +3,7 @@ import {assetKind,relativeAssetPath} from '../../../../packages/shared/src/asset
 
 const mediaExt=/\.(png|jpe?g|webp|gif|svg|mp4|webm)$/i;
 const isInputCopy=(file:string,assets:string[])=>assets.some(asset=>file===asset||file.endsWith('/assets/'+asset));
-const label=(kind:string)=>({image:'图片',video:'视频',audio:'音频',subtitle:'字幕',text:'文稿',other:'文件'}[kind]||kind);
+const label=(kind:string)=>({image:'图片',video:'视频',audio:'音频',subtitle:'字幕',code:'代码',document:'文稿',other:'文件'}[kind]||kind);
 
 export function Assets({project:p}:{project:any}){
  const [tab,setTab]=useState<'initial'|'revision'|'task'>('initial');

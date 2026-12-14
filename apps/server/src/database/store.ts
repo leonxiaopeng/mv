@@ -1,9 +1,50 @@
 import {DatabaseSync} from 'node:sqlite';
 import {mkdirSync} from 'node:fs';
 import path from 'node:path';
+// Public states were consolidated when Skill-specific steps became checkpoints.
+// Old rows keep their approvals and revisions; only the public status and the
+// checkpoint view are derived from what the project actually approved.
+const legacyMapping:Record<string,{status:string;checkpoints?:string[]}> = {
+ STORYBOARDING:{status:'PRODUCTION'},
+ STORYBOARD_REVIEW:{status:'PRODUCTION',checkpoints:['plan','storyboard']},
+ PRODUCING:{status:'PRODUCTION'},
+ RENDERING_PREVIEW:{status:'PRODUCTION'},
+ FINAL_REVIEW:{status:'DELIVERY_REVIEW',checkpoints:['plan','storyboard','delivery']},
+ EXPORTING:{status:'DELIVERY_REVIEW',checkpoints:['plan','storyboard','delivery']},
+};
+function migrateProject(project:any){
+ const mapping=legacyMapping[project.status];
+ if(!mapping)return project;
+ const approved=(stage:string)=>project.approvals?.some((entry:any)=>entry.stage===stage&&entry.hash===project.revisions?.[stage]?.hash);
+ const migratedFrom=project.status;
+ project.status=mapping.status;
+ project.checkpoints||={};
+ for(const stage of mapping.checkpoints||[]){
+  if(project.checkpoints[stage])continue;
+  const checklist:Record<string,string>={plan:'创作方案审核',storyboard:'分镜与首镜确认',delivery:'成片交付审核'};
+  const revision=stage==='delivery'?project.revisions.production:project.revisions[stage];
+  project.checkpoints[stage]={
+   id:stage,title:checklist[stage],stage,description:'由旧版状态迁移，绑定当时的审批记录',
+   status:approved(stage==='delivery'?'production':stage)?'approved':'pending',
+   approvedHash:approved(stage==='delivery'?'production':stage)?revision?.hash:undefined,
+   migratedAt:new Date().toISOString(),
+  };
+ }
+ project.history||=[];project.history.push({status:project.status,at:new Date().toISOString(),migratedFrom});
+ return project;
+}
 export class Store {
  db:DatabaseSync;
- constructor(root){mkdirSync(root,{recursive:true});this.db=new DatabaseSync(path.join(root,'studio.db'));this.db.exec(`PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY, body TEXT NOT NULL); CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, project TEXT NOT NULL, stage TEXT NOT NULL, status TEXT NOT NULL, body TEXT NOT NULL);`);this.db.exec("UPDATE jobs SET status='queued' WHERE status='running'");}
+ constructor(root){mkdirSync(root,{recursive:true});this.db=new DatabaseSync(path.join(root,'studio.db'));this.db.exec(`PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY, body TEXT NOT NULL); CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, project TEXT NOT NULL, stage TEXT NOT NULL, status TEXT NOT NULL, body TEXT NOT NULL);`);this.db.exec("UPDATE jobs SET status='queued' WHERE status='running'");this.migrate();}
+ migrate(){
+  const rows=this.db.prepare('SELECT id,body FROM projects').all();
+  for(const row of rows){
+   const project=JSON.parse(String(row.body));
+   const before=project.status;
+   migrateProject(project);
+   if(project.status!==before||project.history?.at(-1)?.migratedFrom)this.db.prepare('INSERT OR REPLACE INTO projects VALUES(?,?)').run(row.id,JSON.stringify(project));
+  }
+ }
  transaction(fn){this.db.exec('BEGIN IMMEDIATE');try{const r=fn();this.db.exec('COMMIT');return r}catch(e){this.db.exec('ROLLBACK');throw e}}
  save(p){this.db.prepare('INSERT OR REPLACE INTO projects VALUES(?,?)').run(p.id,JSON.stringify(p));return p}
  get(id){const r=this.db.prepare('SELECT body FROM projects WHERE id=?').get(id);if(!r)throw new Error('项目不存在');return JSON.parse(String(r.body))}
