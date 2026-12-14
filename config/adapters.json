@@ -28,6 +28,14 @@
       "export": "TableVideoAdapter"
     }
   ],
+  "editors": [
+    {
+      "id": "talkcraft-workbench",
+      "module": "../apps/server/src/editors/talkcraft.ts",
+      "export": "TalkcraftWorkbenchAdapter",
+      "forSkills": ["video-talkcraft"]
+    }
+  ],
   "renderer": {
     "module": "../packages/remotion/src/renderer.ts",
     "export": "RemotionRenderer"

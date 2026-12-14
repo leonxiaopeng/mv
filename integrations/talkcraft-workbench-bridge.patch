@@ -1,0 +1,80 @@
+--- a/workbench/src/App.tsx
++++ b/workbench/src/App.tsx
+@@ -10,7 +10,7 @@
+ import { StageBar } from "./pipeline/StageBar";
+ import { CodeErrorToast } from "./pipeline/CodeErrorToast";
+ import { connectPipeline } from "./pipeline/store";
+-import { startOverridesSync, useOverridesSave } from "./overridesSync";
++import { flushForStudio, startOverridesSync, useOverridesSave } from "./overridesSync";
+ import { buildKouboProject, isKouboProject, syncKouboProject } from "./kouboImport";
+ import { usePipeline } from "./pipeline/store";
+ import { KB_DECOMPOSABLE, KB_LINKED, KB_MODULES } from "./kbMeta";
+@@ -212,6 +212,37 @@
+     return () => window.removeEventListener("keydown", onKey);
+   }, []);
+ 
++  const saveToStudio = async () => {
++    const q = new URLSearchParams(window.location.search);
++    const projectId = q.get("studioProject");
++    const token = q.get("studioToken");
++    if (!projectId || !token || !window.opener) {
++      window.alert("请从 AI Video Studio 打开当前工程");
++      return;
++    }
++    try {
++      await flushForStudio();
++      await new Promise<void>((resolve, reject) => {
++        const timer = window.setTimeout(() => {
++          window.removeEventListener("message", receive);
++          reject(new Error("主平台没有响应，请回到主平台确认状态"));
++        }, 15000);
++        const receive = (event: MessageEvent) => {
++          if (event.origin !== "http://127.0.0.1:5173" || event.data?.type !== "studio-save-result" || event.data.token !== token) return;
++          window.clearTimeout(timer);
++          window.removeEventListener("message", receive);
++          event.data.ok ? resolve() : reject(new Error(event.data.error || "主平台保存失败"));
++        };
++        window.addEventListener("message", receive);
++        window.opener.postMessage({ type: "studio-save", projectId, token, project: useStore.getState().project }, "http://127.0.0.1:5173");
++      });
++      window.opener.focus();
++      window.close();
++    } catch (error) {
++      window.alert("保存回主平台失败：" + (error instanceof Error ? error.message : String(error)));
++    }
++  };
++
+   const exportJson = () => {
+     const blob = new Blob([JSON.stringify(project, null, 2)], { type: "application/json" });
+     const a = document.createElement("a");
+@@ -252,6 +283,9 @@
+         </button>
+         <span className="tl-sep" />
+         <ExportButton />
++        {new URLSearchParams(window.location.search).has("studioProject") && (
++          <button className="btn" onClick={() => void saveToStudio()}>保存并返回 AI Video Studio</button>
++        )}
+         <button className="btn" onClick={exportJson}>导出 JSON</button>
+         <button className="btn" onClick={() => fileRef.current?.click()}>导入</button>
+         <button
+--- a/workbench/src/overridesSync.ts
++++ b/workbench/src/overridesSync.ts
+@@ -110,3 +110,18 @@
+   });
+   enqueue(); // 刷新后也补存未落盘的本地编辑。
+ };
++
++/** Flush the current editable parameters before returning to AI Video Studio. */
++export const flushForStudio = async () => {
++  enqueueLatest();
++  for (let i = 0; i < 100; i++) {
++    await flushLatest();
++    if (!st.inFlight && st.pending === null) {
++      const message = useOverridesSave.getState().error;
++      if (message) throw new Error(message);
++      return;
++    }
++    await new Promise((resolve) => setTimeout(resolve, 100));
++  }
++  throw new Error("参数保存超时");
++};

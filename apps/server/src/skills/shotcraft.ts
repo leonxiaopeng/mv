@@ -1,5 +1,6 @@
-import {access} from 'node:fs/promises';
+import {access,readFile} from 'node:fs/promises';
 import path from 'node:path';
+import {existsSync} from 'node:fs';
 import {home,NativeSkillAdapter,type NativeSkillSpec} from './native.ts';
 
 // video-shotcraft builds cinematic product videos from real page captures with
@@ -19,6 +20,8 @@ export const shotcraftSpec:NativeSkillSpec={
 
 export class ShotcraftAdapter extends NativeSkillAdapter{
   constructor(options:any={}){super(shotcraftSpec,options)}
+  async motionLibrary(){const root=await this.locate();const library=JSON.parse(await readFile(path.join(root,'gallery/api/library.json'),'utf8'));return library.cards.map((card:any)=>({id:card.name,name:card.name,category:card.category||'镜头',description:card.summary,source:card.source,preview:existsSync(path.join(root,'gallery/media/poster',card.name+'.jpg'))}))}
+  async motionPreview(id:string){if(!/^[a-z0-9-]+$/.test(id)||(await this.motionLibrary()).every((card:any)=>card.id!==id))throw new Error('动效不存在');return {file:path.join(await this.locate(),'gallery/media/poster',id+'.jpg'),mime:'image/jpeg'}}
   async check(){
     const result:any=await super.check();
     try{await access(path.join(result.path,'template/src/index.ts'))}catch{

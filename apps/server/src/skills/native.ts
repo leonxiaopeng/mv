@@ -24,8 +24,9 @@ export interface NativeSkillSpec {
 const sharedRules=(task:any,root:string)=>`读取 ${root}/SKILL.md，并按 SKILL.md 的要求读取当前阶段需要的 references、模板和示例；以实际返回的正文为准，长文被截断时补读。
 你是创作执行器。外部程序负责审批、版本控制和导出；不要启动 Skill 自带工作台，不要初始化或改写 Skill 的 state 流程（例如 00_本期控制/state.json），不要调用会改变流程状态或替用户提交外部任务的命令，也不要改变本工作台的流程状态。
 当前任务：${JSON.stringify(task)}
+分镜与制作阶段优先查当前 Skill 的真实动效库与源码，再决定复用、组合或新写；复用时在 scene 写 motionRefs:[{skill:task.skillId,id:'卡片 ID'}]，新写可写 motionNote，不得凭名称伪称复用。用户指定某镜动效时只调整该镜。\n若 task.targetSceneId 有值，本轮只修改该镜设计；其他镜头的内容、顺序、时长与素材保持原样，输出仍保留完整分镜。返修意见中的 sceneId 指定镜头，visualNotes 是口播没有提及但画面需要展示的内容，assets 是本次新加素材的相对路径；按镜头落实，并在本轮产物的 design 与素材引用中体现。不要把 visualNotes 冒充口播原文。
 
-素材：public/assets 下是用户选择的整个素材文件夹，子目录原样保留。任务里的 analysis 只有目录与媒体元信息，不是内容分析；请按 Skill 规则阅读实际音频、字幕、录屏、文稿和代码，自行判断素材之间的关系，不要求用户逐文件指定用途。多个音频时不能按文件顺序认定主口播；选定后把 analysis.assets[].relativePath 中的精确值写入 narrationAsset，没有口播就省略。无法识别的文件说明原因，不伪造分析结果。
+素材：public/assets 下保留用户素材的原目录。制作单镜时只阅读任务 assets 列表所需素材和当前镜头代码，不重新扫描整片素材；其他阶段按 Skill 规则阅读实际音频、字幕、录屏、文稿和代码，自行判断素材之间的关系。任务里的 analysis 只有目录与媒体元信息，不是内容分析。多个音频时不能按文件顺序认定主口播；选定后把 analysis.assets[].relativePath 中的精确值写入 narrationAsset，没有口播就省略。无法识别的文件说明原因，不伪造分析结果。
 
 素材访问：Remotion 的 staticFile 只读取工程根目录下的 public/。如果 Skill 的原生工程根目录不是工作目录根（例如 template/ 或项目子目录），把 public/assets 复制到该工程的 public/assets 下，保持子目录结构；不要用符号链接（产物收集器会拒绝）。分镜里 scenes[].assets 写相对于 assets 的路径（如 D01/图.png），代码里用 staticFile('assets/...')。`;
 
@@ -47,9 +48,9 @@ const storyboardRules=`只执行 storyboard 阶段，依据工作目录内已批
 产物约定：在工作目录根写 studio-artifacts.json 索引：
 {"storyboard":"原生输出目录/storyboard.json","remotion":{"root":"原生输出目录/remotion","entry":"src/index.tsx","componentModule":"src/video.tsx","componentExport":"Video","compositionId":"Video"},"preview":"原生输出目录/preview.mp4"}
 所有路径必须指向工作目录内真实存在的文件；preview 和 componentModule 可以省略，已有 MP4 可以直接索引。entry 必须用 registerRoot 注册，compositionId 必须与 Composition 的 id 一致；注意实际文件后缀可能是 .ts。componentModule 只有在导出可直接渲染的纯视频组件时才填写，它不能依赖 registerRoot。
-标准分镜 JSON：{"schemaVersion":1,"fps":30,"width":1080,"height":1920,"entry":"src/index.tsx","compositionId":"Video","scenes":[{"id":"s01","startFrame":0,"durationFrames":90,"narration":"口播","design":"画面与动效设计","assets":[],"implementation":{"engine":"remotion","componentId":"Scene01"}}]}。镜头时间轴从 0 连续，时长与口播匹配，素材使用 public/assets 下的文件配合 staticFile。`;
+标准分镜 JSON：{"schemaVersion":1,"fps":30,"width":1080,"height":1920,"entry":"src/index.tsx","compositionId":"Video","scenes":[{"id":"s01","startFrame":0,"durationFrames":90,"narration":"口播","design":"画面与动效设计","assets":[],"assetRequests":[{"kind":"image","description":"需要用户提供的具体画面"}],"implementation":{"engine":"remotion","componentId":"Scene01"}}]}。仅当现有素材不足且确实需要用户补充图片或视频时写 assetRequests，不得把缺失素材编造成已有文件。镜头时间轴从 0 连续，时长与口播匹配，素材使用 public/assets 下的文件配合 staticFile。`;
 
-const productionRules=`只执行 production 阶段，严格按 approved-storyboard.json 实现全部镜头，保留原分镜的 fps、画幅以及 scenes 里的 id/startFrame/durationFrames/narration/design/assets 字段不变；不要重新设计或改动已批准的结构。
+const productionRules=`只执行 production 阶段的当前镜头（task.sceneId），只修改实现这一镜所需的代码与素材引用，不重做其他镜头；工作目录里的 approved-storyboard.json 是整片的已批准结构。保留原分镜的 fps、画幅以及 scenes 里的 id/startFrame/durationFrames/narration/design/assets 字段不变；不要重新设计或改动已批准的结构。
 沿用已批准工程结构与工作目录中已存在的源码，重新输出标准分镜 JSON 与 studio-artifacts.json 索引（格式同 storyboard 阶段），时间轴连续，时长匹配口播。`;
 
 const closing=`禁止：安装或更新依赖（工作目录的 node_modules 已指向共享 runtime）、导出最终 MP4（预览可选）、写工作目录之外的文件、伪造素材或动画、用静态图冒充动画。

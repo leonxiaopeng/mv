@@ -16,6 +16,19 @@ test('从 stream-json 记录中提取实际读取的文件路径',()=>{
  assert.ok(result.paths.includes('/Users/x/.agents/skills/video-shotcraft/SKILL.md'));
  assert.ok(result.paths.includes('/Users/x/.agents/skills/table-video/SKILL.md'));
 });
+test('识别 Codex shell 引号和 Skill 根目录变量中的读取路径',()=>{
+ const root='/Users/x/.codex/skills/video-talkcraft';
+ const transcript=[
+  JSON.stringify({type:'item.completed',item:{type:'command_execution',command:`/bin/zsh -lc 'cat ${root}/SKILL.md'`}}),
+  JSON.stringify({type:'item.completed',item:{type:'command_execution',command:`/bin/zsh -c "s=${root}\nsed -n '1,20p' \"$s/references/cinematography.md\"\ncat \"$s/references/cards/strike-and-replace.md\""`}}),
+  JSON.stringify({type:'item.completed',item:{type:'command_execution',command:`printf '${root}/references/not-read.md' > plan.json`}}),
+ ].join('\n');
+ const result=observedReads(transcript);
+ assert.ok(result.paths.includes(`${root}/SKILL.md`));
+ assert.ok(result.paths.includes(`${root}/references/cinematography.md`));
+ assert.ok(result.paths.includes(`${root}/references/cards/strike-and-replace.md`));
+ assert.ok(!result.paths.includes(`${root}/references/not-read.md`));
+});
 test('Skill 依据必须真实存在；缺少读取记录时明确标注未记录',async t=>{
  const root=await mkdtemp(path.join(os.tmpdir(),'evidence-'));t.after(()=>rm(root,{recursive:true,force:true}));
  await mkdir(path.join(root,'references'),{recursive:true});await writeFile(path.join(root,'references','cinematography.md'),'#');

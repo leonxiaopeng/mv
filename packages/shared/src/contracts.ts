@@ -56,6 +56,8 @@ export function validateArtifact(a,stage){
  assert(s.startFrame===end&&Number.isInteger(s.durationFrames)&&s.durationFrames>0,'镜头时间轴必须连续且帧数为正整数');end+=s.durationFrames;
  assert(typeof s.narration==='string'&&typeof s.design==='string','缺少口播或画面设计');
  assert(Array.isArray(s.assets)&&s.assets.every(v=>typeof v==='string'),'素材必须为字符串数组');
+ if(s.assetRequests!==undefined)assert(Array.isArray(s.assetRequests)&&s.assetRequests.every(v=>['image','video'].includes(v.kind)&&typeof v.description==='string'&&v.description.trim()),'补充素材需求格式无效');
+ if(s.motionRefs!==undefined)assert(Array.isArray(s.motionRefs)&&s.motionRefs.every(v=>typeof v.skill==='string'&&typeof v.id==='string'),'动效引用格式无效');
  }
  assert(end<=a.fps*600,'V1 单片最长十分钟');
  assert(typeof a.entry==='string'&&!a.entry.startsWith('/')&&!a.entry.split('/').includes('..')&&typeof a.compositionId==='string','缺少合法 Remotion 入口与 Composition ID');
