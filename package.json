@@ -1,0 +1,22 @@
+{
+  "name": "ai-video-studio",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "test": "node --test test/*.test.mjs",
+    "check": "node scripts/doctor.mjs",
+    "build": "node scripts/build.mjs",
+    "start": "node apps/server/src/index.ts",
+    "typecheck": "node node_modules/typescript/bin/tsc --noEmit && node node_modules/typescript/bin/tsc -p apps/web/tsconfig.json --noEmit",
+    "migrate": "node scripts/migrate.mjs",
+    "setup": "node scripts/link-runtime.mjs"
+  },
+  "engines": {
+    "node": ">=22.18"
+  },
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ]
+}

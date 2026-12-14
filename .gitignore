@@ -1,0 +1,10 @@
+.studio/
+node_modules/
+apps/web/dist/
+projects/*
+!projects/.gitkeep
+data/*
+!data/.gitkeep
+.idea/
+assets/*
+!assets/.gitkeep

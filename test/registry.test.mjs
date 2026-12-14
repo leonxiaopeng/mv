@@ -1,0 +1,7 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtemp,writeFile,rm} from 'node:fs/promises';
+import path from 'node:path';import os from 'node:os';
+import {loadRegistry} from '../apps/server/src/config/registry.ts';
+test('只修改配置加载新的 Agent、Skill 与模型选项',async t=>{const root=await mkdtemp(path.join(os.tmpdir(),'registry-'));t.after(()=>rm(root,{recursive:true,force:true}));await writeFile(path.join(root,'custom.mjs'),`export class Custom{constructor(options){this.id=options.id}async check(){return {stages:['storyboard','production']}}}`);const spec=id=>({id,module:'./custom.mjs',export:'Custom',options:{id}});await writeFile(path.join(root,'config.json'),JSON.stringify({agents:[spec('other-agent')],skills:[spec('other-skill')],renderer:spec('other-renderer'),defaults:{storyboard:{agent:'other-agent',skill:'other-skill',model:'different-model'}}}));const registry=await loadRegistry(path.join(root,'config.json'));assert.equal(registry.agents['other-agent'].id,'other-agent');assert.equal(registry.defaults.storyboard.model,'different-model');assert.equal((await registry.capabilities()).length,3)});
+test('缺失适配器必须明确失败，不回退默认实现',async t=>{const root=await mkdtemp(path.join(os.tmpdir(),'registry-'));t.after(()=>rm(root,{recursive:true,force:true}));await writeFile(path.join(root,'config.json'),JSON.stringify({agents:[{id:'missing',module:'./missing.mjs',export:'Missing'}]}));await assert.rejects(loadRegistry(path.join(root,'config.json')),/Cannot find module/)});

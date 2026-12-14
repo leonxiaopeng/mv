@@ -1,0 +1,3 @@
+import {assert,hash} from '../../../../packages/shared/src/contracts.ts';
+export function requireApproval(project:any,stage:string){const revision=project.revisions[stage];assert(revision&&project.approvals.some(a=>a.stage===stage&&a.hash===revision.hash),'该阶段产物尚未批准');return revision}
+export function samePlan(a:any,b:any){const plan=x=>({narrationAsset:x.narrationAsset,fps:x.fps,width:x.width,height:x.height,scenes:x.scenes.map(({id,startFrame,durationFrames,narration,design,assets})=>({id,startFrame,durationFrames,narration,design,assets}))});assert(hash(plan(a))===hash(plan(b)),'制作结果改变了已批准分镜，必须先返修分镜')}

@@ -1,0 +1,39 @@
+{
+  "agents": [
+    {
+      "id": "codex",
+      "module": "../apps/server/src/agents/codex-runner.ts",
+      "export": "CodexAdapter"
+    }
+  ],
+  "skills": [
+    {
+      "id": "video-talkcraft",
+      "module": "../apps/server/src/skills/talkcraft.ts",
+      "export": "TalkcraftAdapter"
+    }
+  ],
+  "renderer": {
+    "module": "../packages/remotion/src/renderer.ts",
+    "export": "RemotionRenderer"
+  },
+  "defaults": {
+    "storyboard": {
+      "agent": "codex",
+      "skill": "video-talkcraft",
+      "artifact": "talkcraft-artifacts"
+    },
+    "production": {
+      "agent": "codex",
+      "skill": "video-talkcraft",
+      "artifact": "talkcraft-artifacts"
+    }
+  },
+  "artifacts": [
+    {
+      "id": "talkcraft-artifacts",
+      "module": "../apps/server/src/artifacts/collector.ts",
+      "export": "IndexedArtifactAdapter"
+    }
+  ]
+}

@@ -1,0 +1,16 @@
+import React,{useState} from 'react';
+import {api,uploadFolder,folderFiles} from '../api/client';
+import {assetKind} from '../../../../packages/shared/src/assets';
+export function CreateProject({capabilities,onCreate,onError}:{capabilities:any[],onCreate:(id:string)=>void,onError:(e:any)=>void}){
+ const [busy,setBusy]=useState(false),[files,setFiles]=useState<File[]>([]),[progress,setProgress]=useState('');
+ const agents=capabilities.filter(c=>c.kind==='agent'),skills=capabilities.filter(c=>c.kind==='skill');
+ const selected=folderFiles(files),folder=files[0]?.webkitRelativePath.split('/')[0];
+ const counts=selected.reduce((result,file)=>{const kind=assetKind(file.name);result[kind]=(result[kind]||0)+1;return result},{} as Record<string,number>);
+ const names={audio:'音频',video:'视频',image:'图片',subtitle:'字幕',text:'文稿 / 代码',other:'其他文件'};
+ return <><h2>创建视频项目</h2><p className="muted">选择整个素材文件夹。系统保留子目录，由所选 Skill 结合音频、字幕、录屏和文稿分析素材，再生成分镜供你审核。</p><form className="panel" onSubmit={async event=>{event.preventDefault();if(!selected.length){onError(Error('请选择包含素材的文件夹'));return}setBusy(true);try{const data=new FormData(event.currentTarget),assets=await uploadFolder(files,(done,total,name)=>setProgress(`正在导入 ${done} / ${total}${name?' · '+name:''}`));const config=Object.fromEntries(['storyboard','production'].map(stage=>[stage,{agent:data.get(stage+'Agent'),skill:data.get(stage+'Skill'),artifact:data.get(stage+'Artifact'),model:data.get(stage+'Model')||undefined}]));const project=await api('/api/projects',{title:data.get('title'),brief:data.get('brief'),assets,sourceFolder:folder,config});await api(`/api/projects/${project.id}/analyze`,{});onCreate(project.id)}catch(e){onError(e)}finally{setBusy(false);setProgress('')}}}>
+ <label>项目名称<input name="title" required disabled={busy}/></label><label>制作要求<textarea name="brief" required disabled={busy} placeholder="主题、时长、风格；素材关系由 Skill 分析"/></label>
+ <label>素材文件夹<input type="file" name="folder" multiple {...({webkitdirectory:'',directory:''} as any)} disabled={busy} onChange={event=>setFiles(Array.from(event.target.files||[]))}/></label>
+ {folder&&<div className="panel"><strong>{folder}</strong><p>已识别 {selected.length} 个文件，保留原目录层级。</p><p className="muted">{Object.entries(counts).map(([kind,count])=>`${names[kind]} ${count}`).join(' · ')}</p>{files.length>selected.length&&<small>已忽略隐藏文件和依赖目录。</small>}<details><summary>查看目录中的文件</summary><pre>{selected.map(file=>file.webkitRelativePath).join('\n')}</pre></details></div>}
+ {['storyboard','production'].map(stage=><fieldset key={stage} disabled={busy}><legend>{stage==='storyboard'?'分镜规划':'动画制作'}</legend><label>Agent<select name={stage+'Agent'}>{agents.map(a=><option disabled={!a.ok} key={a.id}>{a.id}</option>)}</select></label><label>Skill<select name={stage+'Skill'}>{skills.map(a=><option disabled={!a.ok} key={a.id}>{a.id}</option>)}</select></label><label>产物适配器<select name={stage+'Artifact'}>{capabilities.filter(c=>c.kind==='artifact').map(a=><option disabled={!a.ok} key={a.id}>{a.id}</option>)}</select></label><label>模型<input name={stage+'Model'} placeholder="执行器默认模型"/></label></fieldset>)}
+ {progress&&<p role="status">{progress}</p>}<button disabled={busy||!selected.length||!agents.some(a=>a.ok)||!skills.some(a=>a.ok)}>{busy?'正在导入文件夹…':'导入文件夹并开始分析'}</button></form></>;
+}

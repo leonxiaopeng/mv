@@ -1,0 +1,2 @@
+import React from 'react';
+export function Assets({project}:{project:any}){const revision=project.revisions.production||project.revisions.storyboard;return <details className="panel"><summary>实际产物索引 · {revision?.artifactManifest?.artifacts.length||0} 个文件</summary><p>以下路径来自本地工程文件扫描，审批校验其 SHA-256。</p>{revision?.artifactManifest?.artifacts.map(item=><p key={item.path}><span className="badge">{item.type}</span> {item.path} <small>{item.sha256.slice(0,12)}</small></p>)}</details>}

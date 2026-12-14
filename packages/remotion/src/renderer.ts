@@ -1,0 +1,26 @@
+import {access,readFile,writeFile,realpath,mkdir,cp} from 'node:fs/promises';
+import path from 'node:path';
+import os from 'node:os';
+import {createRequire} from 'node:module';
+import {run} from '../../../apps/server/src/agents/process.ts';
+import {assert,validateArtifact} from '../../shared/src/contracts.ts';
+import {runtimeModules,runtimeRequire} from './runtime.ts';
+export async function browserPath(){const candidates=[process.env.CHROME_PATH,path.join(runtimeModules,'.remotion/chrome-headless-shell/158.0.8127.2-remotion-v3/mac-arm64/chrome-headless-shell-mac-arm64/chrome-headless-shell'),'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'];for(const p of candidates.filter(Boolean)){try{await access(p);return p}catch{}}throw new Error('未找到 Chromium，请设置 CHROME_PATH');}
+export class RemotionRenderer {
+ id='remotion';
+ async check(){runtimeRequire('@remotion/bundler');runtimeRequire('@remotion/renderer');return {id:this.id,available:true,browser:await browserPath()}}
+ async render(cwd,a,output,quality='preview'){
+ const workDir=cwd;const buildDir=path.join(workDir,'.studio-render');await mkdir(buildDir,{recursive:true});const native=a.source;cwd=native?path.resolve(workDir,native.root):cwd;
+
+ if(quality==='preview'&&(native?.componentModule||(!a.previewPath&&!native))){await access(path.join(cwd,native?.componentModule||'src/video.tsx'));const {build}=runtimeRequire('esbuild');await writeFile(path.join(buildDir,'studio-player-manifest.json'),JSON.stringify(a));const template=await readFile(new URL('./player-entry.tsx',import.meta.url),'utf8');await writeFile(path.join(buildDir,'player-entry.tsx'),template.replace('{Video}',`{${native?.componentExport||'Video'} as Video}`).replace('__STUDIO_VIDEO__',path.join(cwd,native?.componentModule||'src/video.tsx')).replace('__STUDIO_MANIFEST__','./studio-player-manifest.json'));await mkdir(path.join(workDir,'player'),{recursive:true});await build({entryPoints:[path.join(buildDir,'player-entry.tsx')],bundle:true,outfile:path.join(workDir,'player/app.js'),jsx:'automatic',define:{'process.env.NODE_ENV':'"production"'}});await writeFile(path.join(workDir,'player/index.html'),'<!doctype html><style>body{margin:0;background:#10131a}</style><div id="root"></div><script>window.remotion_staticBase=location.pathname.slice(0,location.pathname.lastIndexOf(\"/\"))+\"/public\";</script><script src="app.js"></script>');}
+
+ if(a.previewPath&&(quality==='preview'||!native)){const preview=path.resolve(workDir,a.previewPath);if(quality==='final'){const info=JSON.parse(await run('ffprobe',['-v','error','-select_streams','v:0','-show_entries','stream=width,height','-of','json',preview]));assert(info.streams[0]?.width===a.width&&info.streams[0]?.height===a.height,'只有低清预览，缺少高清源码或高清成片，不能导出');}await cp(preview,output);await this.validateVideo(output,a);return;}
+ const {bundle}=runtimeRequire('@remotion/bundler');const {selectComposition,renderMedia}=runtimeRequire('@remotion/renderer');
+ const serveUrl=await bundle({entryPoint:path.join(cwd,a.entry),publicDir:path.join(cwd,'public')});
+ const browserExecutable=await browserPath();const composition=await selectComposition({serveUrl,id:a.compositionId,browserExecutable});
+ assert(composition.fps===a.fps&&composition.width===a.width&&composition.height===a.height&&composition.durationInFrames===a.scenes.reduce((n,s)=>n+s.durationFrames,0),'Composition 与标准分镜的画幅、帧率或时长不一致');
+ await renderMedia({composition,serveUrl,browserExecutable,codec:'h264',outputLocation:output,scale:quality==='preview'?0.5:1,crf:quality==='preview'?28:18,concurrency:1});await this.validateVideo(output,a);
+ }
+ async validateVideo(file:string,a:any){const info=JSON.parse(await run('ffprobe',['-v','error','-show_entries','format=duration:stream=codec_type,width,height,r_frame_rate','-of','json',file]));const video=info.streams?.find(s=>s.codec_type==='video');assert(video,'预览没有视频流');const [n,d]=video.r_frame_rate.split('/').map(Number);assert(Math.abs(n/d-a.fps)<.01,'预览帧率与分镜不一致');assert(Math.abs(video.width/video.height-a.width/a.height)<.01,'预览画幅比例不一致');assert(Math.abs(Number(info.format.duration)-a.scenes.reduce((n,s)=>n+s.durationFrames,0)/a.fps)<.15,'预览时长与分镜不一致');if(a.requireAudio)assert(info.streams.some(s=>s.codec_type==='audio'),'口播素材已提供，但预览中缺少音轨');return info}
+
+}
