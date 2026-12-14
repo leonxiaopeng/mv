@@ -30,6 +30,7 @@ export async function providerRoutes({req,res,url,parts,store,workflow,json,body
  if(operation==='acquire'){
   const projectId=input.projectId;assert(projectId,'缺少项目 ID');
   const project=store.get(projectId);
+  assert(!store.jobs(projectId).some((job:any)=>['queued','running'].includes(job.status)),'已有任务正在执行，请等待完成后再补充素材');
   assert(['PLAN_REVIEW','PRODUCTION','DELIVERY_REVIEW','FAILED','REVISION_REQUIRED','CREATED'].includes(project.status),'当前状态不能添加素材；请先完成审核或进入返修');
   if(project.status!=='CREATED'&&project.status!=='FAILED')assert(project.assetManifest,'素材清单尚未生成，请先执行分析');
   const candidate=input.candidate;
@@ -50,6 +51,7 @@ export async function providerRoutes({req,res,url,parts,store,workflow,json,body
   project.assetsDirty=false;
   if(project.assetManifest)await workflow.refreshAssetManifestFile(project,path.join(workflow.root,projectId));
   store.save(project);
+  if(project.revisions.plan)workflow.replan(projectId,`新增素材 ${record.relativePath}，请重新核对素材分析、镜头需求与制作方案`);
   json(res,200,{asset:record,project:{assetNeeds:project.assetNeeds,checkpoint:project.checkpoints?.plan||null}});return true;
  }
  throw new Error('未知素材来源操作：'+String(operation));

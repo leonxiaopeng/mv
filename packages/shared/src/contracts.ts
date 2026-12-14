@@ -54,17 +54,15 @@ export function validatePlan(plan){
 }
 // schemaVersion 2 is the creative plan: on top of the outline it must say, for
 // every asset need, whether the material already exists, still has to be
-// retrieved, has to be made, or cannot be satisfied at all. `existing` holds
-// asset IDs from the analyzed manifest; scene.assets holds relative paths that
-// must also come from that manifest. The plan may not present a file it does
-// not have as finished work.
-export function validateCreativePlan(plan,{assetIds=[],relativePaths=[]}:{assetIds?:string[];relativePaths?:string[]}={}){
+// retrieved, has to be made, or cannot be satisfied at all. Each planning
+// task validates its own structure without relying on another task's assets.
+export function validateCreativePlan(plan){
  validatePlan(plan);
  assert(plan.schemaVersion===2,'创作方案 schemaVersion 必须为 2');
  assert(plan.assets&&Array.isArray(plan.assets.existing)&&plan.assets.existing.every(v=>typeof v==='string'),'创作方案必须列出已有素材');
  assert(Array.isArray(plan.assets.needs),'创作方案必须列出素材需求');
  const sceneIds=new Set(plan.scenes.map(s=>s.id));
- const needIds=new Set();const referenced=new Set();
+ const needIds=new Set();
  for(const need of plan.assets.needs){
   assert(typeof need.id==='string'&&need.id&&!needIds.has(need.id),'素材需求 ID 缺失或重复');needIds.add(need.id);
   assert(['image','video','webpage','audio','graphic','document'].includes(need.kind),'素材需求类型无效：'+need.id);
@@ -73,18 +71,10 @@ export function validateCreativePlan(plan,{assetIds=[],relativePaths=[]}:{assetI
   assert(Array.isArray(need.scenes)&&need.scenes.length>0,'素材需求必须关联镜头：'+need.id);
   for(const scene of need.scenes)assert(sceneIds.has(scene),'素材需求引用了不存在的镜头：'+need.id+' → '+scene);
   assert(['existing','to_retrieve','to_generate','to_animate','unavailable'].includes(need.status),'素材需求状态无效：'+need.id);
-  if(need.status==='existing'){
-   // "existing" must name a real analyzed asset or another declared need; it
-   // may not be a promise that the material will be made later.
-   const okAsset=typeof need.assetId==='string'&&assetIds.includes(need.assetId);
-   const okNeed=typeof need.assetId==='string'&&needIds.has(need.assetId);
-   assert(okAsset||okNeed,'标记为已有的素材需求必须引用已分析素材或另一条需求：'+need.id);
-  }
  }
- const knownPaths=new Set(relativePaths);
  for(const scene of plan.scenes){
-  for(const ref of scene.assetRefs||[])assert(needIds.has(ref)||assetIds.includes(ref),'镜头引用了方案中没有登记的素材需求：'+scene.id+' → '+ref);
-  for(const asset of scene.assets||[])assert(knownPaths.has(asset),'镜头引用了未经分析的素材文件：'+scene.id+' → '+asset);
+  for(const ref of scene.assetRefs||[])assert(typeof ref==='string'&&ref.trim(),'镜头素材引用 ID 格式无效：'+scene.id);
+  for(const asset of scene.assets||[])assert(typeof asset==='string'&&asset.trim(),'镜头素材路径格式无效：'+scene.id);
  }
  return plan;
 }

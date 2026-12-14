@@ -302,10 +302,8 @@ export class Workflow {
 
    if(job.stage==='plan'){
     const raw=await this.readPlanFile(cwd);
-    const assetIds=(project.assetManifest?.assets||[]).map((asset:any)=>asset.id);
-    const relativePaths=(project.assetManifest?.assets||[]).map((asset:any)=>asset.relativePath);
     let plan:any;
-    try{plan=validateCreativePlan(raw,{assetIds,relativePaths})}
+    try{plan=validateCreativePlan(raw)}
     catch(e:any){
      if(raw?.schemaVersion!==2)throw new Error('创作方案必须是 schemaVersion 2 的 creative-plan.json：必须区分已有素材、待检索素材、待生成素材、待制作动效与无法满足的需求');
      throw e;

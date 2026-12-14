@@ -2,7 +2,7 @@ import {access} from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import {createRequire} from 'node:module';
-import {validateArtifact,validateCreativePlan,validatePlan} from '../../../../packages/shared/src/contracts.ts';
+import {validateArtifact,validatePlan} from '../../../../packages/shared/src/contracts.ts';
 import type {MotionRecipe,SkillCheckpoint,SkillManifest,SkillPhase,SkillResource} from '../../../../packages/shared/src/types.ts';
 import {capability,composeManifest,detectCapability,exists} from './detect.ts';
 
@@ -151,7 +151,7 @@ export class NativeSkillAdapter {
   }
   async readDirs(){return [await this.locate()]}
   validateOutput(result:any,stage:string){return validateArtifact(result,stage)}
-  validatePlan(result:any){return result?.schemaVersion===2?validateCreativePlan(result):validatePlan(result)}
+  validatePlan(result:any){return validatePlan(result)}
   async compatibility(){
     const manifest=await this.describe();
     const checks=[

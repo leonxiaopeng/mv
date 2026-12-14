@@ -6,7 +6,7 @@ import path from 'node:path';
 import {Store} from '../apps/server/src/database/store.ts';
 import {Workflow} from '../apps/server/src/workflow/machine.ts';
 import {IndexedArtifactAdapter} from '../apps/server/src/artifacts/collector.ts';
-import {validateArtifact,validatePlan} from '../packages/shared/src/contracts.ts';
+import {validateArtifact,validatePlan,validateCreativePlan} from '../packages/shared/src/contracts.ts';
 import {sameOtherScenes} from '../apps/server/src/workflow/guards.ts';
 const artifact=()=>({schemaVersion:1,fps:30,width:1080,height:1920,entry:'src/index.tsx',compositionId:'Video',scenes:[{id:'one',startFrame:0,durationFrames:60,narration:'示例',design:'相机推进',assets:[],implementation:{engine:'remotion',componentId:'One'}}]});
 const plan=()=>({schemaVersion:2,understanding:{summary:'一段口播与若干参考图'},style:{direction:'推进式动效'},assets:{existing:[],needs:[]},scenes:[{id:'one',purpose:'开场',narration:'示例',visual:'文字推进',durationSeconds:2}],skillSources:['SKILL.md']});
@@ -225,19 +225,24 @@ test('创作方案必须是 schemaVersion 2 并列出素材需求',async t=>{
  assert.equal(x.status,'FAILED');
  assert.match(x.error,/schemaVersion 2/);
 });
-test('方案把尚不存在的文件写成已有素材时直接失败',async t=>{
+test('方案不因独立任务中的素材路径未进入清单而失败',async t=>{
  const {w,store,p}=await setup(t,{planScenes:()=>({...plan(),scenes:[{id:'one',purpose:'开场',narration:'示例',visual:'推进',durationSeconds:2,assets:['fake/missing.png']}]})});
  await toPlanReview(w,p);
  const x=store.get(p.id);
- assert.equal(x.status,'FAILED');
- assert.match(x.error,/未经分析的素材文件/);
+ assert.equal(x.status,'PLAN_REVIEW',x.error);
 });
-test('方案里的已有素材需求必须指向真实素材 id',async t=>{
+test('已有素材需求不依赖其他任务的素材清单',async t=>{
  const {w,store,p}=await setup(t,{planScenes:()=>({...plan(),assets:{existing:[],needs:[{id:'n1',kind:'image',description:'缺失的图',purpose:'开场',scenes:['one'],status:'existing',assetId:'a_notreal'}]}})});
  await toPlanReview(w,p);
  const x=store.get(p.id);
- assert.equal(x.status,'FAILED');
- assert.match(x.error,/已分析素材/);
+ assert.equal(x.status,'PLAN_REVIEW',x.error);
+});
+test('创作方案只检查本任务的素材字段格式',()=>{
+ const need={id:'n1',kind:'image',description:'参考图',purpose:'开场',scenes:['one'],status:'existing',assetId:'a_real'};
+ const input={...plan(),assets:{existing:['a_real'],needs:[need]}};
+ assert.equal(validateCreativePlan(input),input);
+ assert.equal(validateCreativePlan({...input,assets:{existing:['a_other'],needs:[{...need,assetId:'n1'}]}}).assets.existing[0],'a_other');
+ assert.throws(()=>validateCreativePlan({...input,scenes:[{...input.scenes[0],assetRefs:[null]}]}),/素材引用 ID 格式无效/);
 });
 test('分镜引用未登记的素材或编造的动效卡时失败',async t=>{
  for(const [mutation,pattern] of [[(a)=>{a.scenes[0].assets=['invented.png']},/未登记的素材/],[(a)=>{a.scenes[0].motionRefs=['made-up-card']},/不存在的动效配方/]]){

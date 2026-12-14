@@ -22,6 +22,7 @@ export class TalkcraftWorkbenchAdapter {
  async live(){try{const response=await fetch('http://127.0.0.1:5199/api/pipeline',{signal:AbortSignal.timeout(1200)});return response.ok}catch{return false}}
  async linkedSource(){try{return await realpath(path.join(this.root,'workbench/kbsrc'))}catch{return null}}
  async linkedProjectRoot(){const meta=await readFile(path.join(this.root,'workbench/src/kbMeta.ts'),'utf8');const value=meta.match(/KB_PROJECT_ROOT = "([^"]+)"/)?.[1];if(!value)throw new Error('Workbench 未生成工程来源标记');return value}
+ async targetOrigin(projectId:string){if(!this.session||this.session.projectId!==projectId)throw new Error('编辑器会话已失效');return `http://127.0.0.1:${Number(process.env.PORT||5173)}`}
  async open(projectId:string,projectDir:string){
   const compatibility=await this.checkCompatibility(projectDir);
   if(!compatibility.compatible)throw new Error('Talkcraft 工程未通过 Workbench 契约检查：'+compatibility.report);

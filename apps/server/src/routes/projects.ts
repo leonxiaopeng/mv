@@ -72,6 +72,7 @@ export async function projectRoutes({req,res,url,parts,store,workflow,json,body,
   // never becomes "analyzed".
   case 'assets/add':{
    const project=store.get(id);
+   if(store.jobs(id).some((job:any)=>['queued','running'].includes(job.status)))throw new Error('已有任务正在执行，请等待完成后再修改素材');
    const relativePath=assetPath(input.relativePath||input.name||'asset.png');
    const record=await analyzeAsset({name:path.basename(relativePath),relativePath,path:input.path,needId:input.needId,source:input.source||{kind:'manual',provider:input.provider},license:input.license});
    if(!project.assetManifest)throw new Error('素材清单尚未生成，请先执行分析');
@@ -83,10 +84,13 @@ export async function projectRoutes({req,res,url,parts,store,workflow,json,body,
    project.assets=project.assets;
    project.assetsDirty=false;
    await workflow.refreshAssetManifestFile(project,path.join(base,'projects',id));
+   store.save(project);
+   if(project.revisions.plan)workflow.replan(id,`新增素材 ${record.relativePath}，请重新核对制作方案`);
    result=record;break;
   }
   case 'assets/note':{
    const project=store.get(id);
+   if(store.jobs(id).some((job:any)=>['queued','running'].includes(job.status)))throw new Error('已有任务正在执行，请等待完成后再修改素材');
    if(!project.assetManifest)throw new Error('素材清单尚未生成');
    const record=project.assetManifest.assets.find((asset:any)=>asset.id===input.assetId);
    if(!record)throw new Error('素材不存在');
@@ -97,17 +101,18 @@ export async function projectRoutes({req,res,url,parts,store,workflow,json,body,
    if(!text&&record.analysisStatus==='described')record.analysisStatus='probed';
    if(input.licenseStatus){record.license={...record.license,status:input.licenseStatus,note:input.licenseNote||record.license?.note}}
    await workflow.refreshAssetManifestFile(project,path.join(base,'projects',id));
+   store.save(project);
+   if(project.revisions.plan)workflow.replan(id,`素材 ${record.relativePath} 的说明或授权已修改，请重新核对制作方案`);
    result=record;break;
   }
   case 'assets/needs':{
    const project=store.get(id);
+   if(store.jobs(id).some((job:any)=>['queued','running'].includes(job.status)))throw new Error('已有任务正在执行，请等待完成后再修改素材需求');
    if(!input.needs||!Array.isArray(input.needs))throw new Error('素材需求格式错误');
    project.assetNeeds=project.assetNeeds?.map((need:any)=>{const update=input.needs.find((item:any)=>item.id===need.id);return update?{...need,...update}:need})||input.needs;
-   if(project.revisions.plan){
-    const plan={...project.revisions.plan.plan,assets:{...project.revisions.plan.plan.assets,needs:project.assetNeeds}};
-    project.revisions.plan={...project.revisions.plan,plan};
-   }
-   store.save(project);result=project.assetNeeds;break;
+   store.save(project);
+   if(project.revisions.plan)workflow.replan(id,'素材需求清单已修改，请重新规划并核对每个镜头的素材引用');
+   result=project.assetNeeds;break;
   }
   case 'preset':{
    const project=store.get(id);

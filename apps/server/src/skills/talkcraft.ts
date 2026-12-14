@@ -2,7 +2,7 @@ import {access,readFile} from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import {createRequire} from 'node:module';
-import {assert,validateArtifact,validateCreativePlan,validatePlan} from '../../../../packages/shared/src/contracts.ts';
+import {assert,validateArtifact,validatePlan} from '../../../../packages/shared/src/contracts.ts';
 import type {MotionRecipe,SkillManifest} from '../../../../packages/shared/src/types.ts';
 import {capability,composeManifest,detectCapability,exists,globFiles} from './detect.ts';
 export const skillRoot=process.env.TALKCRAFT_PATH||path.join(os.homedir(),'.codex/skills/video-talkcraft');
@@ -120,7 +120,7 @@ export class TalkcraftAdapter {
   return `读取 ${root}/SKILL.md，按当前阶段引用真实 references 和 template/cards 资源。你是创作执行器，外部程序管理审批；不要启动 Skill 自身工作台或改变流程状态。\n当前任务：${JSON.stringify(task)}\n技能能力（本地检测）：${JSON.stringify(Object.fromEntries(Object.entries(manifest.capabilities).map(([key,value]:any)=>[key,{available:value.available,count:value.count??value.sources.length}])))}\n本阶段按需读取：${this.stageIndex(task.stage).join('、')}（不要一次读完整库）\n分镜与制作阶段优先查当前 Skill 的真实动效库与源码，再决定复用、组合或新写；复用时在 scene 写 motionRefs:['卡片 ID']，新写可写 motionNote，不得凭名称伪称复用。用户指定某镜动效时只调整该镜。\n若 task.targetSceneId 有值，本轮只修改该镜设计；其他镜头的内容、顺序、时长与素材保持原样，输出仍保留完整分镜。返修意见中的 sceneId 指定镜头，visualNotes 是口播没有提及但画面需要展示的内容，assets 是本次新加素材的相对路径；按镜头落实，并在本轮产物的 design 与素材引用中体现。不要把 visualNotes 冒充口播原文。\n${rules}\n${task.stage!=='plan'?'已批准方案：'+JSON.stringify(task.approvedPlan??null)+'\n':''}${task.approvedStoryboard?'已批准分镜：'+JSON.stringify(task.approvedStoryboard)+'\n':''}${task.feedback?.length?'返修意见：'+JSON.stringify(task.feedback)+'\n':''}最终只回复完成摘要：完成项、未完成项、缺失素材和已做的真实检查。`;
  }
  validateOutput(result,stage){return validateArtifact(result,stage)}
- validatePlan(result){return result?.schemaVersion===2?validateCreativePlan(result):validatePlan(result)}
+ validatePlan(result){return validatePlan(result)}
  // Claude Code confines file tools to the working directory; the Skill is outside it.
  async readDirs(){await this.locate();return [this.root]}
  async compatibility(){

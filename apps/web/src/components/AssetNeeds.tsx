@@ -34,7 +34,7 @@ export function AssetNeeds({project,plan,needs,onChanged,onError}:{project:any;p
  };
  return <section className="panel">
   <h3>素材需求与缺口</h3>
-  <p className="muted">每条需求都标了状态。标记为已有的必须指向真实已分析素材；“待检索/待生成/无法满足”在制作时会被明确说明，不会被当成已完成文件。</p>
+  <p className="muted">每条需求都标了状态。“待检索/待生成/无法满足”在制作时会被明确说明，不会被当成已完成文件。</p>
   <div className="need-list">
    {needs.map((need:any)=><article key={need.id} className={'need-row status-'+need.status}>
     <header><span className={'badge '+need.status}>{statusLabels[need.status]||need.status}</span><strong>{need.id}</strong><span>{kindLabels[need.kind]||need.kind}</span><small className="muted">镜头 {need.scenes.join('、')}</small></header>
