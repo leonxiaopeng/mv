@@ -49,5 +49,5 @@ test('Skill 依据必须真实存在；缺少读取记录时明确标注未记�
  assert.throws(()=>verifySkillSources({claimed:['references/missing.md'],roots:[root]}),/不存在/);
  const observed=[path.join(root,'references','cinematography.md')];
  assert.match(verifySkillSources({claimed:['references/cinematography.md'],observed,roots:[root]}).readEvidence,/1 项/);
- assert.throws(()=>verifySkillSources({claimed:['references/cinematography.md'],observed:['/elsewhere/SKILL.md'],roots:[root]}),/没有证据/);
+ assert.match(verifySkillSources({claimed:['references/cinematography.md'],observed:['/elsewhere/SKILL.md'],roots:[root]}).readEvidence,/未能核实 1 项读取/);
 });

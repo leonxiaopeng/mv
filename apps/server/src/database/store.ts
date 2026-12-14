@@ -35,7 +35,7 @@ function migrateProject(project:any){
 }
 export class Store {
  db:DatabaseSync;
- constructor(root){mkdirSync(root,{recursive:true});this.db=new DatabaseSync(path.join(root,'studio.db'));this.db.exec(`PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY, body TEXT NOT NULL); CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, project TEXT NOT NULL, stage TEXT NOT NULL, status TEXT NOT NULL, body TEXT NOT NULL);`);this.db.exec("UPDATE jobs SET status='queued' WHERE status='running'");this.migrate();}
+ constructor(root){mkdirSync(root,{recursive:true});this.db=new DatabaseSync(path.join(root,'studio.db'));this.db.exec(`PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY, body TEXT NOT NULL); CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, project TEXT NOT NULL, stage TEXT NOT NULL, status TEXT NOT NULL, body TEXT NOT NULL); CREATE TABLE IF NOT EXISTS interactions(id TEXT PRIMARY KEY, project TEXT NOT NULL, task TEXT NOT NULL, status TEXT NOT NULL, body TEXT NOT NULL); CREATE TABLE IF NOT EXISTS messages(id TEXT PRIMARY KEY, project TEXT NOT NULL, task TEXT, role TEXT NOT NULL, body TEXT NOT NULL);`);this.db.exec("UPDATE jobs SET status='queued' WHERE status='running'");this.migrate();}
  migrate(){
   const rows=this.db.prepare('SELECT id,body FROM projects').all();
   for(const row of rows){
@@ -52,4 +52,10 @@ export class Store {
  job(j){this.db.prepare('INSERT OR REPLACE INTO jobs VALUES(?,?,?,?,?)').run(j.id,j.project,j.stage,j.status,JSON.stringify(j));return j}
  jobs(id){return this.db.prepare('SELECT body,status FROM jobs WHERE project=? ORDER BY rowid').all(id).map(r=>({...JSON.parse(String(r.body)),status:r.status}))}
  next(){const r=this.db.prepare("SELECT body FROM jobs WHERE status='queued' ORDER BY rowid LIMIT 1").get();return r&&JSON.parse(String(r.body))}
+ interaction(value){this.db.prepare('INSERT OR REPLACE INTO interactions VALUES(?,?,?,?,?)').run(value.interactionId,value.projectId,value.taskId,value.status,JSON.stringify(value));return value}
+ interactions(project){return this.db.prepare('SELECT body FROM interactions WHERE project=? ORDER BY rowid').all(project).map(r=>JSON.parse(String(r.body)))}
+ getInteraction(id){const row=this.db.prepare('SELECT body FROM interactions WHERE id=?').get(id);return row&&JSON.parse(String(row.body))}
+ message(value){this.db.prepare('INSERT INTO messages VALUES(?,?,?,?,?)').run(value.id,value.projectId,value.taskId||null,value.role,JSON.stringify(value));return value}
+ updateMessage(value){this.db.prepare('UPDATE messages SET body=? WHERE id=?').run(JSON.stringify(value),value.id);return value}
+ messages(project){return this.db.prepare('SELECT body FROM messages WHERE project=? ORDER BY rowid').all(project).map(r=>JSON.parse(String(r.body)))}
 }

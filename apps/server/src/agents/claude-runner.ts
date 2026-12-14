@@ -2,13 +2,13 @@ import {access,realpath,writeFile} from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import {run} from './process.ts';
-const quote=(value:string)=>JSON.stringify(value);
+import {sandboxProfile} from './sandbox.ts';
 // Same OS-level boundary as the Codex runner: the agent may only write its task
 // directory, the temp directory and its own CLI state, and cannot reach the
 // controller on localhost. Approvals stay in the controller.
-export function claudeSandboxProfile({cwd,tmp=os.tmpdir(),home=os.homedir(),stateDirs=[]}:{cwd:string;tmp?:string;home?:string;stateDirs?:string[]}){
- const writable=[cwd,tmp,...stateDirs.map(p=>path.resolve(p)),path.join(home,'.claude'),path.join(home,'Library/Caches/claude-cli-nodejs'),path.join(home,'Library/Application Support/ClaudeCode')];
- return `(version 1)(allow default)(deny file-write*)(allow file-write* ${writable.map(p=>`(subpath ${quote(p)})`).join(' ')} (literal ${quote(path.join(home,'.claude.json'))}) (literal "/dev/null") (literal "/dev/tty"))(deny network-outbound (remote ip "localhost:*"))`;
+export function claudeSandboxProfile({cwd,tmp=os.tmpdir(),home=os.homedir(),stateDirs=[],controllerPort=Number(process.env.PORT||5173)}:{cwd:string;tmp?:string;home?:string;stateDirs?:string[];controllerPort?:number}){
+ const writable=[tmp,...stateDirs.map(p=>path.resolve(p)),path.join(home,'.claude'),path.join(home,'Library/Caches/claude-cli-nodejs'),path.join(home,'Library/Application Support/ClaudeCode')];
+ return sandboxProfile({cwd,writable,literals:[path.join(home,'.claude.json')],controllerPort});
 }
 // `claude -p` can exit 0 while reporting an API/auth failure in its result
 // event, so the exit code alone is not evidence that the task ran.

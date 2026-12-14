@@ -4,10 +4,11 @@ import {CreativeAnalysis} from './CreativeAnalysis';
 import {Preview} from '../components/Preview';
 import {MotionLibrary} from '../components/MotionLibrary';
 import {StyleAndEditor} from '../components/StyleAndEditor';
+import {AgentConversation} from '../components/AgentConversation';
 import {uploadFolder,folderFiles} from '../api/client';
 
 const time=(seconds:number)=>`${String(Math.floor(seconds/60)).padStart(2,'0')}:${String(Math.floor(seconds%60)).padStart(2,'0')}`;
-const statusName:Record<string,string>={CREATED:'等待开始',ANALYZING:'正在分析素材',PLANNING:'正在生成创作方案',PLAN_REVIEW:'创作方案待审核',PRODUCTION:'制作中',DELIVERY_REVIEW:'成片待审核',COMPLETED:'已完成',REVISION_REQUIRED:'返修中',FAILED:'任务失败'};
+const statusName:Record<string,string>={CREATED:'等待开始',ANALYZING:'正在分析素材',PLANNING:'正在生成创作方案',PLAN_REVIEW:'创作方案待审核',PRODUCTION:'制作中',DELIVERY_REVIEW:'成片待审核',COMPLETED:'已完成',REVISION_REQUIRED:'返修中',WAITING_INPUT:'等待你的回答',FAILED:'任务失败'};
 
 // The first half of the project page is the creative-analysis stage: material,
 // capabilities, the plan and its asset gaps. Production review only appears
@@ -52,6 +53,7 @@ export function ProjectReview({project:p,action,openEditor,capabilities}:{projec
  return <>
   <div className="project-heading"><div><span className="eyebrow">PROJECT WORKSPACE</span><h2>{p.title}</h2><p className="muted">{p.brief}</p></div><span className="badge status-badge">{statusName[p.status]||p.status}</span></div>
   {p.error&&<div className="error">{p.error}</div>}
+  <AgentConversation project={p}/>
   {(!planApproved||planPending||p.status==='PLANNING'||p.status==='ANALYZING'||p.status==='CREATED')&&<CreativeAnalysis project={p} action={action} capabilities={capabilities}/>}
   {planApproved&&<>
    {p.revisions.plan&&<details className="panel"><summary>已批准创作方案 · {p.revisions.plan.hash.slice(0,8)}</summary><p>{p.revisions.plan.plan.understanding.summary}</p><p className="muted">{p.revisions.plan.plan.style.direction}</p>{p.revisions.plan.plan.scenes.map((s:any)=><p key={s.id}><strong>{s.id}</strong> · {s.purpose}</p>)}<button className="secondary" onClick={()=>action('replan',{feedback:'重新规划：保持已上传素材，调整方案与镜头设计，并在素材需求清单中说明变化'})}>让 AI 重新规划</button></details>}

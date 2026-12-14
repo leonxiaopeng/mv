@@ -23,7 +23,7 @@ export async function projectRoutes({req,res,url,parts,store,workflow,json,body,
   store.get(id);
   res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache','Connection':'keep-alive'});
   let last='';
-  const emit=()=>{const value=JSON.stringify({...store.get(id),jobs:store.jobs(id)});if(value!==last){last=value;res.write('data: '+JSON.stringify({changed:true})+'\n\n')}else res.write(': heartbeat\n\n')};  emit();const timer=setInterval(emit,1000);req.on('close',()=>clearInterval(timer));return true;
+  const emit=()=>{const project=store.get(id),jobs=store.jobs(id),messages=store.messages(id),interactions=store.interactions(id);const value=JSON.stringify({project,jobs,messages,interactions});if(value!==last){last=value;res.write('data: '+JSON.stringify({status:project.status,checkpoints:project.checkpoints,jobs,messages,interactions})+'\n\n')}else res.write(': heartbeat\n\n')};  emit();const timer=setInterval(emit,1000);req.on('close',()=>clearInterval(timer));return true;
  }
  if(req.method==='GET'){
   const project=store.get(id);
@@ -39,6 +39,7 @@ export async function projectRoutes({req,res,url,parts,store,workflow,json,body,
    return true;
   }
   if(operation==='creative-plan'){json(res,200,project.revisions.plan?{plan:project.revisions.plan.plan,revision:{hash:project.revisions.plan.hash,jobId:project.revisions.plan.jobId,evidence:project.revisions.plan.evidence,createdAt:project.revisions.plan.createdAt},manifest:publicProject(project).assetManifest,needs:project.assetNeeds||[],checkpoint:project.checkpoints?.plan||null}:{plan:null,manifest:publicProject(project).assetManifest});return true}
+  if(operation==='conversation'){json(res,200,{messages:store.messages(id),interactions:store.interactions(id)});return true}
   if(operation==='assets'){json(res,200,publicProject(project).assetManifest);return true}
   if(operation==='capabilities'){const presetId=project.preset&&project.preset!=='custom'?project.preset:null;if(!presetId)json(res,200,project.capabilityReport||null);else json(res,200,await planCapabilities({presetId,skills,editors}));return true}
   if(operation.startsWith('asset-frame/')){const filename=operation.slice('asset-frame/'.length);const manifest=project.assetManifest;const allowed=(manifest?.assets||[]).flatMap((asset:any)=>asset.keyframes||[]).some((file:string)=>path.basename(file)===filename);if(!allowed)throw new Error('关键帧不属于当前项目');const file=path.join(base,'projects',id,'keyframes',filename);res.writeHead(200,{'Content-Type':'image/jpeg','Cache-Control':'private, max-age=600'});res.end(await readFile(file));return true}
@@ -66,6 +67,8 @@ export async function projectRoutes({req,res,url,parts,store,workflow,json,body,
   case 'revisions':case 'revise':result=workflow.revise(id,input.stage,input.feedback,{sceneId:input.sceneId,visualNotes:input.visualNotes,assets:input.assets});break;
   case 'plan/replan':case 'replan':result=workflow.replan(id,input.feedback);break;
   case 'retry':result=workflow.retry(id);break;
+  case 'conversation/message':result=workflow.postMessage(id,input.text);break;
+  case 'conversation/answer':result=workflow.answerInteraction(id,input.interactionId,input.version,input.answer);break;
   case 'cancel':workflow.cancel(id);result={ok:true};break;
   // Add material found by a provider or supplied by the user. The analyzer
   // runs before the material is linked into the project, so an unreadable file

@@ -1,7 +1,7 @@
 // The platform's public lifecycle. Skill-specific steps (SHOTBOOK, first-shot
 // confirmation, pilot samples, …) are not public states: they are declared by
 // the selected Skill adapter as checkpoints inside PRODUCTION.
-export const states=['CREATED','ANALYZING','PLANNING','PLAN_REVIEW','PRODUCTION','DELIVERY_REVIEW','COMPLETED','REVISION_REQUIRED','FAILED'] as const;
+export const states=['CREATED','ANALYZING','PLANNING','PLAN_REVIEW','PRODUCTION','DELIVERY_REVIEW','COMPLETED','REVISION_REQUIRED','WAITING_INPUT','FAILED'] as const;
 export type PublicState=typeof states[number];
 // Internal job stages → public state. `storyboard` and `production` both live
 // inside PRODUCTION; the difference is which checkpoint is pending.

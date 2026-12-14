@@ -1,4 +1,6 @@
 export type Stage = 'plan' | 'storyboard' | 'production';
+export type InteractionType='question'|'choice'|'approval'|'revision_request';
+export interface AgentInteraction {type:InteractionType;interactionId:string;question:string;options?:{label:string;value:string}[];multiple?:boolean;artifactRefs:string[];projectId:string;taskId:string;stage:string;status:'pending'|'answered'|'invalidated';version:string;createdAt:string;updatedAt:string;answer?:string|string[]}
 export interface VideoScene {id:string; startFrame:number; durationFrames:number; narration:string; design:string; assets:string[]; assetRefs?:string[]; assetRequests?:{kind:'image'|'video';description:string}[]; motionRefs?:MotionRef[]; motionSkill?:string; motionNote?:string; implementation?:{engine:'remotion';componentId:string;props?:Record<string,unknown>}}
 /** A motion reference is either a bare recipe ID or an explicit {skill,id}. */
 export type MotionRef = string | {skill:string; id:string};
@@ -38,7 +40,7 @@ export interface VideoPlan {
 }
 export type AnyPlan = VideoPlan | CreativePlan;
 export interface VideoTask {id:string;stage:Stage;sceneId?:string;targetSceneId?:string;focusScene?:VideoScene;skillId?:string;brief:string;assets:string[];approvedPlan?:AnyPlan;approvedStoryboard?:Storyboard;feedback:{stage:Stage;text:string;at:string;sceneId?:string|null;visualNotes?:string;assets?:string[]}[];model?:string;assetManifest?:AssetManifest;skillManifest?:SkillManifest;preset?:ProductionPreset;planTemplate?:string}
-export interface AgentResult {workDir:string;summary?:string}
+export interface AgentResult {workDir:string;summary?:string;interaction?:Partial<AgentInteraction>;sessionId?:string}
 export interface ExecutionContext {cwd:string;prompt:string;signal:AbortSignal;onLog:(text:string)=>void;readDirs?:string[]}
 export interface AgentAdapter {id:string;check():Promise<unknown>;execute(task:VideoTask,context:ExecutionContext):Promise<AgentResult>}
 export interface SkillAdapter {id:string;check():Promise<unknown>;prepareTask(task:VideoTask):Promise<string>;readDirs?():Promise<string[]>;validateOutput(result:Storyboard,stage:Stage):Storyboard;validatePlan?(result:AnyPlan):AnyPlan;describe?():Promise<SkillManifest>;motionLibrary?():Promise<MotionRecipe[]>;motionPreview?(id:string):Promise<{file:string;mime:string}>;motionAsset?(parts:string[]):Promise<{file:string;mime:string}>;phases?():Promise<SkillPhase[]>;compatibility?(target:SkillManifest):Promise<CompatibilityReport>}

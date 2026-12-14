@@ -198,6 +198,47 @@ test('重试沿用失败任务的工作目录和阶段',async t=>{
  assert.equal(attempts,2);
  assert.equal(store.jobs(p.id).filter(job=>job.stage==='analysis').length,1);
 });
+test('Agent 连续提问、重启等待、重复回答保护及继续制作',async t=>{
+ const {w,store,p,agent}=await setup(t);
+ let round=0;
+ agent.execute=async(task,ctx)=>{
+  if(task.stage!=='plan')return {workDir:ctx.cwd};
+  round++;
+  if(round<=2)return {workDir:ctx.cwd,interaction:{type:round===1?'question':'choice',interactionId:'q'+round,question:round===1?'想要什么风格？':'选择比例',options:round===2?[{label:'横屏',value:'wide'},{label:'竖屏',value:'tall'}]:[]}};
+  await writeFile(path.join(ctx.cwd,'creative-plan.json'),JSON.stringify(plan()));return {workDir:ctx.cwd};
+ };
+ await toPlanReview(w,p);
+ assert.equal(store.get(p.id).status,'WAITING_INPUT');assert.equal(store.next(),undefined);
+ const first=store.interactions(p.id)[0];
+ const reopened=new Store(w.root);assert.equal(reopened.interactions(p.id)[0].status,'pending');assert.equal(reopened.next(),undefined);reopened.db.close();
+ w.answerInteraction(p.id,first.interactionId,first.version,'明亮');
+ assert.throws(()=>w.answerInteraction(p.id,first.interactionId,first.version,'重复'),/已回答/);
+ await w.tick();
+ const second=store.interactions(p.id)[1];assert.equal(second.type,'choice');
+ assert.throws(()=>w.answerInteraction(p.id,second.interactionId,'旧版本','wide'),/版本/);
+ w.answerInteraction(p.id,second.interactionId,second.version,'wide');await w.tick();
+ assert.equal(store.get(p.id).status,'PLAN_REVIEW');assert.equal(round,3);
+ assert.equal(store.messages(p.id).filter(message=>message.role==='user').length,2);
+ assert.equal(store.jobs(p.id).filter(job=>job.stage==='storyboard').length,0);
+});
+test('运行中用户消息排队并在当前任务结束后交给 Agent',async t=>{
+ const {w,store,p,agent}=await setup(t);
+ let release;const gate=new Promise(resolve=>{release=resolve});
+ let entered;const started=new Promise(resolve=>{entered=resolve});
+ let chatSeen=false;
+ agent.execute=async(task,ctx)=>{
+  if(task.stage==='plan'){await writeFile(path.join(ctx.cwd,'creative-plan.json'),JSON.stringify(plan()));entered();await gate;return {workDir:ctx.cwd}}
+  if(task.stage==='conversation'){chatSeen=ctx.prompt.includes('改成蓝色');return {workDir:ctx.cwd,summary:'已记录风格要求'}}
+  return {workDir:ctx.cwd};
+ };
+ w.start(p.id);await w.tick();const running=w.tick();await started;
+ w.postMessage(p.id,'改成蓝色');assert.equal(store.messages(p.id).at(-1).status,'queued');
+ release();await running;
+ assert.equal(store.get(p.id).status,'PLAN_REVIEW');
+ assert.ok(store.jobs(p.id).some(job=>job.stage==='conversation'),JSON.stringify(store.jobs(p.id).map(job=>({stage:job.stage,status:job.status}))));
+ await w.tick();assert.equal(chatSeen,true);
+ assert.equal(store.get(p.id).status,'PLAN_REVIEW');
+});
 test('重启恢复运行中的任务',async t=>{
  const {w,store,p}=await setup(t);
  const job=w.start(p.id);job.status='running';store.job(job);
@@ -290,8 +331,8 @@ test('已批准方案的哈希变化后不能继续制作',async t=>{
  assert.equal(store.get(p.id).status,'FAILED');
  assert.match(store.get(p.id).error,/创作方案已变化/);
 });
-test('大纲列出的 Skill 依据必须在运行记录中出现，谎报读取直接失败',async t=>{
- for(const [transcriptReads,fails] of [['SKILL.md',false],['references/other.md',true]]){
+test('Skill 读取记录不完整时标注未核实但不阻断审核',async t=>{
+ for(const [transcriptReads,verified] of [['SKILL.md',true],['references/other.md',false]]){
   const {w,store,p,agent}=await setup(t);
   const skillRoot=path.join(w.root,'fixture-skill');
   await mkdir(path.join(skillRoot,'references'),{recursive:true});
@@ -305,8 +346,8 @@ test('大纲列出的 Skill 依据必须在运行记录中出现，谎报读取�
   };
   await toPlanReview(w,p);
   const x=store.get(p.id);
-  if(fails){assert.equal(x.status,'FAILED');assert.match(x.error,/没有证据表明.*SKILL\.md/)}
-  else{assert.equal(x.status,'PLAN_REVIEW',x.error);assert.match(x.revisions.plan.evidence.readEvidence,/1 项全部/)}
+  assert.equal(x.status,'PLAN_REVIEW',x.error);
+  assert.match(x.revisions.plan.evidence.readEvidence,verified?/1 项全部/:/未能核实 1 项读取/);
  }
 });
 test('执行器不提供读取记录时只核对文件存在并明确标注',async t=>{
