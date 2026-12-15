@@ -146,7 +146,7 @@ export class NativeSkillAdapter {
   async prepareTask(task:any){
     const root=await this.locate();
     const manifest=await this.describe();
-    const rules=task.stage==='plan'?planRules:task.stage==='storyboard'?storyboardRules:productionRules;
+    const rules=task.stage==='plan'?planRules:task.stage==='storyboard'?storyboardRules:task.autoProduce&&!task.sceneId?`一次完成整片所有镜头的动效制作。沿用 approved-storyboard.json、approved-plan.json 与现有工程；每镜优先使用 motion-registry.json 中已有组件并只设置 props。仅对确实缺失的通用动效批量实现候选组件。输出完整 storyboard.json 与 studio-artifacts.json，不改变镜头 id、时长和口播。不得安装依赖或导出最终 MP4。`:productionRules;
     let recipes='';
     if(this.spec.motionRecipes){
       try{const library=await this.motionLibrary();recipes=`可用配方（真实检测，motionRefs 只能引用这些 ID）：${JSON.stringify(library.map(recipe=>recipe.id))}\n`}catch{}

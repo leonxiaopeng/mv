@@ -116,7 +116,7 @@ export class TalkcraftAdapter {
  stageIndex(stage:string){return (stageIndex as any)[stage]||stageIndex.plan}
  async prepareTask(task:any){
   const root=await this.locate();const manifest=await this.manifest();
-  const rules=task.stage==='plan'?planRules:task.stage==='storyboard'?storyboardRules:productionRules;
+  const rules=task.stage==='plan'?planRules:task.stage==='storyboard'?storyboardRules:task.autoProduce&&!task.sceneId?`本轮完成整片所有镜头的动效制作，复用工作目录已有工程和 motion-registry.json 的组件，匹配成功只填写 props。不要按镜头重新执行完整 Skill。保留 approved-storyboard.json 的时间轴与口播，输出完整可渲染产物。`:productionRules;
   return `读取 ${root}/SKILL.md，按当前阶段引用真实 references 和 template/cards 资源。你是创作执行器，外部程序管理审批；不要启动 Skill 自身工作台或改变流程状态。
 动效先走本地特效注册表 motion-registry.json（工作目录根）：按分镜需要匹配已有组件，已有组件只填写 props，不为单个镜头生成新动画代码；没有合适组件时才新写候选组件（写在任务目录并登记 motion-candidates.json），平台不会渲染公共库以外的组件，摘要里说明新组件名、用途和所需测试。
 \n当前任务：${JSON.stringify(task)}\n技能能力（本地检测）：${JSON.stringify(Object.fromEntries(Object.entries(manifest.capabilities).map(([key,value]:any)=>[key,{available:value.available,count:value.count??value.sources.length}])))}\n本阶段按需读取：${this.stageIndex(task.stage).join('、')}（不要一次读完整库）\n分镜与制作阶段优先查当前 Skill 的真实动效库与源码，再决定复用、组合或新写；复用时在 scene 写 motionRefs:['卡片 ID']，新写可写 motionNote，不得凭名称伪称复用。用户指定某镜动效时只调整该镜。\n若 task.targetSceneId 有值，本轮只修改该镜设计；其他镜头的内容、顺序、时长与素材保持原样，输出仍保留完整分镜。返修意见中的 sceneId 指定镜头，visualNotes 是口播没有提及但画面需要展示的内容，assets 是本次新加素材的相对路径；按镜头落实，并在本轮产物的 design 与素材引用中体现。不要把 visualNotes 冒充口播原文。\n${rules}\n${task.stage!=='plan'?'已批准方案：'+JSON.stringify(task.approvedPlan??null)+'\n':''}${task.approvedStoryboard?'已批准分镜：'+JSON.stringify(task.approvedStoryboard)+'\n':''}${task.feedback?.length?'返修意见：'+JSON.stringify(task.feedback)+'\n':''}最终只回复完成摘要：完成项、未完成项、缺失素材和已做的真实检查。`;

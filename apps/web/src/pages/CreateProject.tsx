@@ -40,12 +40,12 @@ export function CreateProject({capabilities,onCreate,onError,projects=[]}:{capab
    let finalTitle=projectTitle;
    if(sameName.length&&reuse==='new')finalTitle=`${projectTitle} · v${sameName.length+1}`;
    const config={preset,plan:{agent:data.get('agent')||current?.skillId&&agents[0]?.id},storyboard:{agent:data.get('agent')||agents[0]?.id,artifact:data.get('artifact')||'talkcraft-artifacts'},production:{agent:data.get('agent')||agents[0]?.id,artifact:data.get('artifact')||'talkcraft-artifacts'},model:data.get('model')||undefined};
-   const project=await api('/api/projects',{title:finalTitle,brief:String(data.get('brief')||brief),assets,sourceFolder:folder,config,preset,mode,aspect});
+   const project=await api('/api/projects',{title:finalTitle,brief:String(data.get('brief')||brief),assets,sourceFolder:folder,config,preset,mode,aspect,autoProduce:true});
    await api(`/api/projects/${project.id}/analyze`,{});
    onCreate(project.id);
   }catch(e){onError(e)}finally{setBusy(false);setProgress('')}
  };
- return <><h2>创建视频项目</h2><p className="muted">选择制作预设和素材文件夹。系统先做客观素材分析，再由对应 Skill 生成创作方案（含素材需求清单）交你审核；确认方案前不会开始正式制作。</p>
+ return <><h2>创建视频项目</h2><p className="muted">选择制作预设和素材文件夹。提交后自动制作完整视频预览，随后由你审片并确认最终导出。</p>
  <form className="panel" onSubmit={submit}>
   <fieldset disabled={busy}><legend>制作预设</legend>
    {presets.map((item:any)=><label key={item.id} className={'preset-option '+(preset===item.id?'active':'')}>

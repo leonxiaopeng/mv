@@ -53,7 +53,7 @@ export class Workflow {
   }
   return this.store.save({
    id:randomUUID(),title:input.title,brief:input.brief,
-   mode,aspect,preset:presetId,
+   mode,aspect,preset:presetId,autoProduce:input.autoProduce===true,
    assets:(input.assets||[]).map(asset=>({...asset,origin:'user_initial'})),
    sourceFolder:input.sourceFolder||null,config,
    status:'CREATED',revisions:{},approvals:[],feedback:[],assetNeeds:[],checkpoints:{},
@@ -62,6 +62,10 @@ export class Workflow {
  }
  enqueue(project,stage,extra:any={}){
   assert(!this.store.jobs(project.id).some((job:any)=>['queued','running'].includes(job.status)),'已有任务正在执行');
+  if(project.autoProduce&&['plan','storyboard','production'].includes(stage)){
+   const calls=this.store.jobs(project.id).filter((job:any)=>['plan','storyboard','production'].includes(job.stage)).length;
+   assert(calls<5,'自动制作已达到 5 次 Agent 调用上限；现有产物已保留');
+  }
   const job=this.store.job({id:randomUUID(),project:project.id,stage,...extra,status:'queued',createdAt:new Date().toISOString()});
   project.status=statusForStage[stage]||project.status;
   project.error=null;
@@ -150,7 +154,7 @@ export class Workflow {
   const order=stage==='plan'?['plan','storyboard','delivery']:stage==='storyboard'?['storyboard','delivery']:['delivery'];
   for(const id of order)if(project.checkpoints?.[id])project.checkpoints[id]={...project.checkpoints[id],status:'pending',approvedHash:undefined,invalidatedAt:new Date().toISOString()};
  }
- retry(id){return this.store.transaction(()=>{const project=this.store.get(id);assert(project.status==='FAILED','只有失败任务可以重试');const failed=this.store.jobs(id).filter((job:any)=>job.status==='failed').at(-1);const extra=failed?.sceneId?{sceneId:failed.sceneId,repairOnly:failed.repairOnly}:failed?.targetSceneId?{targetSceneId:failed.targetSceneId}:{};return this.enqueue(project,project.failedStage,{...extra,...(failed?{resumeFromJobId:failed.id,resumeError:failed.error}:{})})})}
+ retry(id){return this.store.transaction(()=>{const project=this.store.get(id);assert(project.status==='FAILED','只有失败任务可以重试');const failed=this.store.jobs(id).filter((job:any)=>job.status==='failed').at(-1);assert(this.store.jobs(id).filter((job:any)=>job.stage===project.failedStage&&job.resumeFromJobId).length<2,'同一阶段已达到重试上限');const extra=failed?.sceneId?{sceneId:failed.sceneId,repairOnly:failed.repairOnly}:failed?.targetSceneId?{targetSceneId:failed.targetSceneId}:{};return this.enqueue(project,project.failedStage,{...extra,...(failed?{resumeFromJobId:failed.id,resumeError:failed.error}:{})})})}
  postMessage(id,text){return this.store.transaction(()=>{const project=this.store.get(id);assert(typeof text==='string'&&text.trim(),'消息不能为空');const value=this.store.message({id:randomUUID(),projectId:id,taskId:this.current?.project===id?this.current.id:null,role:'user',text:text.trim(),status:'queued',createdAt:new Date().toISOString()});if(!this.store.jobs(id).some((job:any)=>['queued','running','waiting'].includes(job.status)))this.enqueue(project,'conversation',{previousStatus:project.status});return value})}
  answerInteraction(id,interactionId,version,answer){return this.store.transaction(()=>{const project=this.store.get(id),item=this.store.getInteraction(interactionId);assert(item&&item.projectId===id,'交互请求不存在');assert(item.status==='pending'&&item.version===version,'问题已回答或版本已变化，请刷新页面');const job=this.store.jobs(id).find((entry:any)=>entry.id===item.taskId);assert(job?.status==='waiting'&&project.status==='WAITING_INPUT','对应任务已失效，请刷新页面');assert(typeof answer==='string'||Array.isArray(answer),'回答格式无效');const values=Array.isArray(answer)?answer:[answer];assert(values.length>0&&values.every(v=>typeof v==='string'&&v.trim()),'回答不能为空');if(item.type==='choice')assert(values.every(v=>item.options?.some((option:any)=>option.value===v))&&(!item.multiple||values.length>0)&&(item.multiple||values.length===1),'选项无效');if(item.type==='approval')assert(values.length===1&&['approve','reject'].includes(values[0]),'审核回答必须为 approve 或 reject');item.status='answered';item.answer=answer;item.updatedAt=new Date().toISOString();this.store.interaction(item);this.store.message({id:randomUUID(),projectId:id,taskId:job.id,interactionId,role:'user',text:values.join('、'),createdAt:item.updatedAt});job.status='completed';this.store.job(job);project.status=job.previousStatus||project.status;this.store.save(project);return this.enqueue(project,job.stage,{sceneId:job.sceneId,targetSceneId:job.targetSceneId,repairOnly:job.repairOnly,previousStatus:job.previousStatus,resumeFromJobId:job.id,interactionAnswer:{interactionId,answer},sessionId:job.sessionId})})}
  editorFor(project:any){return Object.values(this.editors).find((editor:any)=>editor.forSkills?.includes(project.config?.production?.skill)) as any}
@@ -257,12 +261,12 @@ export class Workflow {
    // The plan gates storyboard and production; the storyboard checkpoint gates
    // production. Both approvals are bound to the exact revision hash.
    if(job.stage!=='plan'&&project.checkpoints?.plan){
-    assert(project.checkpoints.plan.status==='approved','创作方案尚未批准，不能开始分镜或制作');
-    assert(project.checkpoints.plan.approvedHash===project.revisions.plan?.hash,'创作方案已变化，必须重新审核');
+    assert(project.autoProduce||project.checkpoints.plan.status==='approved','创作方案尚未批准，不能开始分镜或制作');
+    assert(project.autoProduce||project.checkpoints.plan.approvedHash===project.revisions.plan?.hash,'创作方案已变化，必须重新审核');
    }
    if(job.stage==='production'){
-    assert(project.checkpoints?.storyboard?.status==='approved','分镜与首镜尚未批准，不能开始制作');
-    assert(project.checkpoints.storyboard.approvedHash===project.revisions.storyboard?.hash,'分镜已变化，必须重新审核');
+    assert(project.autoProduce||project.checkpoints?.storyboard?.status==='approved','分镜与首镜尚未批准，不能开始制作');
+    assert(project.autoProduce||project.checkpoints.storyboard.approvedHash===project.revisions.storyboard?.hash,'分镜已变化，必须重新审核');
     assert(await this.fingerprint(project.revisions.storyboard.cwd,project.revisions.storyboard.artifact,project.revisions.storyboard.artifactManifest)===project.revisions.storyboard.hash,'已批准分镜发生变化，必须重新审核');
    }
 
@@ -300,8 +304,8 @@ export class Workflow {
    // Existing effects are chosen by name + props; generating a new component is
    // the exception, not the default. The registry is data the agent can read.
    await writeMotionRegistry(cwd);
-   if(job.stage==='production'&&!job.sceneId){job.sceneId=project.revisions.storyboard.artifact.scenes[0].id;this.store.job(job)}
-   const focus=job.stage==='production'?project.revisions.storyboard.artifact.scenes.find((scene:any)=>scene.id===job.sceneId):null;
+   if(job.stage==='production'&&!job.sceneId&&!project.autoProduce){job.sceneId=project.revisions.storyboard.artifact.scenes[0].id;this.store.job(job)}
+   const focus=job.stage==='production'&&job.sceneId?project.revisions.storyboard.artifact.scenes.find((scene:any)=>scene.id===job.sceneId):null;
    const focusedPlan=focus&&project.revisions.plan?.plan?{...project.revisions.plan.plan,scenes:project.revisions.plan.plan.scenes.filter((scene:any)=>scene.id===focus.id)}:project.revisions.plan?.plan;
    const targetSceneId=job.stage==='storyboard'?job.targetSceneId:null;
    const task={
@@ -313,13 +317,14 @@ export class Workflow {
     sourceFolder:project.sourceFolder,approvedPlan:focusedPlan,
     approvedStoryboard:focus?{...project.revisions.storyboard.artifact,scenes:[focus]}:project.revisions.storyboard?.artifact,
     feedback:focus?project.feedback.filter((entry:any)=>entry.sceneId===focus.id):project.feedback,
-    model:config.model,conversation:this.store.messages(project.id),interactionAnswer:job.interactionAnswer,sessionId:job.sessionId,
+    model:config.model,conversation:this.store.messages(project.id),interactionAnswer:job.interactionAnswer,sessionId:job.sessionId,autoProduce:project.autoProduce,
    };
    const prompt=(await skill.prepareTask(task))+(job.resumeFromJobId?`\n这是当前任务的继续执行。工作目录保留了上次运行的文件，请在现有进度上完成当前阶段。${job.resumeError?'上次错误：'+job.resumeError+'。':''}`:'')+`\n平台对话历史与用户回答：${JSON.stringify(task.conversation)}。如需用户输入，按统一交互协议提出问题，不要自行越过审核。`;
    const readDirs=typeof skill.readDirs==='function'?await skill.readDirs():undefined;
    const transcriptPath=path.join(cwd,'agent-transcript.log');let transcript='';
    const appendLog=(text:string)=>{transcript=(transcript+text).slice(-2_000_000);onLog(text)};
    const agentResult=await agent.execute(task,{cwd,prompt,onLog:appendLog,signal:this.abort.signal,readDirs});
+   job.usage=agentResult?.usage||null;this.store.job(job);
    for(const message of task.conversation.filter((entry:any)=>entry.status==='queued'))this.store.updateMessage({...message,status:'delivered',taskId:job.id});
    await writeFile(transcriptPath,transcript);
    if(agentResult?.summary)this.store.message({id:randomUUID(),projectId:project.id,taskId:job.id,role:'agent',text:agentResult.summary,createdAt:new Date().toISOString()});
@@ -370,6 +375,7 @@ export class Workflow {
     await writeFile(path.join(projectDir,'plan.json'),JSON.stringify(plan,null,2));
     this.openCheckpoint(project,'plan');
     setState(project,'PLAN_REVIEW',x=>this.store.save(x));
+    if(project.autoProduce){job.status='completed';this.store.job(job);this.enqueue(project,'storyboard')}
    }else{
     const collector=this.artifacts[config.artifact];
     const artifactManifest=await collector.collect(cwd,job.stage).catch((error:any)=>{
@@ -424,8 +430,8 @@ export class Workflow {
     }
     const scenes=project.revisions.storyboard?.artifact.scenes||[];
     const index=job.stage==='production'?scenes.findIndex((scene:any)=>scene.id===job.sceneId):-1;
-    assert(job.stage!=='production'||index>=0,'制作任务缺少有效镜头');
-    const hasNext=job.stage==='production'&&!job.repairOnly&&index<scenes.length-1;
+    assert(job.stage!=='production'||project.autoProduce||index>=0,'制作任务缺少有效镜头');
+    const hasNext=job.stage==='production'&&!project.autoProduce&&!job.repairOnly&&index<scenes.length-1;
     await mkdir(path.join(cwd,'.studio-render'),{recursive:true});
     const quality=hasNext?null:await validateMediaPlan(cwd,artifact,project.assetManifest,artifactManifest);
     if(quality?.warnings?.length)reviewWarnings.push(...quality.warnings);
@@ -446,6 +452,7 @@ export class Workflow {
     if(job.stage==='storyboard'){
      this.openCheckpoint(project,'storyboard');
      setState(project,'PRODUCTION',x=>this.store.save(x));
+     if(project.autoProduce){job.status='completed';this.store.job(job);this.enqueue(project,'production')}
     }else{
      this.openCheckpoint(project,'delivery');
      setState(project,'DELIVERY_REVIEW',x=>this.store.save(x));

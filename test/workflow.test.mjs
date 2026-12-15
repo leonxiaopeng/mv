@@ -42,6 +42,18 @@ test('创作方案先审核：分析后停在 PLAN_REVIEW，未批准不能生�
  assert.throws(()=>w.approve(p.id,'plan','wrong-hash'),/版本已变化/);
  assert.equal(store.get(p.id).status,'PLAN_REVIEW');
 });
+test('自动模式从上传分析连续推进到完整预览，Agent 每阶段只调用一次',async t=>{
+ const {w,store,p,agent}=await setup(t);
+ const stages=[];const original=agent.execute;
+ agent.execute=async(task,ctx)=>{stages.push({stage:task.stage,sceneId:task.sceneId});return original(task,ctx)};
+ const project=store.get(p.id);project.autoProduce=true;store.save(project);
+ w.start(p.id);for(let i=0;i<4;i++)await w.tick();
+ const result=store.get(p.id);
+ assert.equal(result.status,'DELIVERY_REVIEW',result.error);
+ assert.deepEqual(stages,[{stage:'plan',sceneId:undefined},{stage:'storyboard',sceneId:undefined},{stage:'production',sceneId:undefined}]);
+ assert.ok(result.revisions.production);
+ assert.equal(result.approvals.length,0);
+});
 test('批准创作方案后生成分镜；平台状态统一为 PRODUCTION，Skill 检查点由清单声明',async t=>{
  const {w,store,p}=await setup(t);
  await approvePlan(w,store,p);await w.tick();

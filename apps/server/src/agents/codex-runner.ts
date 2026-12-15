@@ -24,12 +24,12 @@ export class CodexAdapter {
  const resume=typeof task.sessionId==='string'&&/^[\w-]{8,100}$/.test(task.sessionId);
  const args=['-f',path.join(ctx.cwd,'isolation.sb'),'codex','exec',...(resume?['resume','--skip-git-repo-check',task.sessionId]:['--ignore-user-config','--skip-git-repo-check','--sandbox','workspace-write','--config','approvals_reviewer="auto_review"','-C',ctx.cwd]),'--json','-o',output];
  if(task.model)args.push('--model',task.model);args.push('-');
- let sessionId=task.sessionId,partial='';
- const onLog=(chunk:string)=>{ctx.onLog(chunk);partial+=chunk;const lines=partial.split('\n');partial=lines.pop()||'';for(const line of lines){try{const event=JSON.parse(line);if(event.type==='thread.started')sessionId=event.thread_id||event.threadId}catch{}}};
+ let sessionId=task.sessionId,partial='',usage:any=null;
+ const onLog=(chunk:string)=>{ctx.onLog(chunk);partial+=chunk;const lines=partial.split('\n');partial=lines.pop()||'';for(const line of lines){try{const event=JSON.parse(line);if(event.type==='thread.started')sessionId=event.thread_id||event.threadId;if(event.type==='turn.completed'&&event.usage)usage=event.usage}catch{}}};
  const instruction=`\n交互协议：若必须询问用户，请结束本轮并且最终只输出 JSON：{"interaction":{"type":"question|choice|approval|revision_request","interactionId":"新 UUID","question":"问题文本","options":[{"label":"显示文本","value":"值"}],"artifactRefs":[]},"summary":"进度摘要"}。无需询问时正常完成任务并输出摘要。不得自行回答用户问题或代替用户批准。`;
  await run('/usr/bin/sandbox-exec',args,{...ctx,onLog,input:ctx.prompt+instruction});
  const final=(await readFile(output,'utf8')).trim();
  let parsed:any;try{parsed=JSON.parse(final.replace(/^```(?:json)?\s*|\s*```$/g,''))}catch{}
- return {workDir:ctx.cwd,summary:parsed?.summary||(!parsed?.interaction?final:undefined),interaction:parsed?.interaction,sessionId};
+ return {workDir:ctx.cwd,summary:parsed?.summary||(!parsed?.interaction?final:undefined),interaction:parsed?.interaction,sessionId,usage};
  }
 }
