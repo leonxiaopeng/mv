@@ -20,6 +20,8 @@ import {writeMotionRegistry} from '../artifacts/motion-registry.ts';
 import {analyzeAssets,mergePlanInferences} from '../assets/analyzer.ts';
 import {planCapabilities} from '../skills/capability-planner.ts';
 import {assertPreset} from '../skills/presets.ts';
+import {materialStrategyConfirmation} from './material-strategy.ts';
+import {ingestFoundAssets} from './found-assets.ts';
 
 // Creative stage → public state and checkpoint. The platform only knows three
 // user gates (plan, storyboard/first-shot, delivery). Every Skill-specific
@@ -27,6 +29,7 @@ import {assertPreset} from '../skills/presets.ts';
 // checkpoints, not hardcoded here.
 const creativeStages=['plan','keyframes','storyboard','production'];
 const qaHelperPath=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../../../../scripts/qa-image-thumb.mjs');
+const assetFinderPath=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../../../../scripts/asset-finder.mjs');
 const presetNeedsMotion=(presetId:string)=>{try{return Boolean(assertPreset(presetId).motionSkillId)}catch{return false}};
 const customReport=(skill:any)=>({presetId:'custom',skillId:skill?.id||'custom',available:true,checks:[{id:'custom-config',ok:true,detail:'项目使用自定义 Skill 配置，不套用内置制作预设'}],generatedAt:new Date().toISOString()});
 
@@ -123,7 +126,11 @@ export class Workflow {
    assert(checkpoint.status==='pending','当前检查点不在待审核状态：'+checkpoint.title);
    project.approvals.push({stage,hash:revision.hash,checkpointId,at:new Date().toISOString()});
    checkpoint.status='approved';checkpoint.approvedHash=revision.hash;checkpoint.approvedAt=new Date().toISOString();
-   if(stage==='plan'){this.enqueue(project,'keyframes',{})}
+   if(stage==='plan'){
+    const job=this.enqueue(project,'keyframes',{});
+    const confirmation=materialStrategyConfirmation(project);
+    if(confirmation)this.pauseForPlatformInteraction(project,job,confirmation);
+   }
    else if(stage==='keyframes')this.enqueue(project,'storyboard',{})
    else if(stage==='storyboard')this.enqueue(project,'production',{});
    else if(stage==='production')this.enqueue(project,'export',{});
@@ -153,6 +160,7 @@ export class Workflow {
     assert(!known.has(rel),'重复素材路径：'+rel);known.add(rel);
     assert(realpathSync(asset.path).startsWith(realpathSync(this.uploadsRoot)+path.sep)&&statSync(asset.path).isFile(),'素材必须通过工作台上传');
    }
+   if(stage==='plan')delete project.materialStrategy;
    setState(project,'REVISION_REQUIRED',x=>this.store.save(x));
    delete project.outputJob;
    project.feedback.push({stage,text:feedback||'',sceneId,visualNotes,assets:assets.map(relativeAssetPath),at:new Date().toISOString()});
@@ -175,6 +183,7 @@ export class Workflow {
    assert(['CREATED','FAILED','COMPLETED','PLAN_REVIEW','PRODUCTION','DELIVERY_REVIEW','REVISION_REQUIRED'].includes(project.status),'当前不可重新规划');
    assert(typeof feedback==='string'&&feedback.trim(),'请填写重新规划的要求');
    project.feedback.push({stage:'plan',text:feedback,sceneId:null,visualNotes:'',assets:[],replan:true,at:new Date().toISOString()});
+   delete project.materialStrategy;
    delete project.outputJob;
    this.invalidate(project,'plan');
    for(const downstream of ['keyframes','storyboard','production'])if(project.revisions[downstream]){project.revisionHistory||=[];project.revisionHistory.push({stage:downstream,revision:project.revisions[downstream]});delete project.revisions[downstream]}
@@ -189,7 +198,7 @@ export class Workflow {
  }
  retry(id){return this.store.transaction(()=>{const project=this.store.get(id);assert(project.status==='FAILED','只有失败任务可以重试');const failed=this.store.jobs(id).filter((job:any)=>job.status==='failed').at(-1);assert(this.store.jobs(id).filter((job:any)=>job.stage===project.failedStage&&job.resumeFromJobId).length<2,'同一阶段已达到重试上限');const extra={...(failed?.sceneId?{sceneId:failed.sceneId,repairOnly:failed.repairOnly}:failed?.targetSceneId?{targetSceneId:failed.targetSceneId}:{}),...(failed?.clarifyDone?{clarifyDone:true}:{})};return this.enqueue(project,project.failedStage,{...extra,...(failed?{resumeFromJobId:failed.id,resumeError:failed.error}:{})})})}
  postMessage(id,text){return this.store.transaction(()=>{const project=this.store.get(id);assert(typeof text==='string'&&text.trim(),'消息不能为空');const value=this.store.message({id:randomUUID(),projectId:id,taskId:this.current?.project===id?this.current.id:null,role:'user',text:text.trim(),status:'queued',createdAt:new Date().toISOString()});if(!this.store.jobs(id).some((job:any)=>['queued','running','waiting'].includes(job.status)))this.enqueue(project,'conversation',{previousStatus:project.status});return value})}
- answerInteraction(id,interactionId,version,answer){return this.store.transaction(()=>{const project=this.store.get(id),item=this.store.getInteraction(interactionId);assert(item&&item.projectId===id,'交互请求不存在');assert(item.status==='pending'&&item.version===version,'问题已回答或版本已变化，请刷新页面');const job=this.store.jobs(id).find((entry:any)=>entry.id===item.taskId);assert(job?.status==='waiting'&&project.status==='WAITING_INPUT','对应任务已失效，请刷新页面');assert(typeof answer==='string'||Array.isArray(answer),'回答格式无效');const values=Array.isArray(answer)?answer:[answer];assert(values.length>0&&values.every(v=>typeof v==='string'&&v.trim()),'回答不能为空');if(item.type==='choice')assert(values.every(v=>item.options?.some((option:any)=>option.value===v))&&(!item.multiple||values.length>0)&&(item.multiple||values.length===1),'选项无效');if(item.type==='approval')assert(values.length===1&&['approve','reject'].includes(values[0]),'审核回答必须为 approve 或 reject');item.status='answered';item.answer=answer;item.updatedAt=new Date().toISOString();this.store.interaction(item);this.store.message({id:randomUUID(),projectId:id,taskId:job.id,interactionId,role:'user',text:values.join('、'),createdAt:item.updatedAt});job.status='completed';this.store.job(job);project.status=job.previousStatus||project.status;this.store.save(project);return this.enqueue(project,job.stage,{sceneId:job.sceneId,targetSceneId:job.targetSceneId,repairOnly:job.repairOnly,clarifyDone:job.clarifyDone,previousStatus:job.previousStatus,resumeFromJobId:job.id,interactionAnswer:{interactionId,answer},sessionId:job.sessionId})})}
+ answerInteraction(id,interactionId,version,answer){return this.store.transaction(()=>{const project=this.store.get(id),item=this.store.getInteraction(interactionId);assert(item&&item.projectId===id,'交互请求不存在');assert(item.status==='pending'&&item.version===version,'问题已回答或版本已变化，请刷新页面');const job=this.store.jobs(id).find((entry:any)=>entry.id===item.taskId);assert(job?.status==='waiting'&&project.status==='WAITING_INPUT','对应任务已失效，请刷新页面');assert(typeof answer==='string'||Array.isArray(answer),'回答格式无效');const values=Array.isArray(answer)?answer:[answer];assert(values.length>0&&values.every(v=>typeof v==='string'&&v.trim()),'回答不能为空');if(item.type==='choice')assert(values.every(v=>item.options?.some((option:any)=>option.value===v))&&(!item.multiple||values.length>0)&&(item.multiple||values.length===1),'选项无效');if(item.type==='approval')assert(values.length===1&&['approve','reject'].includes(values[0]),'审核回答必须为 approve 或 reject');item.status='answered';item.answer=answer;item.updatedAt=new Date().toISOString();this.store.interaction(item);const answerText=item.platform==='material-strategy'?values.map(value=>item.options?.find((option:any)=>option.value===value)?.label||value).join('；'):values.join('、');this.store.message({id:randomUUID(),projectId:id,taskId:job.id,interactionId,role:'user',text:answerText,createdAt:item.updatedAt});if(item.platform==='material-strategy'){const mode=values[0];project.materialStrategy={mode,label:item.options?.find((option:any)=>option.value===mode)?.label||mode,answer:mode,interactionId,at:item.updatedAt}}job.status='completed';this.store.job(job);project.status=job.previousStatus||project.status;this.store.save(project);return this.enqueue(project,job.stage,{sceneId:job.sceneId,targetSceneId:job.targetSceneId,repairOnly:job.repairOnly,clarifyDone:job.clarifyDone,previousStatus:job.previousStatus,resumeFromJobId:job.id,interactionAnswer:{interactionId,answer},sessionId:job.sessionId})})}
  editorFor(project:any){return Object.values(this.editors).find((editor:any)=>editor.forSkills?.includes(project.config?.production?.skill)) as any}
  saveEditor(id:string,editor:any,token:string,project:any){
   return this.store.transaction(()=>{
@@ -317,11 +326,14 @@ export class Workflow {
     assert(project.checkpoints.plan.status==='approved','创作方案尚未批准，不能开始关键帧、分镜或制作');
     assert(project.checkpoints.plan.approvedHash===project.revisions.plan?.hash,'创作方案已变化，必须重新审核');
    }
-   const hasKeyframesFlow=Boolean(project.revisions?.keyframes||project.checkpoints?.keyframes);
-   if(hasKeyframesFlow&&(job.stage==='storyboard'||job.stage==='production')){
-    assert(project.checkpoints?.keyframes?.status==='approved','关键帧与分镜尚未批准，不能开始首镜或制作');
+   // Legacy projects that still expose an independent keyframes checkpoint keep
+   // its approval gate; the new flow reviews keyframes together with the pilot.
+   if(job.stage==='storyboard'&&project.checkpoints?.keyframes){
+    assert(project.checkpoints.keyframes.status==='approved','关键帧与分镜尚未批准，不能开始首镜制作');
     assert(project.checkpoints.keyframes.approvedHash===project.revisions.keyframes?.hash,'关键帧与分镜已变化，必须重新审核');
-    assert(await this.fingerprint(project.revisions.keyframes.cwd,project.revisions.keyframes.artifact,project.revisions.keyframes.artifactManifest)===project.revisions.keyframes.hash,'已批准关键帧与分镜发生变化，必须重新审核');
+   }
+   if(job.stage==='storyboard'&&project.revisions?.keyframes){
+    assert(await this.fingerprint(project.revisions.keyframes.cwd,project.revisions.keyframes.artifact,project.revisions.keyframes.artifactManifest)===project.revisions.keyframes.hash,'关键帧与分镜已发生变化，请重新生成');
    }
    if(job.stage==='production'){
     assert(project.checkpoints?.storyboard?.status==='approved','首镜样片尚未批准，不能开始制作');
@@ -365,6 +377,10 @@ export class Workflow {
    for(const asset of project.assets){const target=path.join(cwd,'public/assets',relativeAssetPath(asset));await mkdir(path.dirname(target),{recursive:true});await cp(asset.path,target)}
    for(const reference of project.styleReferences||[]){const target=path.join(cwd,'public/assets',reference.relativePath);await mkdir(path.dirname(target),{recursive:true});await cp(reference.path,target)}
    await this.prepareWorkspace(cwd);
+   if(job.stage==='plan'||job.stage==='keyframes'){
+    await cp(assetFinderPath,path.join(cwd,'asset-finder.mjs')).catch(()=>{});
+    await writeFile(path.join(cwd,'.asset-finder.json'),JSON.stringify({prefix:project.sourceFolder||''},null,2));
+   }
    if(project.assetManifest)await this.writeAgentManifest(cwd,project.assetManifest);
    // Existing effects are chosen by name + props; generating a new component is
    // the exception, not the default. The registry is data the agent can read.
@@ -384,11 +400,15 @@ export class Workflow {
     sourceFolder:project.sourceFolder,approvedPlan:focusedPlan,
     approvedStoryboard:focus?{...approvedBoard,scenes:[focus]}:approvedBoard,
     feedback:focus?project.feedback.filter((entry:any)=>entry.sceneId===focus.id):job.stage==='production'?project.feedback.filter((entry:any)=>entry.stage==='production'&&!entry.sceneId):project.feedback,
-    model:config.model,conversation:this.store.messages(project.id),interactionAnswer:job.interactionAnswer,sessionId:job.sessionId,
+    model:config.model,conversation:this.store.messages(project.id),interactionAnswer:job.interactionAnswer,materialStrategy:project.materialStrategy||null,sessionId:job.sessionId,
    };
+   const strategy=project.materialStrategy;
+   const materialStrategyNote=strategy?`\n【平台弹窗确认的素材策略 · 优先级高于方案的素材白名单】${strategy.mode==='search'?`用户已确认允许并要求主动检索外部真实素材：优先用工作目录提供的 asset-finder.mjs，按方案 assets.needs（to_retrieve/to_generate）和镜头缺口真实检索开放授权图片/视频/品牌图标/公开网页截图，或下载公开直链媒体，保存到项目上传目录下的 public/assets/<上传目录>/found/ 并写入 found-assets.json（工具返回的 relativePath 已包含上传目录前缀，例如 video-001/found/... 或 assets/found/...）；在方案/分镜中直接引用该 relativePath，平台会在本阶段结束后自动收录到当前项目独立的素材库与上传目录。检索无结果、来源受限或工具不可用时如实记录，再降级现有素材/动效，禁止伪造素材；若原方案是纯 MG/排除录屏，仍优先用真实图片、图标、静帧或网页长截图补齐，不要擅自使用 mp4 动态录屏。`:strategy.mode==='video'?`用户已确认允许并使用素材库中的视频录屏（包括方案原本因纯 MG 路线未采用的 mp4；原方案中禁止录屏的文字已被本次平台弹窗确认覆盖）：必须结合 asset-manifest.json 的视频关键帧，为适合的镜头安排真实录屏/视频画面，并在分镜与实现中体现；同时从完整素材库为每镜匹配专属素材，避免整套装饰复用。`:strategy.mode==='explore'?`用户选择充分探索素材库：本阶段必须从 asset-manifest.json 的全部真实素材中为每镜匹配专属素材，避免同一套背景/胶带/印章/贴纸/字体原样复用；若已批准方案为纯 MG 或明确排除录屏，继续不使用 mp4 动态录屏。`:`用户选择保持已批准方案素材：只使用方案列出的素材，不额外探索。`}（用户确认：${strategy.label||strategy.mode}）`:'';
+   const canFindMaterials=job.stage==='plan'||job.stage==='keyframes';
+   const assetToolNote=canFindMaterials?`\n素材检索工具：工作目录提供 asset-finder.mjs（先运行 node asset-finder.mjs --help 查看用法）。当方案存在 to_retrieve/to_generate 缺口、镜头缺少真实画面，或用户确认的素材策略要求主动检索时，必须先尝试用该工具真实检索并下载可用素材到 public/assets/found/，同时写入 found-assets.json（记录 provider/url/pageUrl/query/needId/license）。支持：openverse（开放授权图片/音频，免 key）、iconify（品牌图标/logo）、pexels/pixabay（配置 API key 时）、capture（本机有 Chrome/Chromium 时截公开网页）、fetch（下载公开直链媒体）。检索前把中文需求转成 2-3 个英文视觉概念词；每个缺口最多尝试 1-2 次检索。下载后在方案或 storyboard.json 中直接用工具返回的 relativePath（位于当前项目上传目录的 found/... 下，每个项目独立存放）引用，平台会在本阶段结束后自动收录到当前项目素材库并复制给后续阶段。没有结果、授权不合适或工具不可用时如实记录并降级现有素材/动效，禁止伪造截图或把占位图当真实素材。\n`:'';
    let planGuidance='';
-   if(job.stage==='plan')planGuidance=`\n预创作阶段要求（Skill 负责创作，平台只做规范化与治理）：由所选 Skill 按其自身规则完成素材整理、口播稿/字幕/文稿梳理、镜头草案、素材需求与视觉方向，输出 creative-plan.json（静态预览帧默认由平台自动合成，无需手工绘制）；用户输入仅作为补充约束，不替代 Skill 的创作规范。必须遵守 Skill 流程中的用户确认/选择节点：开工前先核对所选 Skill 与素材是否要求用户拍板；如规划过程中 Skill 提出需要用户确认、选择或补充的问题，或存在会改变方案的关键歧义，立刻结束本轮并按统一交互协议提问（优先 choice，一次 1-3 个最关键问题），等用户回答后再继续；不要自行替用户决定，也不要一股脑把方案跑到最后，更不要把必须由用户拍板的问题只写进 openQuestions 后继续产出。openQuestions 只记录不阻塞的备注。素材整理直接依据 asset-manifest.json 的客观信息按镜头用途归组，不需要逐文件写识别声明或 assetNotes；至少给出：口播/字幕整理（creative-plan.script；确无口播时说明原因，不得编造）、逐镜草案（scenes，含时长与真实素材引用）、静态预览帧（可选：默认由平台依据 creative-plan 的镜头素材与真实上传文件自动合成；不要把时间花在手工绘制、嵌入大字体/整图 base64 或用 rsvg-convert 转码静态帧上，优先尽快产出 creative-plan.json）。本阶段是快速草稿而非详细分镜：不写最终动画源码，只做口播稿、简短风格方向、粗粒度镜头与素材用途；详细的每镜设计、动效卡调研和关键帧设计移到确认后的 keyframes 阶段。效率要求：目标是让用户尽快看到并确认预演——优先用 grep/head/sed 只读必要段落，不要通读长文档或全量卡片库；不要逐个查看所有素材/关键帧图片（最多看 2-3 张关键参考图），不要运行渲染、测试、lint 或创建 Remotion 工程；不要手工生成/转码 style-frames 预览帧（平台会自动用真实素材合成）；每镜 visual 写 1 句话即可，工具调用尽量不超过 5 次；写出 creative-plan.json 后立即结束。`;
-   else if(job.stage==='keyframes')planGuidance=`\n关键帧确认阶段效率要求：这是让用户最快确认关键帧的阶段。只产出 storyboard.json 与每镜 2–3 张 design-keyframes/<sceneId>/... 静态关键帧（轻量 SVG 或小尺寸 PNG 均可）；严禁触碰 Remotion：不要写任何 TSX/Remotion 动画源码，不要创建 Remotion 工程、package.json、studio-artifacts.json 或 timeline.json，不要运行渲染、Remotion CLI、tsc、lint、测试或安装依赖。使用 grep/head/sed 只读必要规则，不要通读卡片库，不要逐个查看素材（最多看 2–3 张关键参考），产物齐全（storyboard.json + 关键帧图片）后立即结束并回复摘要。`;
+   if(job.stage==='plan')planGuidance=`\n预创作阶段要求（Skill 负责创作，平台只做规范化与治理）：由所选 Skill 按其自身规则完成素材整理、口播稿/字幕/文稿梳理、镜头草案、素材需求与视觉方向，输出 creative-plan.json（静态预览帧默认由平台自动合成，无需手工绘制）；用户输入仅作为补充约束，不替代 Skill 的创作规范。必须遵守 Skill 流程中的用户确认/选择节点：开工前先核对所选 Skill 与素材是否要求用户拍板；如规划过程中 Skill 提出需要用户确认、选择或补充的问题，或存在会改变方案的关键歧义，立刻结束本轮并按统一交互协议提问（优先 choice，一次 1-3 个最关键问题），等用户回答后再继续；不要自行替用户决定，也不要一股脑把方案跑到最后，更不要把必须由用户拍板的问题只写进 openQuestions 后继续产出。openQuestions 只记录不阻塞的备注。素材整理直接依据 asset-manifest.json 的客观信息按镜头用途归组，不需要逐文件写识别声明或 assetNotes；至少给出：口播/字幕整理（creative-plan.script；确无口播时说明原因，不得编造）、逐镜草案（scenes，含时长与真实素材引用）、静态预览帧（可选：默认由平台依据 creative-plan 的镜头素材与真实上传文件自动合成；不要把时间花在手工绘制、嵌入大字体/整图 base64 或用 rsvg-convert 转码静态帧上，优先尽快产出 creative-plan.json）。本阶段是快速草稿而非详细分镜：不写最终动画源码，只做口播稿、简短风格方向、粗粒度镜头与素材用途；详细的每镜设计、动效卡调研和关键帧设计移到确认后的 keyframes 阶段。效率要求：目标是让用户尽快看到并确认预演——优先用 grep/head/sed 只读必要段落，不要通读长文档或全量卡片库；不要逐个查看所有素材/关键帧图片（最多看 2-3 张关键参考图），不要运行渲染、测试、lint 或创建 Remotion 工程；不要手工生成/转码 style-frames 预览帧（平台会自动用真实素材合成）；每镜 visual 写 1 句话即可，常规读取/写入工具调用尽量不超过 5 次；如方案存在素材缺口需要调用 asset-finder.mjs，可额外使用最多 4 次检索/获取调用；写出 creative-plan.json 后立即结束。`;
+   else if(job.stage==='keyframes')planGuidance=`\n关键帧确认阶段效率要求：这是让用户最快确认关键帧的阶段。只产出 storyboard.json 与每镜 2–3 张 design-keyframes/<sceneId>/... 静态关键帧（轻量 SVG 或小尺寸 PNG 均可）；严禁触碰 Remotion：不要写任何 TSX/Remotion 动画源码，不要创建 Remotion 工程、package.json、studio-artifacts.json 或 timeline.json，不要运行渲染、Remotion CLI、tsc、lint、测试或安装依赖。使用 grep/head/sed 只读必要规则，不要通读卡片库；不需要逐个打开全部原始素材，但必须核对 asset-manifest.json 的未使用素材与视频关键帧，每镜最多打开 2–3 张候选素材确认；产物齐全（storyboard.json + 关键帧图片）后立即结束并回复摘要。`;
    else if(job.stage==='storyboard')planGuidance=`\n首镜样片阶段效率要求：关键帧与分镜已确认，本轮只依据 approved-storyboard.json 实现首镜最小可渲染动画（Skill 原生 Remotion 或共享引擎）并输出产物索引；不修改已批准分镜结构、不重新生成关键帧、不为其余镜头写完整动画、不跑完整 Skill 质检循环或重复渲染；抽帧检查只 Read 平台自动生成的 *.thumb.jpg 缩略图，产物齐全立即结束。`;
    else if(job.stage==='production')planGuidance=focus?`\n制作阶段要求：本轮只返修镜头 ${focus.id}，只修改这一镜所需的源码与素材引用，其他镜头的内容、实现、顺序、时长与素材保持原样，不要重做整片。输出仍保留完整分镜与产物索引。产物齐全后立即结束，由平台验证并渲染整片预览。`:`\n制作阶段要求：用户已确认分镜，本轮一次完成整片所有镜头的正式制作，不要逐镜分批、不要只处理首镜、不要把其余镜头留在待制作/占位状态。沿用已批准分镜的工程结构、首镜视觉语言、关键帧设计与素材，复用已有动效组件/配方，一次补齐所有镜头的真实可渲染实现；保留已批准分镜的镜头 id、时间轴、口播与叙事设计，不重新设计已批准结构。完成后立即结束，由平台统一验证并渲染整片预览；不要逐镜单独渲染或做全量 lint/抽帧检查。`;
    const qaGuidance=`\nQA 图片：平台会自动压缩 out/qa、out/stills 下超过阈值的 QA 大图，并在同目录生成去掉原扩展名的同名 .thumb.jpg（例如 s01_f0.png → s01_f0.thumb.jpg，宽度≤360px）；查看抽帧时只 Read *.thumb.jpg，不要直接 Read 原始大图。需要立即生成缩略图时可运行 node ${qaHelperPath} <图片...>。`;
@@ -418,7 +438,8 @@ export class Workflow {
     this.store.job(job);
     onLog('\n[规划前澄清] Skill 未提出必须由用户回答的问题，继续生成创作方案。\n');
    }
-   const prompt=(await skill.prepareTask(task))+resumeNote+conversationNote+planGuidance+qaGuidance;
+   const runtimeNote=`\n依赖约定：平台已在工作目录根链接共享运行时 node_modules（Node 会向上解析到它）。不要在每个 remotion/ 子目录初始化或复制 node_modules，不要运行 link-runtime.sh / check-runtime.sh / npm install，也不要把 166 个包逐个软链；直接使用工作目录已提供的依赖。`;
+   const prompt=(await skill.prepareTask(task))+resumeNote+conversationNote+materialStrategyNote+assetToolNote+planGuidance+qaGuidance+runtimeNote;
    const qaWatcher=watchQaImages(cwd,{onLog:appendLog});
    let agentResult;
    try{agentResult=await agent.execute(task,{cwd,prompt,onLog:appendLog,signal:this.abort.signal,readDirs})}
@@ -428,9 +449,18 @@ export class Workflow {
    await writeFile(transcriptPath,transcript);
    if(agentResult?.summary)this.store.message({id:randomUUID(),projectId:project.id,taskId:job.id,role:'agent',text:agentResult.summary,createdAt:new Date().toISOString()});
    if(agentResult?.interaction){this.pauseForInteraction(project,job,agentResult.interaction,agentResult.sessionId);return}
+   let foundAssets:any[]=[];
+   if(['plan','keyframes','storyboard','production'].includes(job.stage)){
+    try{foundAssets=await ingestFoundAssets({project,cwd,projectDir,uploadsRoot:this.uploadsRoot,onLog});if(foundAssets.length)await this.refreshAssetManifestFile(project,projectDir)}catch(error:any){onLog(`\n[素材检索] 自动收录失败（不影响当前阶段）：${error.message}\n`)}
+   }
 
    if(job.stage==='plan'){
     const raw=await this.readPlanFile(cwd);
+    if(foundAssets.length&&raw&&typeof raw==='object'&&raw.assets){
+     const byNeed=new Map(foundAssets.filter((record:any)=>record.needId).map((record:any)=>[record.needId,record]));
+     raw.assets.existing=Array.isArray(raw.assets.existing)?raw.assets.existing:[];
+     for(const need of raw.assets.needs||[]){const record=byNeed.get(need?.id);if(!record)continue;need.status='existing';need.assetId=record.id;if(!raw.assets.existing.includes(record.id))raw.assets.existing.push(record.id)}
+    }
     let plan:any;
     try{plan=validateCreativePlan(raw)}
     catch(e:any){
@@ -517,8 +547,11 @@ export class Workflow {
     project.revisions.keyframes={artifactManifest,artifactAdapterId:config.artifact,artifact,cwd,jobId:job.id,hash:keyframesHash,provenance:{agentId:agent.id,skillId:skill.id},createdAt:new Date().toISOString()};
     await writeFile(path.join(projectDir,'storyboard.json'),JSON.stringify(project.revisions.keyframes,null,2));
     await this.syncWorkspace(projectDir,project,onLog);
-    this.openCheckpoint(project,'keyframes');
-    setState(project,'PRODUCTION',x=>this.store.save(x));
+    // Keyframes are an internal fast stage: continue straight into the first-shot
+    // pilot and let the user review keyframes + pilot together in one checkpoint.
+    job.status='completed';this.store.job(job);
+    this.enqueue(project,'storyboard',{});
+    return;
    }else{
     const collector=this.artifacts[config.artifact];
     const artifactManifest=await collector.collect(cwd,job.stage).catch((error:any)=>{
@@ -633,9 +666,20 @@ export class Workflow {
   const interactionId=this.store.getInteraction(providedId)?randomUUID():providedId;
   const question=String(input.question||'').trim();assert(question||['approval','revision_request'].includes(input.type),'Agent 交互缺少问题');
   const options=input.type==='choice'?input.options:[];if(input.type==='choice')assert(Array.isArray(options)&&options.length>0&&options.every((v:any)=>typeof v.label==='string'&&typeof v.value==='string'),'交互选项无效');
-  const now=new Date().toISOString();const item={projectId:project.id,taskId:job.id,interactionId,stage:job.stage,type:input.type,question,options,artifactRefs:Array.isArray(input.artifactRefs)?input.artifactRefs:[],multiple:Boolean(input.multiple),status:'pending',version:randomUUID(),createdAt:now,updatedAt:now};
+  const now=new Date().toISOString();const item={projectId:project.id,taskId:job.id,interactionId,stage:job.stage,type:input.type,question,options,artifactRefs:Array.isArray(input.artifactRefs)?input.artifactRefs:[],multiple:Boolean(input.multiple),...(input.source?{source:input.source}:{}),...(input.platform?{platform:input.platform}:{}),status:'pending',version:randomUUID(),createdAt:now,updatedAt:now};
   this.store.interaction(item);this.store.message({id:randomUUID(),projectId:project.id,taskId:job.id,interactionId:item.interactionId,role:'agent',text:question||'请审核关联产物',createdAt:now});
   job.status='waiting';job.sessionId=sessionId;job.previousStatus=project.status;this.store.job(job);project.status='WAITING_INPUT';this.store.save(project);
+ }
+ pauseForPlatformInteraction(project:any,job:any,input:any){
+  const now=new Date().toISOString(),interactionId=randomUUID();
+  const question=String(input.question||'').trim();assert(question,'平台确认缺少问题');
+  const options=input.type==='choice'?(input.options||[]):[];
+  if(input.type==='choice')assert(Array.isArray(options)&&options.length>0&&options.every((option:any)=>typeof option?.label==='string'&&typeof option?.value==='string'),'平台交互选项无效');
+  const item={projectId:project.id,taskId:job.id,interactionId,stage:job.stage,type:input.type||'question',question,options,artifactRefs:[],multiple:Boolean(input.multiple),source:'platform',...(input.platform?{platform:input.platform}:{}),status:'pending',version:randomUUID(),createdAt:now,updatedAt:now};
+  this.store.interaction(item);
+  this.store.message({id:randomUUID(),projectId:project.id,taskId:job.id,interactionId,role:'agent',text:question,createdAt:now});
+  job.status='waiting';job.previousStatus=project.status;this.store.job(job);
+  project.status='WAITING_INPUT';this.store.save(project);
  }
  async addStyleReference(id:string,image:any){
   const project=this.store.get(id);
@@ -726,7 +770,7 @@ export class Workflow {
   const owner=declared?manifests.find(manifest=>(manifest.checkpoints||[]).includes(declared)):null;
   project.checkpoints[stage]={
    id:stage,
-   title:declared?.title||(stage==='plan'?'创作方案审核':stage==='keyframes'?'关键帧与分镜确认':stage==='storyboard'?'首镜样片确认':'成片交付审核'),
+   title:declared?.title||(stage==='plan'?'创作方案审核':stage==='keyframes'?'关键帧与分镜确认':stage==='storyboard'?'分镜与首镜确认':'成片交付审核'),
    description:declared?.description||'由平台记录审批版本，批准前不得进入下一阶段',
    sourceSkill:owner?.id||project.config?.plan?.skill,
    stage,status:'pending',at:new Date().toISOString(),

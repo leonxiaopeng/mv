@@ -49,14 +49,12 @@ test('关键帧阶段完全不触碰 Remotion/渲染器，确认后才进入首�
  w.approve(p.id,'plan',x.revisions.plan.hash);await w.tick();
  x=store.get(p.id);
  assert.equal(x.status,'PRODUCTION',x.error);
- assert.equal(x.checkpoints.keyframes.status,'pending');
+ assert.equal(x.checkpoints.keyframes,undefined);
  assert.equal(x.revisions.storyboard,undefined);
  assert.equal(x.revisions.production,undefined);
  assert.deepEqual(rendererStats(),{checks:0,renders:0});
  assert.equal(x.revisions.keyframes.artifact.scenes[0].keyframes.length,2);
  for(const rel of ['design-keyframes/one/01-入场.svg','design-keyframes/two/01-落版.svg'])await access(path.join(x.revisions.keyframes.cwd,rel));
- assert.equal(store.next(),undefined);
- w.approve(p.id,'keyframes',x.revisions.keyframes.hash);
  const next=store.next();assert.equal(next.stage,'storyboard');
  await w.tick();x=store.get(p.id);
  assert.equal(x.status,'PRODUCTION',x.error);

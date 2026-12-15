@@ -25,6 +25,8 @@ test('任务提示不内嵌完整素材清单，并要求快速产出关键帧',
  assert.match(prompt,/快速创作预演草稿/);
  assert.match(prompt,/不要生成任何 style-frames/);
  assert.match(prompt,/工具预算/);
+ assert.match(prompt,/素材多样性自检/);
+ assert.match(prompt,/视频文件/);
 });
 test('关键帧阶段提示禁止触碰 Remotion，首镜阶段要求读取压缩缩略图',async t=>{
  const root=await fixture(t);const adapter=new NativeSkillAdapter(spec,{root});
@@ -32,6 +34,10 @@ test('关键帧阶段提示禁止触碰 Remotion，首镜阶段要求读取压�
  assert.match(keyframes,/不要写任何 TSX\/JSX\/Remotion/);
  assert.match(keyframes,/design-keyframes\//);
  assert.match(keyframes,/storyboard\.json/);
+ assert.match(keyframes,/asset-manifest\.json/);
+ assert.match(keyframes,/不要把同一套背景/);
+ assert.match(keyframes,/视频关键帧/);
+ assert.match(keyframes,/纯 MG/);
  const pilot=await adapter.prepareTask({id:'j-shot',stage:'storyboard',brief:'说明',assets:['a.wav']});
  assert.match(pilot,/首镜实现阶段/);
  assert.match(pilot,/approved-storyboard\.json/);

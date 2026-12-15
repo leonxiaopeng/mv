@@ -31,8 +31,7 @@ async function toPlanReview(w,p){w.start(p.id);await w.tick();await w.tick()}
 // analysis → plan approved
 async function approvePlan(w,store,p){await toPlanReview(w,p);const x=store.get(p.id);w.approve(p.id,'plan',x.revisions.plan.hash)}
 async function toKeyframesReview(w,store,p){await approvePlan(w,store,p);await w.tick();return store.get(p.id)}
-async function approveKeyframes(w,store,p){const x=await toKeyframesReview(w,store,p);assert.equal(x.status,'PRODUCTION',x.error);w.approve(p.id,'keyframes',x.revisions.keyframes.hash);return x}
-async function toStoryboardReview(w,store,p){await approveKeyframes(w,store,p);await w.tick();return store.get(p.id)}
+async function toStoryboardReview(w,store,p){await toKeyframesReview(w,store,p);await w.tick();return store.get(p.id)}
 async function approveStoryboard(w,store,p){const x=await toStoryboardReview(w,store,p);assert.equal(x.status,'PRODUCTION',x.error);w.approve(p.id,'storyboard',x.revisions.storyboard.hash);return x}
 async function toDelivery(w,store,p){await approveStoryboard(w,store,p);await w.tick();return store.get(p.id)}
 
@@ -58,14 +57,17 @@ test('autoProduce 不能绕过方案与分镜审批，旧项目标记也必须�
  w.approve(p.id,'plan',result.revisions.plan.hash);await w.tick();
  result=store.get(p.id);
  assert.equal(result.status,'PRODUCTION',result.error);
- assert.equal(result.checkpoints.keyframes.status,'pending');
+ assert.equal(result.checkpoints.keyframes,undefined);
+ assert.ok(result.revisions.keyframes);
  assert.equal(result.revisions.storyboard,undefined);
  assert.equal(result.approvals.length,1);
- w.approve(p.id,'keyframes',result.revisions.keyframes.hash);await w.tick();
+ assert.equal(store.next().stage,'storyboard');
+ await w.tick();
  result=store.get(p.id);
  assert.equal(result.status,'PRODUCTION',result.error);
  assert.equal(result.checkpoints.storyboard.status,'pending');
  assert.equal(result.revisions.production,undefined);
+ assert.equal(result.approvals.length,1);
 });
 test('项目素材必须保持用户所选目录的相对路径',async t=>{
  const {w,p}=await setup(t);
@@ -86,17 +88,21 @@ test('顶层 model 传递到各阶段任务，阶段自己的 model 优先',asyn
  assert.equal(override.config.plan.model,'plan-only');
  assert.equal(override.config.storyboard.model,'shared');
 });
-test('批准创作方案后先只生成关键帧与分镜，确认后才生成首镜样片',async t=>{
+test('批准创作方案后自动生成关键帧与首镜样片，一次确认后开始整片制作',async t=>{
  const {w,store,p}=await setup(t);
- await approveKeyframes(w,store,p);
+ await approvePlan(w,store,p);await w.tick();
  let x=store.get(p.id);
  assert.equal(x.status,'PRODUCTION',x.error);
  assert.ok(x.approvals.some(a=>a.stage==='plan'));
- assert.ok(x.approvals.some(a=>a.stage==='keyframes'));
+ assert.equal(x.approvals.some(a=>a.stage==='keyframes'),false);
+ assert.equal(x.checkpoints.keyframes,undefined);
+ assert.ok(x.revisions.keyframes);
+ assert.equal(x.revisions.storyboard,undefined);
+ assert.equal(store.next().stage,'storyboard');
  await w.tick();x=store.get(p.id);
  assert.equal(x.status,'PRODUCTION',x.error);
  assert.equal(x.checkpoints.storyboard.status,'pending');
- assert.equal(x.checkpoints.storyboard.title,'首镜样片确认');
+ assert.equal(x.checkpoints.storyboard.title,'分镜与首镜确认');
  assert.ok(x.revisions.storyboard);
 });
 test('分镜缺少已批准方案的镜头时记录审核警告，不中断制作',async t=>{
@@ -117,7 +123,7 @@ test('返修创作方案会失效自身与下游审批、产物，并重跑规�
  assert.equal(x.revisions.production,undefined);
  assert.equal(x.approvals.length,0);
  assert.equal(x.checkpoints.plan.status,'pending');
- assert.equal(x.checkpoints.keyframes.status,'pending');
+ assert.equal(x.checkpoints.keyframes,undefined);
  assert.equal(x.checkpoints.storyboard.status,'pending');
  await w.tick();x=store.get(p.id);
  assert.equal(x.status,'PLAN_REVIEW',x.error);
@@ -127,8 +133,8 @@ test('替换 Agent 和 Skill 后完整执行；四次人工审批；重复审批
  await approvePlan(w,store,p);await w.tick();
  let x=store.get(p.id);
  assert.equal(x.status,'PRODUCTION');
- assert.equal(x.checkpoints.keyframes.status,'pending');
- w.approve(p.id,'keyframes',x.revisions.keyframes.hash);
+ assert.equal(x.checkpoints.keyframes,undefined);
+ assert.ok(x.revisions.keyframes);
  await w.tick();x=store.get(p.id);
  const hash=x.revisions.storyboard.hash;
  w.approve(p.id,'storyboard',hash);w.approve(p.id,'storyboard',hash);
@@ -166,9 +172,10 @@ test('逐镜返修携带新增素材与额外画面要求，并保留上一版�
  assert.deepEqual(x.feedback.at(-1).assets,['new.png']);
  assert.equal(x.approvals.some(a=>a.stage==='storyboard'),false);
  assert.equal(x.revisions.storyboard,undefined);
- assert.equal(x.checkpoints.keyframes.status,'pending');
+ assert.equal(x.checkpoints.keyframes,undefined);
  await w.tick();x=store.get(p.id);
  assert.equal(x.status,'PRODUCTION',x.error);
+ assert.equal(store.next().stage,'storyboard');
  assert.ok(received.assets.includes('new.png'));
  assert.equal(received.feedback.at(-1).visualNotes,'画面展示口播未提到的示意图');
  assert.ok(x.revisionHistory.some(entry=>entry.revision.jobId===old.jobId));
@@ -374,7 +381,7 @@ test('未经批准的导出任务即使进入队列也必须拒绝',async t=>{
 test('渲染器拒绝无效代码时不能进入审片',async t=>{
  const {w,store,p}=await setup(t);
  w.renderer.render=async()=>{throw Error('Compilation failed')};
- await approveKeyframes(w,store,p);await w.tick();
+ await toStoryboardReview(w,store,p);
  assert.equal(store.get(p.id).status,'FAILED');
  assert.equal(store.get(p.id).revisions.storyboard,undefined);
 });
@@ -436,10 +443,10 @@ test('已批准方案的哈希变化后不能继续制作',async t=>{
  const {w,store,p}=await setup(t);
  await approvePlan(w,store,p);await w.tick();
  const project=store.get(p.id);
- const keyframesHash=project.revisions.keyframes.hash;
+ assert.ok(project.revisions.keyframes);
+ assert.equal(store.next().stage,'storyboard');
  project.revisions.plan={...project.revisions.plan,hash:'changed'};
  store.save(project);
- w.approve(p.id,'keyframes',keyframesHash);
  await w.tick();
  assert.equal(store.get(p.id).status,'FAILED');
  assert.match(store.get(p.id).error,/创作方案已变化/);
@@ -520,7 +527,7 @@ test('修改创作方案后下游审批与检查点全部失效',async t=>{
  w.replan(p.id,'整体改成更快的节奏');
  const after=store.get(p.id);
  assert.equal(after.checkpoints.plan.status,'pending');
- assert.equal(after.checkpoints.keyframes.status,'pending');
+ assert.equal(after.checkpoints.keyframes,undefined);
  assert.equal(after.checkpoints.storyboard.status,'pending');
  assert.equal(after.approvals.length,0);
  assert.equal(after.revisions.keyframes,undefined);
@@ -551,7 +558,7 @@ test('成片阶段新增画面要求或素材必须回到关键帧与分镜重�
  w.revise(p.id,'production','补充画面',{sceneId:'one',visualNotes:'画面需要展示口播未提到的图表'});
  const x=store.get(p.id);
  assert.equal(x.status,'PRODUCTION',x.error);
- assert.equal(x.checkpoints.keyframes.status,'pending');
+ assert.equal(x.checkpoints.keyframes,undefined);
  assert.equal(x.checkpoints.storyboard.status,'pending');
  assert.equal(x.approvals.some(entry=>entry.stage==='keyframes'||entry.stage==='storyboard'||entry.stage==='production'),false);
  assert.equal(x.revisions.storyboard,undefined);
@@ -564,7 +571,7 @@ test('删除项目级联清理关联记录并拒绝仍有活动任务的项目',
  const x=store.get(p.id);
  w.approve(p.id,'plan',x.revisions.plan.hash);
  await assert.rejects(()=>w.remove(p.id),/活动任务/);
- await w.tick();
+ await w.tick();await w.tick();
  await w.remove(p.id);
  assert.equal(store.list().length,0);
  assert.equal(store.jobs(p.id).length,0);

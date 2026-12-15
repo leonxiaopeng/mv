@@ -25,12 +25,12 @@ export function AgentConversation({project}:{project:any}){
   {activeModal&&<div className="interaction-modal-backdrop" onMouseDown={e=>{if(e.target===e.currentTarget)dismiss(activeModal)}}>
    <div className="interaction-modal" role="dialog" aria-modal="true" aria-labelledby="interaction-modal-title">
     <div className="interaction-modal-head">
-     <div><span className="eyebrow">SKILL INTERACTION · {stageNames[activeModal.stage]||activeModal.stage}</span><h3 id="interaction-modal-title">{stageNames[activeModal.stage]||activeModal.stage}需要你的确认</h3></div>
+     <div><span className="eyebrow">{activeModal.source==='platform'?'PLATFORM CONFIRMATION':'SKILL INTERACTION'} · {stageNames[activeModal.stage]||activeModal.stage}</span><h3 id="interaction-modal-title">{activeModal.source==='platform'?`进入${stageNames[activeModal.stage]||activeModal.stage}前需要你的确认`:`${stageNames[activeModal.stage]||activeModal.stage}需要你的确认`}</h3></div>
      <button className="link" onClick={()=>dismiss(activeModal)}>稍后处理</button>
     </div>
-    <p className="muted">Skill / Agent 在「{stageNames[activeModal.stage]||activeModal.stage}」阶段提出了需要你拍板的问题，当前任务已暂停；回答后会自动继续。</p>
+    <p className="muted">{activeModal.source==='platform'?`平台在进入「${stageNames[activeModal.stage]||activeModal.stage}」阶段前暂停了流程，需要你确认关键素材策略或创作决策；回答后会自动继续。`:`Skill / Agent 在「${stageNames[activeModal.stage]||activeModal.stage}」阶段提出了需要你拍板的问题，当前任务已暂停；回答后会自动继续。`}</p>
     <div className="conversation-request interaction-modal-request">
-     <strong>{stageNames[activeModal.stage]||activeModal.stage} · {requestLabel(activeModal.type)}</strong>
+     <strong>{stageNames[activeModal.stage]||activeModal.stage} · {activeModal.source==='platform'?'平台确认':requestLabel(activeModal.type)}</strong>
      <p>{activeModal.question}</p>
      {interactionBody(activeModal)}
     </div>
@@ -39,7 +39,7 @@ export function AgentConversation({project}:{project:any}){
   </div>}
   <section className="panel agent-conversation"><div className="conversation-head"><h3>创作对话</h3>{pending.length>0&&<span className="badge conversation-waiting">等待你确认 {pending.length}</span>}</div>
    <p className="muted conversation-hint">执行 Skill 时，Agent 可以按 Skill 流程在这里提问或让你选择；需要你确认时会弹出窗口，任务暂停在当前阶段，回答后自动继续。</p>
-   {pending.length>0&&<div className="conversation-alert" role="alert"><strong>Agent 正在等待你的回答</strong><span>{pending.map((item:any)=>`${stageNames[item.stage]||item.stage}：${item.question||'请确认'}`).join('；')}</span>{!activeModal&&<button className="secondary" onClick={()=>setDismissed(current=>current.filter(id=>!pending.some((item:any)=>item.interactionId===id)))}>打开确认窗口</button>}</div>}
+   {pending.length>0&&<div className="conversation-alert" role="alert"><strong>{pending.some((item:any)=>item.source==='platform')?'平台正在等待你的确认':'Agent 正在等待你的回答'}</strong><span>{pending.map((item:any)=>`${stageNames[item.stage]||item.stage}：${item.question||'请确认'}`).join('；')}</span>{!activeModal&&<button className="secondary" onClick={()=>setDismissed(current=>current.filter(id=>!pending.some((item:any)=>item.interactionId===id)))}>打开确认窗口</button>}</div>}
    <div aria-live="polite" className="conversation-history">{(data.messages||[]).map((message:any)=><div key={message.id} className={`conversation-message ${message.role}`}><strong>{message.role==='user'?'你':'Agent'}</strong><p>{message.text}</p><small>{new Date(message.createdAt).toLocaleString()}{message.status==='queued'?' · 已排队':''}</small></div>)}</div>
    {pending.map((item:any)=><div key={item.interactionId} className="conversation-request"><strong>{stageNames[item.stage]||item.stage} · {requestLabel(item.type)}</strong><p>{item.question}</p>
     {activeModal?.interactionId===item.interactionId?<p className="muted">正在弹窗中等待你回答；关闭弹窗后可在此继续。</p>:interactionBody(item)}

@@ -60,7 +60,7 @@ export const tableVideoSpec:NativeSkillSpec={
 总入口可能要求转入兄弟目录 table-video-prepare / table-video-execute：规划与分镜阶段读 prepare，制作阶段读 execute，其余共享规则以总入口 SKILL.md 为准。
 但不要运行 Skill 的 workflow/init-project/state 工具，不要创建或改写 00_本期控制/state.json 与 QA 表——平台自己管理方案审批、版本与状态。Skill 里要求“交用户审阅”、等待确认、登记用户确认的节点，如果确实是需要用户拍板的选择（路线、分段、风格、DESIGN 方向或素材取舍），按平台统一交互协议向用户提问并等待回答；平台自己的方案/分镜/成片审批由工作台审核按钮完成。不要因为害怕打断而替用户假设答案，也不要逐项询问不需要用户决定的常规细节。
 新 MG 一律从 assets/motion/production-core 接入内容和部件，运动从 motion-kit.cjs 的默认件取，镜头用 cameraTiming 曲线，不要另写缓动或退回逐段线性插值。assets/motion/process-index.json 列出的是随包分发的过程示例，只按本地因果关系统一参考，不要把整期主题套进示例。交审前按 Skill 规则做实际检查（含 scripts/stillness.mjs，如果 Node 与 ffmpeg 可用），检查结果只写实际跑过的项目。
-图片/视频生成、TTS、外部素材下载由用户手动提交：只准备完整提示词或任务包，不要代提交、不要安装依赖。`,
+外部真实素材检索/下载优先使用工作目录提供的 asset-finder.mjs（见任务里的素材检索工具说明），下载文件放在项目上传目录下并写入 found-assets.json；图片/视频生成、TTS 等当前没有的工具或授权由用户手动提交：只准备完整提示词或任务包，不要代提交、不要安装依赖。`,
 };
 
 export class TableVideoAdapter extends NativeSkillAdapter{

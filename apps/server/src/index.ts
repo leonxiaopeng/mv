@@ -14,6 +14,8 @@ import {providerRoutes} from './routes/providers.ts';
 import {libraryRoutes} from './routes/library.ts';
 import {LibraryManager} from './library/manager.ts';
 import {safeFile} from './artifacts/collector.ts';
+import {runtimeModules} from '../../renderer/src/engine.ts';
+import {prepareTaskWorkspace} from './workflow/runtime-workspace.ts';
 import {findStyleOption} from './artifacts/style-options.ts';
 import {renderStylePreviewFrame} from './artifacts/style-frames.ts';
 import {SkillRegistry} from './skills/registry.ts';
@@ -42,7 +44,7 @@ const providers=new AssetProviderRegistry([
 // pure data and render through the shared bundle in apps/renderer. Native-source
 // Skills link the shared runtime on demand inside their own renderer.
 const library=new LibraryManager({store,root:path.join(base,'data/library')});
-const workflow=new Workflow({store,root,agents,skills,editors,artifacts,renderer,defaults,providers,uploadsRoot,library});
+const workflow=new Workflow({store,root,agents,skills,editors,artifacts,renderer,defaults,providers,uploadsRoot,library,prepareWorkspace:(cwd:string)=>prepareTaskWorkspace(cwd,runtimeModules)});
 const port=Number(process.env.PORT||5173),origin=`http://127.0.0.1:${port}`,token=randomBytes(32).toString('hex');
 const json=(res,status,data)=>{res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(data))};
 async function body(req,max=1024*1024){const chunks=[];let size=0;for await(const chunk of req){size+=chunk.length;if(size>max)throw new Error('上传超出大小限制');chunks.push(chunk)}return Buffer.concat(chunks)}

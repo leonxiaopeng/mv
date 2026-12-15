@@ -107,8 +107,9 @@ test('工作流在分镜任务完成后自动把生成素材加入素材库',asy
  const afterPlan=store.get(p.id);assert.equal(afterPlan.status,'PLAN_REVIEW',afterPlan.error);
  w.approve(p.id,'plan',afterPlan.revisions.plan.hash);await w.tick();
  const afterKeyframes=store.get(p.id);assert.equal(afterKeyframes.status,'PRODUCTION',afterKeyframes.error);
- assert.equal(afterKeyframes.checkpoints.keyframes.status,'pending');
- w.approve(p.id,'keyframes',afterKeyframes.revisions.keyframes.hash);await w.tick();
+ assert.equal(afterKeyframes.checkpoints.keyframes,undefined);
+ assert.ok(afterKeyframes.revisions.keyframes);
+ await w.tick();
  const afterStoryboard=store.get(p.id);assert.equal(afterStoryboard.status,'PRODUCTION',afterStoryboard.error);
  assert.equal(afterStoryboard.checkpoints.storyboard.status,'pending');
  const assets=library.list({kind:'image'}).assets;

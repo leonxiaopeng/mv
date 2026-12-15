@@ -11,9 +11,14 @@ import {runtimeModules,runtimeRequire} from './runtime.ts';
 async function ensureRuntimeModules(cwd:string){
  try{await access(path.join(cwd,'node_modules','remotion','package.json'));return}
  catch{}
- await mkdir(path.join(cwd,'node_modules'),{recursive:true});
- try{await symlink(runtimeModules,path.join(cwd,'node_modules'),'dir')}catch(e:any){if(e.code!=='EEXIST'&&e.code!=='ENOENT')throw e}
- await writeFile(path.join(cwd,'package.json'),JSON.stringify({private:true,type:'module'})).catch(()=>{});
+ try{await symlink(runtimeModules,path.join(cwd,'node_modules'),'dir')}catch(e:any){
+  if(e.code==='EEXIST'){
+   // A linked parent workspace may already provide node_modules; do not
+   // create an empty node_modules directory or overwrite package.json.
+   try{await access(path.join(cwd,'node_modules','remotion','package.json'));return}catch{}
+  }
+  if(e.code!=='EEXIST'&&e.code!=='ENOENT')throw e
+ }
 }
 
 export async function browserPath(){const candidates=[process.env.CHROME_PATH,path.join(runtimeModules,'.remotion/chrome-headless-shell/158.0.8127.2-remotion-v3/mac-arm64/chrome-headless-shell-mac-arm64/chrome-headless-shell'),'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'];for(const p of candidates.filter(Boolean)){try{await access(p);return p}catch{}}throw new Error('未找到 Chromium，请设置 CHROME_PATH');}

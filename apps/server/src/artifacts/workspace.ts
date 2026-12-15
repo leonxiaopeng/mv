@@ -185,6 +185,7 @@ export async function syncProjectWorkspace({projectDir,project}:{projectDir:stri
    await copyQaFrames(board,scene.id||sceneId,path.join(designDir,'关键帧设计'));
    for(const asset of scene.assets||[]){const src=resolveAsset(asset);if(src)await linkOrCopy(src,path.join(materialDir,...String(asset).replace(/^public\/assets\//,'').replace(/^assets\//,'').replace(/^\/+/, '').split('/')))}
    const folderName=folderNames[index],segmentDir=path.join(root,'视觉设计',folderName);
+   for(const asset of scene.assets||[]){const src=resolveAsset(asset);if(src)await linkOrCopy(src,path.join(root,'素材','分段',folderName,...String(asset).replace(/^public\/assets\//,'').replace(/^assets\//,'').replace(/^\/+/, '').split('/')))}
    const cleanDir=path.join(segmentDir,'01_干净设计图'),motionDir=path.join(segmentDir,'02_运动标注图');
    await mkdir(cleanDir,{recursive:true});await mkdir(motionDir,{recursive:true});
    const planScene:any=planById.get(scene.id);
@@ -234,9 +235,9 @@ export async function syncProjectWorkspace({projectDir,project}:{projectDir:stri
  const updatedAt=new Date().toISOString();
  const directories={
   上传素材:'用户上传的原始素材镜像（保持原来的文件夹结构）',
-  素材:'平台规范化的素材清单、视频关键帧，以及按镜头分段的素材引用副本',
+  素材:'平台规范化的素材清单、视频关键帧，以及按镜头分段（含 Dxx 分镜目录）的素材引用副本',
   口播与字幕:'Skill 整理的口播稿、逐句时间轴与字幕文件',
-  视觉设计:'创作预演方案、静态预览帧、首镜风格帧，以及按镜头组织的设计说明与关键帧设计',
+  视觉设计:'正文镜头剧本、创作预演方案、静态预览帧、首镜风格帧，以及按 Dxx 分段组织的 01_干净设计图 / 02_运动标注图 / 参考 / 方案',
   分镜:'分镜草案与最终 storyboard.json',
   动效:'动效注册表，记录可复用组件与配方依据',
   预览:'当前审核预览视频',

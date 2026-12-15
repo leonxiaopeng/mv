@@ -129,7 +129,7 @@ export function CreativeAnalysis({project,action,capabilities}:{project:any;acti
      {styleOptions.length>0&&<section className="panel style-options">
       <div className="style-review-header"><div><span className="eyebrow">STYLE IDEAS</span><h3>推荐风格 · 点选即可重新生成预览</h3></div><span className="badge">保留你的真实素材</span></div>
       <p className="muted">选择喜欢的风格后，平台会把风格配色写入方案并立即用你上传的真实素材重新合成静态预览帧；不会替你批准方案。</p>
-      <div className="style-option-grid">{styleOptions.map((option:any)=>{const selected=selectedStyleId===option.id;const previewSrc=option.previewUrl||`/style-option-preview/${project.id}/${encodeURIComponent(option.id)}`;return <article key={option.id} className={`style-option ${selected?'selected':''}`}>
+      <div className="style-option-grid">{styleOptions.map((option:any)=>{const selected=selectedStyleId===option.id;const previewSrc=(option.previewUrl||`/style-option-preview/${project.id}/${encodeURIComponent(option.id)}`)+`?v=${encodeURIComponent(plan?.revision?.hash||'')}`;return <article key={option.id} className={`style-option ${selected?'selected':''}`}>
        <div className="style-option-preview"><img src={previewSrc} alt={`${option.name} 风格关键帧截图`} loading="lazy"/><span className="style-preview-caption">真实素材 · 关键帧风格预览</span></div>
        <strong>{option.name}{selected?' · 当前':''}</strong>
        <p>{option.description}</p>

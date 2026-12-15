@@ -95,6 +95,9 @@ export interface AssetMetadata {
   textTruncated?:boolean;
   language?:string;
   relativePath?:string;
+  title?:string;
+  query?:string;
+  author?:string;
 }
 export interface AssetRecord {
   id:string;

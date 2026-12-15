@@ -8,8 +8,9 @@ function statusText(project:any,working:boolean){
  if(project.status==='FAILED')return project.error||'任务失败';
  if(project.status==='COMPLETED')return '项目已完成，可下载高清成片';
  if(project.status==='PLAN_REVIEW')return '方案已生成，等待你审核确认';
- if(project.status==='PRODUCTION'&&project.checkpoints?.keyframes?.status==='pending')return '关键帧与分镜草案已生成，等待你确认后才会触碰 Remotion';
- if(project.status==='PRODUCTION'&&project.revisions?.keyframes&&!project.revisions?.storyboard)return '关键帧已确认，正在生成首镜 Remotion 样片';
+ if(project.status==='PRODUCTION'&&project.checkpoints?.storyboard?.status==='pending')return '分镜关键帧与首镜动画样片已生成，等待你一次确认后开始整片制作';
+ if(project.status==='PRODUCTION'&&project.checkpoints?.keyframes?.status==='pending')return '分镜关键帧已生成，等待你确认后开始首镜动画';
+ if(project.status==='PRODUCTION'&&project.revisions?.keyframes&&!project.revisions?.storyboard)return '关键帧与分镜已生成，正在制作首镜 Remotion 样片';
  if(project.status==='DELIVERY_REVIEW')return '成片预览已生成，等待你审核后导出';
  if(project.status==='WAITING_INPUT')return 'Agent 正在等待你的回答';
  if(project.status==='REVISION_REQUIRED')return '正在处理返修内容';
@@ -27,9 +28,8 @@ export function ProjectProgress({project:p}:{project:any}){
  const steps=[
   {title:'素材分析',hint:'扫描素材、关键帧与字幕',check:Boolean(p.assetManifest)||jobs.some((job:any)=>job.stage==='analysis'&&job.status==='completed')},
   {title:'创作预演',hint:'Skill 整理口播稿与分镜草案',check:Boolean(p.revisions?.plan)},
-  {title:'预演确认',hint:'确认静态预览帧与镜头草案',check:p.checkpoints?.plan?.status==='approved'},
-  {title:'关键帧确认',hint:'确认每镜关键帧与分镜 JSON，不触碰 Remotion',check:p.checkpoints?.keyframes?.status==='approved'||(!p.revisions?.keyframes&&Boolean(p.revisions?.storyboard))},
-  {title:'首镜样片',hint:'确认首镜 Remotion 样片',check:p.checkpoints?.storyboard?.status==='approved'||Boolean(p.checkpoints?.delivery)||['DELIVERY_REVIEW','COMPLETED'].includes(p.status)},
+  {title:'方案确认',hint:'确认口播稿、素材用途与粗粒度镜头草案',check:p.checkpoints?.plan?.status==='approved'},
+  {title:'分镜与首镜确认',hint:'同时确认每镜关键帧与首镜动画样片，一次通过后制作整片',check:p.checkpoints?.storyboard?.status==='approved'||Boolean(p.checkpoints?.delivery)||['DELIVERY_REVIEW','COMPLETED'].includes(p.status)},
   {title:'整片制作',hint:'按已批准分镜一次完成整片，可针对单镜返修',check:Boolean(p.revisions?.production)||['DELIVERY_REVIEW','COMPLETED'].includes(p.status)},
   {title:'成片审核与导出',hint:'审核成片后导出高清 MP4',check:p.status==='COMPLETED'},
  ];
@@ -39,7 +39,7 @@ export function ProjectProgress({project:p}:{project:any}){
  const activeIndex=allDone?steps.length-1:firstUnchecked;
  const doneCount=steps.filter(step=>step.check).length;
  const currentJob=jobs.filter((job:any)=>['running','queued','waiting'].includes(job.status)).at(-1)||(failed?jobs.filter((job:any)=>job.status==='failed').at(-1):undefined);
- const waitingReview=p.status==='PRODUCTION'&&(p.checkpoints?.keyframes?.status==='pending'||p.checkpoints?.storyboard?.status==='pending');
+ const waitingReview=p.status==='PRODUCTION'&&(p.checkpoints?.storyboard?.status==='pending'||(!p.revisions?.storyboard&&p.checkpoints?.keyframes?.status==='pending'));
  const working=(['ANALYZING','PLANNING','PRODUCTION','REVISION_REQUIRED'].includes(p.status)&&!waitingReview)||jobs.some((job:any)=>['running','queued'].includes(job.status));
  let percent=allDone?100:Math.round((doneCount+(working?0.45:0))/steps.length*100);
  if(p.status==='CREATED')percent=Math.max(3,percent);
