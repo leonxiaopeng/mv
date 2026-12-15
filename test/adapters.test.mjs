@@ -7,11 +7,36 @@ import {NativeSkillAdapter} from '../apps/server/src/skills/native.ts';
 import {ShotcraftAdapter} from '../apps/server/src/skills/shotcraft.ts';
 import {TableVideoAdapter} from '../apps/server/src/skills/table-video.ts';
 import {loadRegistry} from '../apps/server/src/config/registry.ts';
-import {claudeSandboxProfile,assertClaudeResult} from '../apps/server/src/agents/claude-runner.ts';
+import {claudeSandboxProfile,assertClaudeResult,resolveClaudeModel} from '../apps/server/src/agents/claude-runner.ts';
+import {codexSandboxProfile} from '../apps/server/src/agents/codex-runner.ts';
 import {sandboxProfile} from '../apps/server/src/agents/sandbox.ts';
 const spec={id:'fixture-skill',env:'FIXTURE_SKILL_PATH',candidates:['/nonexistent/skill'],required:['SKILL.md','references/rules.md'],intro:'测试 Skill'};
 async function fixture(t){const root=await mkdtemp(path.join(os.tmpdir(),'skill-'));t.after(()=>rm(root,{recursive:true,force:true}));await mkdir(path.join(root,'references'),{recursive:true});await writeFile(path.join(root,'SKILL.md'),'# skill');await writeFile(path.join(root,'references/rules.md'),'# rules');return root}
-test('原生 Skill 适配器定位真实目录并生成阶段任务',async t=>{const root=await fixture(t);const adapter=new NativeSkillAdapter(spec,{root});const check=await adapter.check();assert.equal(check.path,root);assert.deepEqual(check.stages,['plan','storyboard','production']);assert.deepEqual(await adapter.readDirs(),[root]);const prompt=await adapter.prepareTask({id:'j1',stage:'production',brief:'说明',assets:['a.wav'],approvedStoryboard:{scenes:[]}});assert.match(prompt,/references\/rules\.md|SKILL\.md/);assert.match(prompt,/只执行制作阶段的当前镜头/);assert.match(prompt,/approved-storyboard\.json|已批准分镜/);assert.match(prompt,/禁止：安装或更新依赖/);assert.match(prompt,/creative-plan\.json/);const artifact={schemaVersion:1,fps:30,width:1920,height:1080,entry:'src/index.tsx',compositionId:'Video',scenes:[{id:'s1',startFrame:0,durationFrames:30,narration:'',design:'',assets:[],implementation:{engine:'remotion',componentId:'S1'}}]};assert.equal(adapter.validateOutput(artifact,'production'),artifact)});
+test('原生 Skill 适配器定位真实目录并生成阶段任务',async t=>{const root=await fixture(t);const adapter=new NativeSkillAdapter(spec,{root});const check=await adapter.check();assert.equal(check.path,root);assert.deepEqual(check.stages,['plan','keyframes','storyboard','production']);assert.deepEqual(await adapter.readDirs(),[root]);const prompt=await adapter.prepareTask({id:'j1',stage:'production',brief:'说明',assets:['a.wav'],approvedStoryboard:{scenes:[]}});assert.match(prompt,/references\/rules\.md|SKILL\.md/);assert.match(prompt,/一次完成整片所有镜头/);assert.match(prompt,/approved-storyboard\.json|已批准分镜/);assert.match(prompt,/禁止：安装或更新依赖/);assert.match(prompt,/creative-plan\.json/);assert.match(prompt,/统一交互协议/);const repairPrompt=await adapter.prepareTask({id:'j2',stage:'production',sceneId:'s1',brief:'说明',assets:['a.wav'],approvedStoryboard:{scenes:[]}});assert.match(repairPrompt,/单镜返修/);assert.match(repairPrompt,/其他镜头/);const artifact={schemaVersion:1,fps:30,width:1920,height:1080,entry:'src/index.tsx',compositionId:'Video',scenes:[{id:'s1',startFrame:0,durationFrames:30,narration:'',design:'',assets:[],implementation:{engine:'remotion',componentId:'S1'}}]};assert.equal(adapter.validateOutput(artifact,'production'),artifact)});
+test('任务提示不内嵌完整素材清单，并要求快速产出关键帧',async t=>{
+ const root=await fixture(t);const adapter=new NativeSkillAdapter(spec,{root});
+ const prompt=await adapter.prepareTask({id:'j1',stage:'plan',brief:'说明',assets:['a.wav'],analysis:{marker:'SHOULD_NOT_EMBED'},assetManifest:{marker:'SHOULD_NOT_EMBED'},conversation:[{role:'user',text:'SHOULD_NOT_EMBED'}]});
+ assert.ok(!prompt.includes('SHOULD_NOT_EMBED'));
+ assert.match(prompt,/尽快/);
+ assert.match(prompt,/确认关键帧/);
+ assert.match(prompt,/不需要逐文件写识别声明/);
+ assert.match(prompt,/真实上传素材/);
+ assert.match(prompt,/assetNotes/);
+ assert.match(prompt,/快速创作预演草稿/);
+ assert.match(prompt,/不要生成任何 style-frames/);
+ assert.match(prompt,/工具预算/);
+});
+test('关键帧阶段提示禁止触碰 Remotion，首镜阶段要求读取压缩缩略图',async t=>{
+ const root=await fixture(t);const adapter=new NativeSkillAdapter(spec,{root});
+ const keyframes=await adapter.prepareTask({id:'j-key',stage:'keyframes',brief:'说明',assets:['a.wav']});
+ assert.match(keyframes,/不要写任何 TSX\/JSX\/Remotion/);
+ assert.match(keyframes,/design-keyframes\//);
+ assert.match(keyframes,/storyboard\.json/);
+ const pilot=await adapter.prepareTask({id:'j-shot',stage:'storyboard',brief:'说明',assets:['a.wav']});
+ assert.match(pilot,/首镜实现阶段/);
+ assert.match(pilot,/approved-storyboard\.json/);
+ assert.match(pilot,/\.thumb\.jpg/);
+});
 test('原生 Skill 能力清单只报告本地真实存在的文件',async t=>{
  const root=await fixture(t);
  await writeFile(path.join(root,'SKILL.md'),'---\nname: fixture\n---\n# skill');
@@ -34,8 +59,47 @@ test('Skill 内容变化后版本指纹变化，可识别升级',async t=>{
 });
 test('找不到 Skill 时明确失败并指出配置项',async t=>{const adapter=new NativeSkillAdapter(spec,{});await assert.rejects(adapter.check(),/FIXTURE_SKILL_PATH/)});
 test('video-shotcraft 与 table-video 适配器使用各自的 Skill ID',()=>{assert.equal(new ShotcraftAdapter().id,'video-shotcraft');assert.equal(new TableVideoAdapter().id,'table-video')});
-test('Claude 沙箱只允许任务目录、临时目录和 CLI 状态目录写入',()=>{const cwd='/tmp/work';const profile=claudeSandboxProfile({cwd,tmp:'/private/tmp',home:'/Users/someone',stateDirs:['/tmp/state'],controllerPort:5173});assert.match(profile,/\(deny file-write\*\)/);assert.match(profile,/subpath "\/tmp\/work"/);assert.match(profile,/subpath "\/private\/tmp"/);assert.match(profile,/subpath "\/tmp\/state"/);assert.match(profile,/subpath "\/Users\/someone\/\.claude"/);assert.match(profile,/\(literal "\/Users\/someone\/\.claude\.json"\)/);assert.match(profile,/deny network-outbound \(remote ip "localhost:5173"\)/);assert.doesNotMatch(profile,/subpath "\/Users\/someone"\)/)});
-test('两个 Agent 的沙箱都放行 zsh heredoc 与 /dev/null，只拦工作台端口',()=>{const quoteTest=profile=>{assert.match(profile,/\(literal "\/dev\/null"\)/);assert.match(profile,/\(literal "\/dev\/tty"\)/);assert.match(profile,/\(subpath "\/private\/tmp"\)/);assert.doesNotMatch(profile,/localhost:\*/);assert.doesNotMatch(profile,/deny file-write\*\)\s*\(allow file-write\*\)/)};quoteTest(claudeSandboxProfile({cwd:'/tmp/work',tmp:'/private/var/folders/x/T',home:'/Users/someone',controllerPort:4000}));const codex=sandboxProfile({cwd:'/tmp/work',writable:['/private/var/folders/x/T','/Users/someone/.codex'],controllerPort:4000});quoteTest(codex);assert.match(codex,/\(deny network-outbound \(remote ip "localhost:4000"\)\)/)});
+test('Claude 沙箱只允许任务目录、临时目录和任务隔离状态目录写入',()=>{
+ const cwd='/tmp/work';const profile=claudeSandboxProfile({cwd,tmp:'/private/tmp',stateDirs:['/tmp/isolated-state'],controllerPort:5173});
+ assert.match(profile,/\(deny file-write\*\)/);
+ assert.match(profile,/subpath "\/tmp\/work"/);
+ assert.match(profile,/subpath "\/private\/tmp"/);
+ assert.match(profile,/subpath "\/tmp\/isolated-state"/);
+ assert.doesNotMatch(profile,/\.claude/);
+ assert.match(profile,/deny network-outbound \(remote ip "localhost:5173"\)/);
+ const codex=codexSandboxProfile({cwd:'/tmp/work',codexHome:'/tmp/project/.runtime/codex',controllerPort:5173});
+ assert.match(codex,/subpath "\/tmp\/project\/\.runtime\/codex"/);
+ assert.doesNotMatch(codex,/\.codex"/);
+});
+test('两个 Agent 的沙箱都放行 zsh heredoc 与 /dev/null，只拦工作台端口',()=>{const quoteTest=profile=>{assert.match(profile,/\(literal "\/dev\/null"\)/);assert.match(profile,/\(literal "\/dev\/tty"\)/);assert.match(profile,/\(subpath "\/private\/tmp"\)/);assert.doesNotMatch(profile,/localhost:\*/);assert.doesNotMatch(profile,/deny file-write\*\)\s*\(allow file-write\*\)/)};quoteTest(claudeSandboxProfile({cwd:'/tmp/work',tmp:'/private/var/folders/x/T',stateDirs:['/tmp/isolated-state'],controllerPort:4000}));const codex=sandboxProfile({cwd:'/tmp/work',writable:['/private/var/folders/x/T','/Users/someone/.codex'],controllerPort:4000});quoteTest(codex);assert.match(codex,/\(deny network-outbound \(remote ip "localhost:4000"\)\)/)});
 test('Claude 退出码为 0 但结果事件报错时必须失败',()=>{const ok=JSON.stringify({type:'result',subtype:'success',is_error:false,result:'done'});assert.equal(assertClaudeResult('{"type":"system"}\n'+ok).result,'done');const error=JSON.stringify({type:'result',subtype:'success',is_error:true,api_error_status:503,result:'API Error: 503'});assert.throws(()=>assertClaudeResult(error),/Claude 执行失败.*503/);assert.throws(()=>assertClaudeResult('{"type":"system"}'),/没有返回结果事件/)});
+test('Claude 默认模型按 CLI 设置解析别名映射',()=>{
+ const settings={model:'sonnet',env:{ANTHROPIC_DEFAULT_SONNET_MODEL:'deepseek-ai/DeepSeek-V4.1-Flash-1214[1M]'}};
+ const resolved=resolveClaudeModel({settings,env:{}});
+ assert.equal(resolved.model,'deepseek-ai/DeepSeek-V4.1-Flash-1214[1M]');
+ assert.equal(resolved.alias,'sonnet');
+ assert.equal(resolved.source,'settings.model');
+ assert.equal(resolveClaudeModel({settings,env:{ANTHROPIC_MODEL:'custom-model'}}).model,'custom-model');
+ assert.equal(resolveClaudeModel({settings:{model:'opus'},env:{}}).model,'opus');
+ assert.equal(resolveClaudeModel({settings:{model:'sonnet'},env:{ANTHROPIC_DEFAULT_SONNET_MODEL:'deepseek-ai/env-mapped'}}).model,'deepseek-ai/env-mapped');
+ assert.deepEqual(resolveClaudeModel({settings:{},env:{}}),{model:null,alias:null,configured:null,source:'cli-default'});
+});
 test('table-video 同时授权读取同级的 prepare / execute 入口',async t=>{const parent=await mkdtemp(path.join(os.tmpdir(),'skills-'));t.after(()=>rm(parent,{recursive:true,force:true}));for(const name of ['table-video','table-video-prepare','table-video-execute'])await mkdir(path.join(parent,name),{recursive:true});const root=path.join(parent,'table-video');await mkdir(path.join(root,'references'),{recursive:true});await mkdir(path.join(root,'assets/motion/production-core'),{recursive:true});await writeFile(path.join(root,'SKILL.md'),'# skill');for(const f of ['references/planning.md','references/style-and-motion.md','references/production.md','references/review-and-repair.md','assets/motion/production-core/scene.cjs','assets/motion/production-core/entry.jsx'])await writeFile(path.join(root,f),'# file');await writeFile(path.join(parent,'table-video-prepare/SKILL.md'),'# prepare');await writeFile(path.join(parent,'table-video-execute/SKILL.md'),'# execute');const adapter=new TableVideoAdapter({root});assert.deepEqual(await adapter.readDirs(),[root,path.join(parent,'table-video-prepare'),path.join(parent,'table-video-execute')])});
 test('适配器配置注册两个 Agent 与三个 Skill',async()=>{const registry=await loadRegistry('config/adapters.json');assert.deepEqual(Object.keys(registry.agents),['codex','claude']);assert.deepEqual(Object.keys(registry.skills),['video-talkcraft','video-shotcraft','table-video']);assert.deepEqual(Object.keys(registry.artifacts),['talkcraft-artifacts']);assert.equal(registry.renderer.id,'remotion')});
+
+test('Shotcraft 官方模板配色主题从 Skill 真实文件读取',async t=>{
+ const root=await mkdtemp(path.join(os.tmpdir(),'shot-theme-'));t.after(()=>rm(root,{recursive:true,force:true}));
+ await mkdir(path.join(root,'template/src/themes'),{recursive:true});
+ await mkdir(path.join(root,'references/shots'),{recursive:true});
+ for(const file of ['SKILL.md','references/pipeline.md','references/guided-free-creation.md','template/TEMPLATE.md']){await mkdir(path.dirname(path.join(root,file)),{recursive:true});await writeFile(path.join(root,file),'# '+file)}
+ await writeFile(path.join(root,'template/src/themes/palettes.json'),JSON.stringify({midnight:{page:'#090f1a',surface:'#111c2c',field:'#162438',text:'#f0f5ff',muted:'#9babbe',accent:'#61d9ef',border:'#293b52'}}));
+ await writeFile(path.join(root,'template/src/themes/manifest.tsx'),"const presets = [{id: 'ink-press', label: '纸质 · Ink Press'}, {id: 'midnight', label: '暗黑 · Midnight'}];");
+ await writeFile(path.join(root,'template/src/themes/visual-theme.tsx'),"export const THEME = {id:'modern-light', page:'#f4f7fb', surface:'#ffffff', field:'#edf2f8', text:'#142238', muted:'#5c6b82', accent:'#2563eb', border:'#d8e2ef'};\nexport const VISUAL_THEMES = {'ink-press': {...THEME, id:'ink-press', page:'#f2eee6'}};");
+ const adapter=new ShotcraftAdapter({root});
+ const themes=await adapter.styleThemes();
+ assert.deepEqual(themes.map(theme=>theme.id),['ink-press','midnight']);
+ assert.equal(themes[1].name,'暗黑 · Midnight');
+ assert.equal(themes[1].colors.accent,'#61d9ef');
+ assert.equal(themes[0].colors.page,'#f2eee6');
+ assert.equal(themes[0].colors.accent,'#2563eb');
+});

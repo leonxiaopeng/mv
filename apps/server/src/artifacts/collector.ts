@@ -12,7 +12,25 @@ export async function safeFile(root:string,relative:string){assert(typeof relati
 export class IndexedArtifactAdapter {
  id='talkcraft-artifacts';
  async check(){return {id:this.id,formats:['studio-artifacts.json','artifact.json']}}
- async discover(workDir:string){const artifacts=[];const walk=async(dir:string)=>{for(const item of await readdir(path.join(workDir,dir),{withFileTypes:true})){if(excluded.has(item.name)||(dir===''&&injected.has(item.name)))continue;const relative=path.join(dir,item.name);assert(!item.isSymbolicLink(),'产物中禁止符号链接：'+relative);if(item.isDirectory())await walk(relative);else if(item.isFile()){const ext=path.extname(relative).toLowerCase();artifacts.push({path:relative,type:/\.(tsx?|jsx?)$/.test(ext)?'source':/\.(wav|mp3|m4a)$/.test(ext)?'audio':ext==='.srt'?'subtitle':ext==='.mp4'?'video':ext==='.json'?'metadata':'asset',sha256:await fileHash(path.join(workDir,relative))})}}};await walk('');return artifacts}
+ async discover(workDir:string){
+  const artifacts=[],root=await realpath(workDir);
+  const walk=async(dir:string)=>{for(const item of await readdir(path.join(workDir,dir),{withFileTypes:true})){
+   if(excluded.has(item.name)||(dir===''&&injected.has(item.name)))continue;
+   const relative=path.join(dir,item.name);
+   if(item.isSymbolicLink()){
+    // Skill templates commonly mirror public assets with symlinks inside the
+    // work directory. The symlink itself is not an artifact (its target files
+    // are collected under their real path), but links escaping the work
+    // directory are still rejected.
+    let resolved:string;
+    try{resolved=await realpath(path.join(workDir,relative))}catch{throw new Error('产物中存在无效符号链接：'+relative)}
+    assert(resolved===root||resolved.startsWith(root+path.sep),'产物符号链接越界：'+relative);
+    continue;
+   }
+   if(item.isDirectory())await walk(relative);else if(item.isFile()){const ext=path.extname(relative).toLowerCase();artifacts.push({path:relative,type:/\.(tsx?|jsx?)$/.test(ext)?'source':/\.(wav|mp3|m4a)$/.test(ext)?'audio':ext==='.srt'?'subtitle':ext==='.mp4'?'video':ext==='.json'?'metadata':'asset',sha256:await fileHash(path.join(workDir,relative))})}
+  }};
+  await walk('');return artifacts;
+ }
  async normalize(artifacts:any[],context:any){
  const {workDir,stage}=context;const has=(p:string)=>artifacts.some(a=>a.path===p);
  // Three accepted shapes, in order of preference: an explicit index, a

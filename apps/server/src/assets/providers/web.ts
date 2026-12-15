@@ -18,6 +18,20 @@ function assertAllowed(url:string){
  return parsed;
 }
 
+// Follow redirects ourselves so every hop is re-checked against the public
+// host policy before a request is sent (fetch's redirect:'follow' would contact
+// a private address first and only let us inspect the final URL afterwards).
+async function fetchAllowed(url:string|URL,init:RequestInit={},maxRedirects=5){
+ let current=assertAllowed(typeof url==='string'?url:url.href);
+ for(let i=0;i<=maxRedirects;i++){
+  const response=await fetch(current,{...init,redirect:'manual'});
+  if(![301,302,303,307,308].includes(response.status))return {response,url:current};
+  const location=response.headers.get('location');
+  assert(location,'重定向缺少 Location 地址');
+  current=assertAllowed(new URL(location,current).href);
+ }
+ throw new Error('重定向次数过多');
+}
 function stripHtml(html:string){
  return html.replace(/<script[\s\S]*?<\/script>/gi,' ').replace(/<style[\s\S]*?<\/style>/gi,' ').replace(/<[^>]+>/g,' ').replace(/&nbsp;/g,' ').replace(/&amp;/g,'&').replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/\s+/g,' ').trim().slice(0,200000);
 }
@@ -57,9 +71,8 @@ export class WebAssetProvider implements AssetProvider{
  }
  async acquire(candidate,{projectId,needId,uploadsRoot}){
   const parsed=assertAllowed(candidate.url);
-  const response=await fetch(parsed,{headers:{'User-Agent':userAgent,Accept:'*/*'},redirect:'follow',signal:AbortSignal.timeout(30000)});
+  const {response,url:finalUrl}=await fetchAllowed(parsed,{headers:{'User-Agent':userAgent,Accept:'*/*'},signal:AbortSignal.timeout(30000)});
   assert(response.ok,`下载失败：HTTP ${response.status}`);
-  const finalUrl=response.url?assertAllowed(response.url):parsed;
   const mime=(response.headers.get('content-type')||'').split(';')[0].trim();
   assert(mime,'响应缺少 Content-Type，无法判断素材类型');
   const buffer=Buffer.from(await response.arrayBuffer());
@@ -83,7 +96,7 @@ export class WebAssetProvider implements AssetProvider{
   });
  }
  async validate(candidate:ProviderCandidate){
-  try{const parsed=assertAllowed(candidate.url);const head=await fetch(parsed,{method:'HEAD',headers:{'User-Agent':userAgent},redirect:'follow',signal:AbortSignal.timeout(8000)});return {ok:head.ok,detail:`HTTP ${head.status} · ${head.headers.get('content-type')||'未知类型'}`}}catch(e:any){return {ok:false,detail:e.message}}
+  try{const {response:head}=await fetchAllowed(candidate.url,{method:'HEAD',headers:{'User-Agent':userAgent},signal:AbortSignal.timeout(8000)});return {ok:head.ok,detail:`HTTP ${head.status} · ${head.headers.get('content-type')||'未知类型'}`}}catch(e:any){return {ok:false,detail:e.message}}
  }
 }
 
@@ -110,8 +123,7 @@ export class WebpageCaptureProvider implements AssetProvider{
  async validate(candidate:ProviderCandidate){
   if(!await this.tool())return {ok:false,detail:'未安装截图工具，无法采集真实页面截图'};
   try{
-   const parsed=assertAllowed(candidate.url);
-   const response=await fetch(parsed,{headers:{'User-Agent':userAgent},signal:AbortSignal.timeout(10000)});
+   const {response}=await fetchAllowed(candidate.url,{headers:{'User-Agent':userAgent},signal:AbortSignal.timeout(10000)});
    return {ok:response.ok,detail:`页面 HTTP ${response.status}`};
   }catch(e:any){return {ok:false,detail:e.message}}
  }

@@ -1,7 +1,7 @@
 import {createHash} from 'node:crypto';
 import {existsSync,readFileSync} from 'node:fs';
 import path from 'node:path';
-export const stages=['plan','storyboard','production','export'];
+export const stages=['plan','keyframes','storyboard','production','export'];
 export function assert(ok,message){if(!ok)throw new Error(message)}
 export const hash=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
 // CLI transcripts are incomplete, so missing read events cannot prove a Skill
@@ -72,6 +72,22 @@ export function validateCreativePlan(plan){
   for(const ref of scene.assetRefs||[])assert(typeof ref==='string'&&ref.trim(),'镜头素材引用 ID 格式无效：'+scene.id);
   for(const asset of scene.assets||[])assert(typeof asset==='string'&&asset.trim(),'镜头素材路径格式无效：'+scene.id);
  }
+ if(plan.script!==undefined){
+  assert(plan.script&&typeof plan.script==='object'&&!Array.isArray(plan.script),'创作方案 script 必须是对象');
+  if(plan.script.source!==undefined)assert(typeof plan.script.source==='string','script.source 必须是字符串');
+  if(plan.script.format!==undefined)assert(typeof plan.script.format==='string','script.format 必须是字符串');
+  if(plan.script.text!==undefined)assert(typeof plan.script.text==='string','script.text 必须是字符串');
+  if(plan.script.notes!==undefined)assert(typeof plan.script.notes==='string','script.notes 必须是字符串');
+  if(plan.script.sentences!==undefined){
+   assert(Array.isArray(plan.script.sentences),'script.sentences 必须是数组');
+   for(const sentence of plan.script.sentences){
+    assert(sentence&&typeof sentence.text==='string'&&sentence.text.trim(),'script.sentences 缺少文本');
+    if(sentence.startSeconds!==undefined)assert(Number.isFinite(sentence.startSeconds)&&sentence.startSeconds>=0,'script 句子起始时间无效');
+    if(sentence.endSeconds!==undefined)assert(Number.isFinite(sentence.endSeconds)&&sentence.endSeconds>=0,'script 句子结束时间无效');
+    if(sentence.sceneId!==undefined)assert(typeof sentence.sceneId==='string','script 句子场景 ID 无效');
+   }
+  }
+ }
  return plan;
 }
 // What the plan promised versus what actually exists on disk. This runs when
@@ -101,6 +117,7 @@ export function validateArtifact(a,stage){
  if(s.assetRefs!==undefined)assert(Array.isArray(s.assetRefs)&&s.assetRefs.every(v=>typeof v==='string'&&v.trim()),'素材引用 ID 格式无效');
  if(s.assetRequests!==undefined)assert(Array.isArray(s.assetRequests)&&s.assetRequests.every(v=>['image','video'].includes(v.kind)&&typeof v.description==='string'&&v.description.trim()),'补充素材需求格式无效');
  if(s.motionRefs!==undefined)assert(Array.isArray(s.motionRefs)&&s.motionRefs.every(v=>(typeof v==='string'&&v.trim())||(v&&typeof v.skill==='string'&&typeof v.id==='string')),'动效引用格式无效；motionRefs 是卡片 ID 字符串或 {skill,id}');
+ if(s.keyframes!==undefined){assert(Array.isArray(s.keyframes),'镜头关键帧必须是数组');for(const frame of s.keyframes){const p=typeof frame==='string'?frame:frame?.path;assert(typeof p==='string'&&p.trim()&&!p.startsWith('/')&&!p.split(/[\\/]/).includes('..'),'镜头关键帧路径无效')}}
  }
  assert(end<=a.fps*600,'V1 单片最长十分钟');
  if(a.entry!==undefined)assert(typeof a.entry==='string'&&!a.entry.startsWith('/')&&!a.entry.split('/').includes('..'),'无效 Remotion 入口路径');

@@ -5,3 +5,16 @@ export async function uploadFolder(files:File[],onProgress?:(done:number,total:n
 // Manual supplement files go to data/uploads/<project>/_manual and only join the
 // project after the user links them to a need through an asset provider.
 export async function uploadManual(projectId:string,files:File[]){const result=[];for(const file of files){const response=await fetch('/api/assets/manual',{method:'POST',headers:{'X-Project':projectId,'X-Filename':encodeURIComponent(file.name),'X-Relative-Path':encodeURIComponent(file.name)},body:file});const asset=await response.json();if(!response.ok)throw Error(asset.error);result.push(asset)}return result}
+
+export async function uploadReferenceImages(files:File[]){
+ const result=[];
+ for(const file of files){
+  const id=globalThis.crypto?.randomUUID?.()||`${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+  const relativePath=relativeAssetPath({relativePath:`style-references/${id}/${file.name}`});
+  const response=await fetch('/api/assets',{method:'POST',headers:{'X-Filename':encodeURIComponent(file.name),'X-Relative-Path':encodeURIComponent(relativePath)},body:file});
+  const asset=await response.json();
+  if(!response.ok)throw Error(asset.error);
+  result.push(asset);
+ }
+ return result;
+}

@@ -30,6 +30,11 @@ async function setup(t,{planScenes,planFile='creative-plan.json'}={}){
 async function toPlanReview(w,p){w.start(p.id);await w.tick();await w.tick()}
 // analysis → plan approved
 async function approvePlan(w,store,p){await toPlanReview(w,p);const x=store.get(p.id);w.approve(p.id,'plan',x.revisions.plan.hash)}
+async function toKeyframesReview(w,store,p){await approvePlan(w,store,p);await w.tick();return store.get(p.id)}
+async function approveKeyframes(w,store,p){const x=await toKeyframesReview(w,store,p);assert.equal(x.status,'PRODUCTION',x.error);w.approve(p.id,'keyframes',x.revisions.keyframes.hash);return x}
+async function toStoryboardReview(w,store,p){await approveKeyframes(w,store,p);await w.tick();return store.get(p.id)}
+async function approveStoryboard(w,store,p){const x=await toStoryboardReview(w,store,p);assert.equal(x.status,'PRODUCTION',x.error);w.approve(p.id,'storyboard',x.revisions.storyboard.hash);return x}
+async function toDelivery(w,store,p){await approveStoryboard(w,store,p);await w.tick();return store.get(p.id)}
 
 test('创作方案先审核：分析后停在 PLAN_REVIEW，未批准不能生成分镜',async t=>{
  const {w,store,p}=await setup(t);await toPlanReview(w,p);
@@ -42,61 +47,93 @@ test('创作方案先审核：分析后停在 PLAN_REVIEW，未批准不能生�
  assert.throws(()=>w.approve(p.id,'plan','wrong-hash'),/版本已变化/);
  assert.equal(store.get(p.id).status,'PLAN_REVIEW');
 });
-test('自动模式从上传分析连续推进到完整预览，Agent 每阶段只调用一次',async t=>{
- const {w,store,p,agent}=await setup(t);
- const stages=[];const original=agent.execute;
- agent.execute=async(task,ctx)=>{stages.push({stage:task.stage,sceneId:task.sceneId});return original(task,ctx)};
+test('autoProduce 不能绕过方案与分镜审批，旧项目标记也必须等待审核',async t=>{
+ const {w,store,p}=await setup(t);
  const project=store.get(p.id);project.autoProduce=true;store.save(project);
  w.start(p.id);for(let i=0;i<4;i++)await w.tick();
- const result=store.get(p.id);
- assert.equal(result.status,'DELIVERY_REVIEW',result.error);
- assert.deepEqual(stages,[{stage:'plan',sceneId:undefined},{stage:'storyboard',sceneId:undefined},{stage:'production',sceneId:undefined}]);
- assert.ok(result.revisions.production);
+ let result=store.get(p.id);
+ assert.equal(result.status,'PLAN_REVIEW',result.error);
+ assert.equal(result.revisions.storyboard,undefined);
  assert.equal(result.approvals.length,0);
+ w.approve(p.id,'plan',result.revisions.plan.hash);await w.tick();
+ result=store.get(p.id);
+ assert.equal(result.status,'PRODUCTION',result.error);
+ assert.equal(result.checkpoints.keyframes.status,'pending');
+ assert.equal(result.revisions.storyboard,undefined);
+ assert.equal(result.approvals.length,1);
+ w.approve(p.id,'keyframes',result.revisions.keyframes.hash);await w.tick();
+ result=store.get(p.id);
+ assert.equal(result.status,'PRODUCTION',result.error);
+ assert.equal(result.checkpoints.storyboard.status,'pending');
+ assert.equal(result.revisions.production,undefined);
 });
 test('项目素材必须保持用户所选目录的相对路径',async t=>{
  const {w,p}=await setup(t);
  assert.throws(()=>w.create({title:'bad',brief:'bad',sourceFolder:'用户素材',assets:[{name:'other.mp4',relativePath:'别的目录/other.mp4'}],config:p.config}),/所选上传目录/);
 });
-test('批准创作方案后生成分镜；平台状态统一为 PRODUCTION，Skill 检查点由清单声明',async t=>{
+test('顶层 model 传递到各阶段任务，阶段自己的 model 优先',async t=>{
+ const {w,agent}=await setup(t);
+ const stageConfig=()=>Object.fromEntries(['plan','storyboard','production'].map(s=>[s,{agent:'replacement',skill:'alternative',artifact:'indexed'}]));
+ const created=w.create({title:'model',brief:'model',config:{...stageConfig(),model:'claude-test-model'}});
+ assert.equal(created.config.plan.model,'claude-test-model');
+ assert.equal(created.config.storyboard.model,'claude-test-model');
+ assert.equal(created.config.production.model,'claude-test-model');
+ let received;
+ const execute=agent.execute;agent.execute=async(task,ctx)=>{received=task.model;return execute(task,ctx)};
+ w.start(created.id);await w.tick();await w.tick();
+ assert.equal(received,'claude-test-model');
+ const override=w.create({title:'override',brief:'override',config:{...stageConfig(),plan:{agent:'replacement',skill:'alternative',artifact:'indexed',model:'plan-only'},model:'shared'}});
+ assert.equal(override.config.plan.model,'plan-only');
+ assert.equal(override.config.storyboard.model,'shared');
+});
+test('批准创作方案后先只生成关键帧与分镜，确认后才生成首镜样片',async t=>{
  const {w,store,p}=await setup(t);
- await approvePlan(w,store,p);await w.tick();
- const x=store.get(p.id);
+ await approveKeyframes(w,store,p);
+ let x=store.get(p.id);
  assert.equal(x.status,'PRODUCTION',x.error);
  assert.ok(x.approvals.some(a=>a.stage==='plan'));
+ assert.ok(x.approvals.some(a=>a.stage==='keyframes'));
+ await w.tick();x=store.get(p.id);
+ assert.equal(x.status,'PRODUCTION',x.error);
  assert.equal(x.checkpoints.storyboard.status,'pending');
- assert.equal(x.checkpoints.storyboard.title,'分镜与首镜确认');
+ assert.equal(x.checkpoints.storyboard.title,'首镜样片确认');
+ assert.ok(x.revisions.storyboard);
 });
 test('分镜缺少已批准方案的镜头时记录审核警告，不中断制作',async t=>{
  const {w,store,p}=await setup(t,{planScenes:()=>({...plan(),scenes:[{id:'two',purpose:'开场',narration:'示例',visual:'文字推进',durationSeconds:2}]})});
  await approvePlan(w,store,p);await w.tick();
  const x=store.get(p.id);
  assert.equal(x.status,'PRODUCTION',x.error);
- assert.match(x.revisions.storyboard.artifact.reviewWarnings.join('\n'),/缺少已批准方案中的镜头：two/);
+ assert.match(x.revisions.keyframes.artifact.reviewWarnings.join('\n'),/缺少已批准方案中的镜头：two/);
 });
 test('返修创作方案会失效自身与下游审批、产物，并重跑规划',async t=>{
  const {w,store,p}=await setup(t);
- await approvePlan(w,store,p);await w.tick();
- w.approve(p.id,'storyboard',store.get(p.id).revisions.storyboard.hash);await w.tick();
+ await toDelivery(w,store,p);
  assert.ok(store.get(p.id).revisions.production);
  w.revise(p.id,'plan','调整叙事');
  let x=store.get(p.id);
+ assert.equal(x.revisions.keyframes,undefined);
  assert.equal(x.revisions.storyboard,undefined);
  assert.equal(x.revisions.production,undefined);
  assert.equal(x.approvals.length,0);
  assert.equal(x.checkpoints.plan.status,'pending');
+ assert.equal(x.checkpoints.keyframes.status,'pending');
  assert.equal(x.checkpoints.storyboard.status,'pending');
  await w.tick();x=store.get(p.id);
  assert.equal(x.status,'PLAN_REVIEW',x.error);
 });
-test('替换 Agent 和 Skill 后完整执行；三次人工审批；重复审批幂等',async t=>{
+test('替换 Agent 和 Skill 后完整执行；四次人工审批；重复审批幂等',async t=>{
  const {w,store,p}=await setup(t);
  await approvePlan(w,store,p);await w.tick();
  let x=store.get(p.id);
  assert.equal(x.status,'PRODUCTION');
+ assert.equal(x.checkpoints.keyframes.status,'pending');
+ w.approve(p.id,'keyframes',x.revisions.keyframes.hash);
+ await w.tick();x=store.get(p.id);
  const hash=x.revisions.storyboard.hash;
  w.approve(p.id,'storyboard',hash);w.approve(p.id,'storyboard',hash);
- assert.equal(store.jobs(p.id).length,4);
+ assert.equal(store.jobs(p.id).filter(job=>['queued','running'].includes(job.status)).length,1);
+ assert.equal(store.jobs(p.id).length,5);
  await w.tick();x=store.get(p.id);
  assert.equal(x.status,'DELIVERY_REVIEW');
  w.approve(p.id,'production',x.revisions.production.hash);
@@ -105,9 +142,9 @@ test('替换 Agent 和 Skill 后完整执行；三次人工审批；重复审批
 });
 test('返修清除旧审批，拒绝旧哈希',async t=>{
  const {w,store,p}=await setup(t);
- await approvePlan(w,store,p);await w.tick();
+ await approveStoryboard(w,store,p);await w.tick();
  const old=store.get(p.id).revisions.storyboard.hash;
- w.approve(p.id,'storyboard',old);await w.tick();
+ w.approve(p.id,'storyboard',old);
  w.revise(p.id,'storyboard','调整首镜');
  assert.equal(store.get(p.id).approvals.filter(a=>a.stage==='storyboard').length,0);
  assert.throws(()=>w.approve(p.id,'storyboard',old));
@@ -115,7 +152,7 @@ test('返修清除旧审批，拒绝旧哈希',async t=>{
 });
 test('逐镜返修携带新增素材与额外画面要求，并保留上一版结果',async t=>{
  const {w,store,p,agent}=await setup(t);
- await approvePlan(w,store,p);await w.tick();
+ await toStoryboardReview(w,store,p);
  const old=store.get(p.id).revisions.storyboard;
  const uploadRoot=path.join(w.root,'uploads'),upload=path.join(uploadRoot,'new.png');
  await mkdir(uploadRoot,{recursive:true});await writeFile(upload,'image');
@@ -128,30 +165,59 @@ test('逐镜返修携带新增素材与额外画面要求，并保留上一版�
  assert.equal(x.feedback.at(-1).sceneId,'one');
  assert.deepEqual(x.feedback.at(-1).assets,['new.png']);
  assert.equal(x.approvals.some(a=>a.stage==='storyboard'),false);
+ assert.equal(x.revisions.storyboard,undefined);
+ assert.equal(x.checkpoints.keyframes.status,'pending');
  await w.tick();x=store.get(p.id);
  assert.equal(x.status,'PRODUCTION',x.error);
  assert.ok(received.assets.includes('new.png'));
  assert.equal(received.feedback.at(-1).visualNotes,'画面展示口播未提到的示意图');
- assert.equal(x.revisionHistory.at(-1).revision.jobId,old.jobId);
- assert.notEqual(x.revisions.storyboard.jobId,old.jobId);
+ assert.ok(x.revisionHistory.some(entry=>entry.revision.jobId===old.jobId));
+ assert.equal(x.revisions.storyboard,undefined);
+ assert.ok(x.revisions.keyframes);
 });
-test('多镜头按镜头排队制作，最终才渲染整片预览',async t=>{
+test('批准分镜后一次完成整片制作，最终渲染整片预览',async t=>{
  const scenes=[artifact().scenes[0],{...artifact().scenes[0],id:'two',startFrame:60,implementation:{engine:'remotion',componentId:'Two'}}];
  const {w,store,p,agent}=await setup(t,{planScenes:()=>({...plan(),scenes:[{id:'one',purpose:'开场',narration:'示例',visual:'推进',durationSeconds:2},{id:'two',purpose:'收束',narration:'示例',visual:'收束',durationSeconds:2}]})});
  const calls=[],renders=[];
  w.renderer.render=async(cwd,a,output,quality)=>{renders.push(quality);await writeFile(output,'test-only')};
  agent.execute=async(task,{cwd})=>{
   if(task.stage==='plan')await writeFile(path.join(cwd,'creative-plan.json'),JSON.stringify({...plan(),scenes:[{id:'one',purpose:'开场',narration:'示例',visual:'推进',durationSeconds:2},{id:'two',purpose:'收束',narration:'示例',visual:'收束',durationSeconds:2}]}));
-  else{calls.push({stage:task.stage,sceneId:task.sceneId,visible:task.approvedStoryboard?.scenes.map(s=>s.id)});await mkdir(path.join(cwd,'src'),{recursive:true});await writeFile(path.join(cwd,'src/index.tsx'),'animated');await writeFile(path.join(cwd,'artifact.json'),JSON.stringify({...artifact(),scenes}))}
+  else{calls.push({stage:task.stage,sceneId:task.sceneId,repairOnly:task.repairOnly,visible:task.approvedStoryboard?.scenes.map(s=>s.id)});await mkdir(path.join(cwd,'src'),{recursive:true});await writeFile(path.join(cwd,'src/index.tsx'),'animated');await writeFile(path.join(cwd,'artifact.json'),JSON.stringify({...artifact(),scenes}))}
  };
- await approvePlan(w,store,p);await w.tick();
- w.approve(p.id,'storyboard',store.get(p.id).revisions.storyboard.hash);
- await w.tick();
- assert.equal(store.get(p.id).status,'PRODUCTION');
- assert.equal(store.next()?.sceneId,'two');
+ await approveStoryboard(w,store,p);
+ const productionJob=store.next();
+ assert.equal(productionJob.stage,'production');
+ assert.equal(productionJob.sceneId,undefined);
  await w.tick();assert.equal(store.get(p.id).status,'DELIVERY_REVIEW');
- assert.deepEqual(calls.filter(c=>c.stage==='production').map(c=>[c.sceneId,c.visible]),[['one',['one']],['two',['two']]]);
+ assert.equal(store.next(),undefined);
+ assert.deepEqual(calls.filter(c=>c.stage==='production').map(c=>[c.sceneId,c.repairOnly,c.visible]),[[undefined,false,['one','two']]]);
  assert.deepEqual(renders,['pilot','preview']);
+});
+test('指定单镜的成片返修只重做该镜头，其他镜头保持原样',async t=>{
+ const scenes=[artifact().scenes[0],{...artifact().scenes[0],id:'two',startFrame:60,design:'收束画面',implementation:{engine:'remotion',componentId:'Two'}}];
+ const {w,store,p,agent}=await setup(t,{planScenes:()=>({...plan(),scenes:[{id:'one',purpose:'开场',narration:'示例',visual:'推进',durationSeconds:2},{id:'two',purpose:'收束',narration:'示例',visual:'收束',durationSeconds:2}]})});
+ const calls=[];
+ const execute=agent.execute;
+ agent.execute=async(task,ctx)=>{
+  if(task.stage==='plan')return execute(task,ctx);
+  await mkdir(path.join(ctx.cwd,'src'),{recursive:true});await writeFile(path.join(ctx.cwd,'src/index.tsx'),'animated');
+  if(task.stage==='production')calls.push({sceneId:task.sceneId,repairOnly:task.repairOnly,visible:task.approvedStoryboard?.scenes.map(s=>s.id)});
+  const output=task.stage==='production'&&task.sceneId==='two'?scenes.map(s=>s.id==='two'?{...s,design:'收束画面·已返修'}:s):scenes;
+  await writeFile(path.join(ctx.cwd,'artifact.json'),JSON.stringify({...artifact(),scenes:output}));
+  return {workDir:ctx.cwd};
+ };
+ await approveStoryboard(w,store,p);await w.tick();
+ assert.equal(store.get(p.id).status,'DELIVERY_REVIEW');
+ w.revise(p.id,'production','只调整收束镜头',{sceneId:'two'});
+ const revisionJob=store.next();
+ assert.equal(revisionJob.sceneId,'two');
+ assert.equal(revisionJob.repairOnly,true);
+ await w.tick();const x=store.get(p.id);
+ assert.equal(x.status,'DELIVERY_REVIEW',x.error);
+ assert.deepEqual(calls.map(c=>[c.sceneId,c.repairOnly,c.visible]),[[undefined,false,['one','two']],['two',true,['two']]]);
+ assert.equal(x.revisions.production.artifact.scenes[1].design,'收束画面·已返修');
+ assert.equal(x.revisionHistory.at(-1).stage,'production');
+ assert.deepEqual(x.revisions.production.artifact.scenes.map(s=>s.id),['one','two']);
 });
 test('指定镜头返修不能暗改其他镜头',()=>{
  const before={scenes:[{id:'one',startFrame:0,durationFrames:60,design:'旧'},{id:'two',startFrame:60,durationFrames:60,design:'保留'}]};
@@ -162,8 +228,7 @@ test('指定镜头返修不能暗改其他镜头',()=>{
 });
 test('Workbench 保存新版本会失效成片审批并排队生成新预览',async t=>{
  const {w,store,p}=await setup(t);
- await approvePlan(w,store,p);await w.tick();
- w.approve(p.id,'storyboard',store.get(p.id).revisions.storyboard.hash);await w.tick();
+ await toDelivery(w,store,p);
  const old=store.get(p.id).revisions.production;
  const approved=store.get(p.id);approved.approvals.push({stage:'production',hash:old.hash});store.save(approved);
  const editor={id:'fixture-editor',forSkills:['alternative'],session:{sourceHash:old.hash},verify:()=>{}};
@@ -179,8 +244,7 @@ test('Workbench 保存新版本会失效成片审批并排队生成新预览',as
 });
 test('批准后代码发生变化不能导出',async t=>{
  const {w,store,p}=await setup(t);
- await approvePlan(w,store,p);await w.tick();
- w.approve(p.id,'storyboard',store.get(p.id).revisions.storyboard.hash);await w.tick();
+ await toDelivery(w,store,p);
  const r=store.get(p.id).revisions.production;
  w.approve(p.id,'production',r.hash);
  await writeFile(path.join(r.cwd,'src/index.tsx'),'changed');
@@ -201,7 +265,7 @@ test('重试沿用失败任务的工作目录和阶段',async t=>{
  const {w,store,p,agent}=await setup(t);
  let attempts=0;
  agent.execute=async(task,ctx)=>{
-  if(task.stage!=='plan')return {workDir:ctx.cwd};
+  if(task.stage!=='plan'||task.planPhase==='clarify')return {workDir:ctx.cwd};
   attempts++;
   if(attempts===1){await writeFile(path.join(ctx.cwd,'draft.txt'),'已完成的草稿');throw Error('规划中断')}
   assert.equal(await readFile(path.join(ctx.cwd,'draft.txt'),'utf8'),'已完成的草稿');
@@ -222,7 +286,9 @@ test('Agent 连续提问、重启等待、重复回答保护及继续制作',asy
  agent.execute=async(task,ctx)=>{
   if(task.stage!=='plan')return {workDir:ctx.cwd};
   round++;
-  if(round<=2)return {workDir:ctx.cwd,interaction:{type:round===1?'question':'choice',interactionId:'q'+round,question:round===1?'想要什么风格？':'选择比例',options:round===2?[{label:'横屏',value:'wide'},{label:'竖屏',value:'tall'}]:[]}};
+  if(round===1)return {workDir:ctx.cwd,interaction:{type:'question',interactionId:'q1',question:'想要什么风格？'}};
+  if(round===2)return {workDir:ctx.cwd,summary:'无待确认问题'};
+  if(round===3)return {workDir:ctx.cwd,interaction:{type:'choice',interactionId:'q3',question:'选择比例',options:[{label:'横屏',value:'wide'},{label:'竖屏',value:'tall'}]}};
   await writeFile(path.join(ctx.cwd,'creative-plan.json'),JSON.stringify(plan()));return {workDir:ctx.cwd};
  };
  await toPlanReview(w,p);
@@ -231,11 +297,11 @@ test('Agent 连续提问、重启等待、重复回答保护及继续制作',asy
  const reopened=new Store(w.root);assert.equal(reopened.interactions(p.id)[0].status,'pending');assert.equal(reopened.next(),undefined);reopened.db.close();
  w.answerInteraction(p.id,first.interactionId,first.version,'明亮');
  assert.throws(()=>w.answerInteraction(p.id,first.interactionId,first.version,'重复'),/已回答/);
- await w.tick();
+ await w.tick();await w.tick();
  const second=store.interactions(p.id)[1];assert.equal(second.type,'choice');
  assert.throws(()=>w.answerInteraction(p.id,second.interactionId,'旧版本','wide'),/版本/);
  w.answerInteraction(p.id,second.interactionId,second.version,'wide');await w.tick();
- assert.equal(store.get(p.id).status,'PLAN_REVIEW');assert.equal(round,3);
+ assert.equal(store.get(p.id).status,'PLAN_REVIEW');assert.equal(round,4);
  assert.equal(store.messages(p.id).filter(message=>message.role==='user').length,2);
  assert.equal(store.jobs(p.id).filter(job=>job.stage==='storyboard').length,0);
 });
@@ -308,7 +374,7 @@ test('未经批准的导出任务即使进入队列也必须拒绝',async t=>{
 test('渲染器拒绝无效代码时不能进入审片',async t=>{
  const {w,store,p}=await setup(t);
  w.renderer.render=async()=>{throw Error('Compilation failed')};
- await approvePlan(w,store,p);await w.tick();
+ await approveKeyframes(w,store,p);await w.tick();
  assert.equal(store.get(p.id).status,'FAILED');
  assert.equal(store.get(p.id).revisions.storyboard,undefined);
 });
@@ -361,7 +427,7 @@ test('分镜引用未登记素材或编造动效卡时记录警告，不中断�
   await approvePlan(w,store,p);await w.tick();
   const x=store.get(p.id);
   assert.equal(x.status,'PRODUCTION',x.error);
-  const revision=x.revisions.storyboard;
+  const revision=x.revisions.keyframes;
   assert.match(revision.artifact.reviewWarnings.join('\n'),pattern);
   check(revision.artifact);
  }
@@ -370,9 +436,10 @@ test('已批准方案的哈希变化后不能继续制作',async t=>{
  const {w,store,p}=await setup(t);
  await approvePlan(w,store,p);await w.tick();
  const project=store.get(p.id);
+ const keyframesHash=project.revisions.keyframes.hash;
  project.revisions.plan={...project.revisions.plan,hash:'changed'};
  store.save(project);
- w.approve(p.id,'storyboard',store.get(p.id).revisions.storyboard.hash);
+ w.approve(p.id,'keyframes',keyframesHash);
  await w.tick();
  assert.equal(store.get(p.id).status,'FAILED');
  assert.match(store.get(p.id).error,/创作方案已变化/);
@@ -447,15 +514,16 @@ test('文件名重名项目由调用方决定新建版本，服务端不覆盖�
 });
 test('修改创作方案后下游审批与检查点全部失效',async t=>{
  const {w,store,p}=await setup(t);
- await approvePlan(w,store,p);await w.tick();
- w.approve(p.id,'storyboard',store.get(p.id).revisions.storyboard.hash);await w.tick();
+ await toDelivery(w,store,p);
  const before=store.get(p.id);
  assert.equal(before.checkpoints.delivery.status,'pending');
  w.replan(p.id,'整体改成更快的节奏');
  const after=store.get(p.id);
  assert.equal(after.checkpoints.plan.status,'pending');
+ assert.equal(after.checkpoints.keyframes.status,'pending');
  assert.equal(after.checkpoints.storyboard.status,'pending');
  assert.equal(after.approvals.length,0);
+ assert.equal(after.revisions.keyframes,undefined);
  assert.equal(after.revisions.storyboard,undefined);
  assert.equal(store.next().stage,'plan');
 });
@@ -474,4 +542,54 @@ test('旧版公共状态与旧方案在建库时迁移，不丢失既有审批',
  assert.equal(legacy.checkpoints.storyboard.approvedHash,'h1');
  assert.equal(legacy.approvals.length,1);
  assert.equal(legacy.history.at(-1).migratedFrom,'STORYBOARD_REVIEW');
+});
+
+test('成片阶段新增画面要求或素材必须回到关键帧与分镜重新审批',async t=>{
+ const {w,store,p}=await setup(t);
+ await toDelivery(w,store,p);
+ assert.equal(store.get(p.id).status,'DELIVERY_REVIEW');
+ w.revise(p.id,'production','补充画面',{sceneId:'one',visualNotes:'画面需要展示口播未提到的图表'});
+ const x=store.get(p.id);
+ assert.equal(x.status,'PRODUCTION',x.error);
+ assert.equal(x.checkpoints.keyframes.status,'pending');
+ assert.equal(x.checkpoints.storyboard.status,'pending');
+ assert.equal(x.approvals.some(entry=>entry.stage==='keyframes'||entry.stage==='storyboard'||entry.stage==='production'),false);
+ assert.equal(x.revisions.storyboard,undefined);
+ assert.equal(x.revisions.production,undefined);
+});
+test('删除项目级联清理关联记录并拒绝仍有活动任务的项目',async t=>{
+ const {w,store,p}=await setup(t);
+ await toPlanReview(w,p);
+ store.message({id:'m1',projectId:p.id,role:'user',text:'你好'});
+ const x=store.get(p.id);
+ w.approve(p.id,'plan',x.revisions.plan.hash);
+ await assert.rejects(()=>w.remove(p.id),/活动任务/);
+ await w.tick();
+ await w.remove(p.id);
+ assert.equal(store.list().length,0);
+ assert.equal(store.jobs(p.id).length,0);
+ assert.equal(store.messages(p.id).length,0);
+ assert.throws(()=>store.get(p.id),/项目不存在/);
+});
+
+test('创建项目保存所选模板与参考图片，规划任务能看到模板并拿到参考图文件',async t=>{
+ const {w,store,p,agent}=await setup(t);
+ const uploadRoot=path.join(w.root,'uploads');await mkdir(path.join(uploadRoot,'style-references/ref1'),{recursive:true});
+ const referenceFile=path.join(uploadRoot,'style-references/ref1/ref.png');await writeFile(referenceFile,'fake-png');
+ const created=w.create({
+  title:'template',brief:'风格参考',config:p.config,
+  references:[{name:'ref.png',relativePath:'style-references/ref1/ref.png',path:referenceFile}],
+  template:{skill:'alternative',card:{id:'c1',name:'卡片一',category:'标题',description:'说明'},theme:{id:'t1',name:'主题一',colors:{page:'#ffffff',accent:'#ff0000',bad:'javascript:x'}}},
+ });
+ const saved=store.get(created.id);
+ assert.equal(saved.styleReferences.length,1);
+ assert.equal(saved.template.card.id,'c1');
+ assert.deepEqual(saved.template.theme.colors,{page:'#ffffff',accent:'#ff0000'});
+ let received;
+ const execute=agent.execute;
+ agent.execute=async(task,ctx)=>{received={task,cwd:ctx.cwd};return execute(task,ctx)};
+ w.start(created.id);await w.tick();await w.tick();
+ assert.equal(received.task.template.skill,'alternative');
+ assert.equal(received.task.styleReferences[0].path,'public/assets/style-references/ref1/ref.png');
+ assert.equal(await readFile(path.join(received.cwd,'public/assets/style-references/ref1/ref.png'),'utf8'),'fake-png');
 });

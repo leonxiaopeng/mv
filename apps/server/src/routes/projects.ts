@@ -5,6 +5,7 @@ import {presets} from '../skills/presets.ts';
 import {assertPreset} from '../skills/presets.ts';
 import {analyzeAsset} from '../assets/analyzer.ts';
 import {assetPath} from '../../../../packages/shared/src/assets.ts';
+import {publicStyleOptions} from '../artifacts/style-options.ts';
 
 const publicProject=(project:any,{jobs=[]}={})=>{
  // The provider-only path of a material record is a controller detail; the UI
@@ -19,6 +20,7 @@ const publicProject=(project:any,{jobs=[]}={})=>{
 export async function projectRoutes({req,res,url,parts,store,workflow,json,body,base,skills,editors,providers,registry}:any){
  if(parts[0]!=='api'||parts[1]!=='projects'||!parts[2])return false;
  const id=parts[2],operation=parts.slice(3).join('/');
+ if(req.method==='DELETE'&&!operation){await workflow.remove(id);json(res,200,{ok:true});return true}
  if(req.method==='GET'&&operation==='events'){
   store.get(id);
   res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache','Connection':'keep-alive'});
@@ -38,12 +40,12 @@ export async function projectRoutes({req,res,url,parts,store,workflow,json,body,
    json(res,200,editor&&revision?{supported:true,...await editor.checkCompatibility(path.resolve(revision.cwd,revision.artifact?.source?.root||'.'))}:{supported:false,compatible:false,manifestHasEditor,report:manifestHasEditor===false?'当前 Skill 没有原生编辑器；使用通用 Remotion 预览与审核':editor?'当前项目还没有可检查的工程':'当前项目没有可检查的 Talkcraft 工程'});
    return true;
   }
-  if(operation==='creative-plan'){json(res,200,project.revisions.plan?{plan:project.revisions.plan.plan,revision:{hash:project.revisions.plan.hash,jobId:project.revisions.plan.jobId,evidence:project.revisions.plan.evidence,createdAt:project.revisions.plan.createdAt},manifest:publicProject(project).assetManifest,needs:project.assetNeeds||[],checkpoint:project.checkpoints?.plan||null}:{plan:null,manifest:publicProject(project).assetManifest});return true}
+  if(operation==='creative-plan'){json(res,200,project.revisions.plan?{plan:project.revisions.plan.plan,revision:{hash:project.revisions.plan.hash,jobId:project.revisions.plan.jobId,evidence:project.revisions.plan.evidence,styleFrames:project.revisions.plan.styleFrames||[],styleApplied:project.revisions.plan.styleApplied||null,createdAt:project.revisions.plan.createdAt},manifest:publicProject(project).assetManifest,needs:project.assetNeeds||[],checkpoint:project.checkpoints?.plan||null,styleOptions:publicStyleOptions(project),selectedStyleId:project.revisions.plan.plan?.style?.selectedStyleId||null}:{plan:null,manifest:publicProject(project).assetManifest,styleOptions:publicStyleOptions(project)});return true}
   if(operation==='conversation'){json(res,200,{messages:store.messages(id),interactions:store.interactions(id)});return true}
   if(operation==='assets'){json(res,200,publicProject(project).assetManifest);return true}
   if(operation==='capabilities'){const presetId=project.preset&&project.preset!=='custom'?project.preset:null;if(!presetId)json(res,200,project.capabilityReport||null);else json(res,200,await planCapabilities({presetId,skills,editors}));return true}
   if(operation.startsWith('asset-frame/')){const filename=operation.slice('asset-frame/'.length);const manifest=project.assetManifest;const allowed=(manifest?.assets||[]).flatMap((asset:any)=>asset.keyframes||[]).some((file:string)=>path.basename(file)===filename);if(!allowed)throw new Error('关键帧不属于当前项目');const file=path.join(base,'projects',id,'keyframes',filename);res.writeHead(200,{'Content-Type':'image/jpeg','Cache-Control':'private, max-age=600'});res.end(await readFile(file));return true}
-  json(res,200,operation==='artifacts'?Object.values(project.revisions).map((revision:any)=>revision.artifactManifest):operation==='storyboard'?project.revisions.storyboard:operation==='plan'?project.revisions.plan:operation==='jobs'?store.jobs(id):publicProject(project,{jobs:store.jobs(id)}));
+  json(res,200,operation==='artifacts'?Object.values(project.revisions).map((revision:any)=>revision.artifactManifest):operation==='storyboard'?project.revisions.storyboard:operation==='keyframes'?project.revisions.keyframes:operation==='plan'?project.revisions.plan:operation==='jobs'?store.jobs(id):publicProject(project,{jobs:store.jobs(id)}));
   return true;
  }
  const limit=operation==='editor/save'?20*1024*1024:operation==='assets/add'?1024*1024:1024*1024;
@@ -60,8 +62,15 @@ export async function projectRoutes({req,res,url,parts,store,workflow,json,body,
   case 'editor/save':{const project=store.get(id),editor=workflow.editorFor(project);if(!editor)throw new Error('当前项目没有可用编辑器');result=workflow.saveEditor(id,editor,input.token,input.project);break}
   case 'editor/close':{const project=store.get(id),editor=workflow.editorFor(project);if(editor)await editor.close(id);result={ok:true};break}
   case 'analyze':case 'start':result=workflow.start(id);break;
-  case 'plan/approve':result=workflow.approve(id,'plan',input.hash);break;
+  case 'plan/approve':{
+   const planProject=store.get(id);
+   if(planProject.revisions?.plan?.styleFrames?.length&&input.styleConfirmed!==true)throw new Error('请先查看并确认风格帧与视觉方向，再批准创作方案');
+   result=workflow.approve(id,'plan',input.hash);break;
+  }
+  case 'keyframes/approve':result=workflow.approve(id,'keyframes',input.hash);break;
   case 'storyboard/approve':result=workflow.approve(id,'storyboard',input.hash);break;
+  case 'plan/style':result=await workflow.applyPlanStyle(id,String(input.styleId||''));break;
+  case 'plan/style-reference':result=await workflow.addStyleReference(id,input.image||{});break;
   case 'final/approve':result=workflow.approve(id,'production',input.hash);break;
   case 'approve':result=workflow.approve(id,input.stage,input.hash);break;
   case 'revisions':case 'revise':result=workflow.revise(id,input.stage,input.feedback,{sceneId:input.sceneId,visualNotes:input.visualNotes,assets:input.assets});break;
@@ -70,6 +79,7 @@ export async function projectRoutes({req,res,url,parts,store,workflow,json,body,
   case 'conversation/message':result=workflow.postMessage(id,input.text);break;
   case 'conversation/answer':result=workflow.answerInteraction(id,input.interactionId,input.version,input.answer);break;
   case 'cancel':workflow.cancel(id);result={ok:true};break;
+  case 'delete':result=await workflow.remove(id);break;
   // Add material found by a provider or supplied by the user. The analyzer
   // runs before the material is linked into the project, so an unreadable file
   // never becomes "analyzed".
@@ -122,7 +132,7 @@ export async function projectRoutes({req,res,url,parts,store,workflow,json,body,
    if(project.status!=='CREATED')throw new Error('项目已开始，不能更换制作预设；请新建项目');
    const preset=assertPreset(input.preset);
    project.preset=preset.id;project.config.preset=preset.id;
-   for(const stage of ['plan','storyboard','production'])project.config[stage]={...project.config[stage],skill:preset.skillId};
+   for(const stage of ['plan','keyframes','storyboard','production'])project.config[stage]={...project.config[stage],skill:preset.skillId};
    store.save(project);result=project.config;break;
   }
   default:throw new Error('未知项目操作');

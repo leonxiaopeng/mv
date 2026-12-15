@@ -35,7 +35,7 @@ function migrateProject(project:any){
 }
 export class Store {
  db:DatabaseSync;
- constructor(root){mkdirSync(root,{recursive:true});this.db=new DatabaseSync(path.join(root,'studio.db'));this.db.exec(`PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY, body TEXT NOT NULL); CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, project TEXT NOT NULL, stage TEXT NOT NULL, status TEXT NOT NULL, body TEXT NOT NULL); CREATE TABLE IF NOT EXISTS interactions(id TEXT PRIMARY KEY, project TEXT NOT NULL, task TEXT NOT NULL, status TEXT NOT NULL, body TEXT NOT NULL); CREATE TABLE IF NOT EXISTS messages(id TEXT PRIMARY KEY, project TEXT NOT NULL, task TEXT, role TEXT NOT NULL, body TEXT NOT NULL);`);this.db.exec("UPDATE jobs SET status='queued' WHERE status='running'");this.migrate();}
+ constructor(root){mkdirSync(root,{recursive:true});this.db=new DatabaseSync(path.join(root,'studio.db'));this.db.exec(`PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY, body TEXT NOT NULL); CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, project TEXT NOT NULL, stage TEXT NOT NULL, status TEXT NOT NULL, body TEXT NOT NULL); CREATE TABLE IF NOT EXISTS interactions(id TEXT PRIMARY KEY, project TEXT NOT NULL, task TEXT NOT NULL, status TEXT NOT NULL, body TEXT NOT NULL); CREATE TABLE IF NOT EXISTS messages(id TEXT PRIMARY KEY, project TEXT NOT NULL, task TEXT, role TEXT NOT NULL, body TEXT NOT NULL); CREATE TABLE IF NOT EXISTS library_assets(id TEXT PRIMARY KEY, sha256 TEXT UNIQUE NOT NULL, kind TEXT NOT NULL, status TEXT NOT NULL, body TEXT NOT NULL);`);this.db.exec("UPDATE jobs SET status='queued' WHERE status='running'");this.migrate();}
  migrate(){
   const rows=this.db.prepare('SELECT id,body FROM projects').all();
   for(const row of rows){
@@ -58,4 +58,22 @@ export class Store {
  message(value){this.db.prepare('INSERT INTO messages VALUES(?,?,?,?,?)').run(value.id,value.projectId,value.taskId||null,value.role,JSON.stringify(value));return value}
  updateMessage(value){this.db.prepare('UPDATE messages SET body=? WHERE id=?').run(JSON.stringify(value),value.id);return value}
  messages(project){return this.db.prepare('SELECT body FROM messages WHERE project=? ORDER BY rowid').all(project).map(r=>JSON.parse(String(r.body)))}
+ libraryAsset(value){this.db.prepare('INSERT OR REPLACE INTO library_assets VALUES(?,?,?,?,?)').run(value.id,value.sha256,value.kind,value.status,JSON.stringify(value));return value}
+ libraryAssets(){return this.db.prepare('SELECT body FROM library_assets ORDER BY rowid DESC').all().map(r=>JSON.parse(String(r.body)))}
+ getLibraryAsset(id){const row=this.db.prepare('SELECT body FROM library_assets WHERE id=?').get(id);return row&&JSON.parse(String(row.body))}
+ findLibraryBySha(sha){const row=this.db.prepare('SELECT body FROM library_assets WHERE sha256=?').get(sha);return row&&JSON.parse(String(row.body))}
+ deleteLibraryAsset(id){this.db.prepare('DELETE FROM library_assets WHERE id=?').run(id)}
+ delete(id){
+  return this.transaction(()=>{
+   const project=this.db.prepare('SELECT id FROM projects WHERE id=?').get(id);
+   if(!project)throw new Error('项目不存在');
+   const active=this.db.prepare("SELECT id FROM jobs WHERE project=? AND status IN ('queued','running','waiting') LIMIT 1").get(id);
+   if(active)throw new Error('项目仍有活动任务，请先取消并等待任务结束');
+   this.db.prepare('DELETE FROM jobs WHERE project=?').run(id);
+   this.db.prepare('DELETE FROM interactions WHERE project=?').run(id);
+   this.db.prepare('DELETE FROM messages WHERE project=?').run(id);
+   this.db.prepare('DELETE FROM projects WHERE id=?').run(id);
+   return {id};
+  });
+ }
 }

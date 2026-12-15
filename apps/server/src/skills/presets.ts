@@ -27,6 +27,17 @@ export const presets:Record<string,PresetDefinition>={
     nativeEditor:'preferred',
     guidance:['优先使用 Talkcraft 原生制作规范与 SHOTBOOK 分镜','允许复用现成动效配方卡','优先复用 Talkcraft Workbench 做后期调整'],
   },
+  'shotcraft-complete':{
+    id:'shotcraft-complete',
+    title:'Shotcraft 电影感产品视频',
+    skillId:'video-shotcraft',
+    experimental:false,
+    description:'使用 Shotcraft 的镜头配方卡、页面截图流程与 Ink Press 模板制作电影感产品视频。',
+    requires:['workflow','visual_design','storyboard','asset_guidance','motion_recipes'],
+    optional:['sound_design'],
+    nativeEditor:'generic',
+    guidance:['优先读取 Shotcraft 的镜头卡与 Ink Press 模板','真实页面截图缺失时明确说明，不用模板演示图冒充素材','默认自主推进，不选逐阶段询问的共同创作模式；关键选择需要用户拍板时用统一交互协议确认'],
+  },
   'table-sop-complete':{
     id:'table-sop-complete',
     title:'Table-VideoSOP 完整制作',

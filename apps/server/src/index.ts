@@ -11,7 +11,11 @@ import {loadRegistry} from './config/registry.ts';
 import {startWorker} from './jobs/worker.ts';
 import {projectRoutes} from './routes/projects.ts';
 import {providerRoutes} from './routes/providers.ts';
+import {libraryRoutes} from './routes/library.ts';
+import {LibraryManager} from './library/manager.ts';
 import {safeFile} from './artifacts/collector.ts';
+import {findStyleOption} from './artifacts/style-options.ts';
+import {renderStylePreviewFrame} from './artifacts/style-frames.ts';
 import {SkillRegistry} from './skills/registry.ts';
 import {planCapabilities} from './skills/capability-planner.ts';
 import {presets} from './skills/presets.ts';
@@ -37,7 +41,8 @@ const providers=new AssetProviderRegistry([
 // No per-video Remotion project or dependency install: timeline projects are
 // pure data and render through the shared bundle in apps/renderer. Native-source
 // Skills link the shared runtime on demand inside their own renderer.
-const workflow=new Workflow({store,root,agents,skills,editors,artifacts,renderer,defaults,providers,uploadsRoot});
+const library=new LibraryManager({store,root:path.join(base,'data/library')});
+const workflow=new Workflow({store,root,agents,skills,editors,artifacts,renderer,defaults,providers,uploadsRoot,library});
 const port=Number(process.env.PORT||5173),origin=`http://127.0.0.1:${port}`,token=randomBytes(32).toString('hex');
 const json=(res,status,data)=>{res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(data))};
 async function body(req,max=1024*1024){const chunks=[];let size=0;for await(const chunk of req){size+=chunk.length;if(size>max)throw new Error('上传超出大小限制');chunks.push(chunk)}return Buffer.concat(chunks)}
@@ -54,7 +59,8 @@ const server=http.createServer(async(req,res)=>{try{
  if(url.pathname==='/api/skills'&&req.method==='GET'){json(res,200,await skillRegistry.list());return}
  if(parts[0]==='api'&&parts[1]==='skills'&&parts[2]&&parts[3]==='revalidate'&&req.method==='POST'){json(res,200,await skillRegistry.revalidate(parts[2]));return}
  if(parts[0]==='api'&&parts[1]==='skills'&&parts[2]&&req.method==='GET'){const entry=(await skillRegistry.list()).find((item:any)=>item.id===parts[2]);if(!entry)throw new Error('Skill 尚未注册');json(res,200,entry);return}
- if(parts[0]==='api'&&parts[1]==='motions'&&parts[2]&&req.method==='GET'){const skill=skills[parts[2]];if(!skill?.motionLibrary)throw new Error('该 Skill 没有可浏览的动效库');if(parts.length===3){json(res,200,await skill.motionLibrary());return}if(parts[3]==='_lib'&&skill.motionAsset){const mediaInfo=await skill.motionAsset(parts.slice(4));res.writeHead(200,{'Content-Type':mediaInfo.mime,'Cache-Control':'private, max-age=3600'});res.end(await readFile(mediaInfo.file));return}if(parts.length===5&&parts[4]==='preview'){const mediaInfo=await skill.motionPreview(parts[3]);const body=await readFile(mediaInfo.file);if(mediaInfo.mime.startsWith('text/html')){// Demo pages resolve ../_lib relative to their own directory; serving them as
+ if(parts[0]==='api'&&parts[1]==='templates'&&parts[2]&&req.method==='GET'){const skill=skills[parts[2]];if(!skill)throw new Error('未知 Skill');let cards=[];if(typeof skill.motionLibrary==='function'){try{cards=await skill.motionLibrary()}catch{}}const themes=typeof skill.styleThemes==='function'?await skill.styleThemes():[];const labels=typeof skill.templateLabels==='function'?await skill.templateLabels():{};json(res,200,{skill:parts[2],cards,themes,labels});return}
+ if(parts[0]==='api'&&parts[1]==='motions'&&parts[2]&&req.method==='GET'){const skill=skills[parts[2]];if(!skill?.motionLibrary)throw new Error('该 Skill 没有可浏览的动效库');if(parts.length===3){json(res,200,await skill.motionLibrary());return}if(parts[3]==='_lib'&&skill.motionAsset){const mediaInfo=await skill.motionAsset(parts.slice(4));res.writeHead(200,{'Content-Type':mediaInfo.mime,'Cache-Control':'private, max-age=3600'});res.end(await readFile(mediaInfo.file));return}if(parts.length===5&&parts[4]==='thumb'&&skill.motionThumb){const mediaInfo=await skill.motionThumb(parts[3]);res.writeHead(200,{'Content-Type':mediaInfo.mime,'Cache-Control':'private, max-age=3600'});res.end(await readFile(mediaInfo.file));return}if(parts.length===5&&parts[4]==='preview'){const mediaInfo=await skill.motionPreview(parts[3]);const body=await readFile(mediaInfo.file);if(mediaInfo.mime.startsWith('text/html')){// Demo pages resolve ../_lib relative to their own directory; serving them as
   // a self-contained data document keeps the library iframe workable.
   res.writeHead(200,{'Content-Type':mediaInfo.mime,'Cache-Control':'private, max-age=3600'});res.end(body.toString('utf8').replace(/href="\.\.\/_lib\/([^"]+)"/g,(_,file)=>`href="/api/motions/${encodeURIComponent(parts[2])}/_lib/${file}"`));return}res.writeHead(200,{'Content-Type':mediaInfo.mime,'Cache-Control':'private, max-age=3600'});res.end(body);return}}
  if(url.pathname==='/api/assets'&&req.method==='POST'){
@@ -77,13 +83,48 @@ const server=http.createServer(async(req,res)=>{try{
   await mkdir(path.dirname(file),{recursive:true});await writeFile(file,await body(req,500*1024*1024));
   json(res,200,{name:path.basename(relativePath),relativePath:path.posix.join('_manual',relativePath),path:file});return;
  }
- if(url.pathname==='/api/projects'){if(req.method==='GET'){json(res,200,store.list());return}const input=JSON.parse((await body(req)).toString());const seen=new Set();for(const asset of input.assets||[]){const relativePath=relativeAssetPath(asset);if(seen.has(relativePath))throw new Error('重复素材路径：'+relativePath);seen.add(relativePath);if(typeof asset.name!=='string'||path.basename(asset.name)!==asset.name||typeof asset.path!=='string'||!asset.path.startsWith(uploadsRoot+path.sep))throw new Error('素材必须通过工作台上传');await access(asset.path)}json(res,201,workflow.create(input));return}
+ if(url.pathname==='/api/projects'){if(req.method==='GET'){json(res,200,store.list());return}const input=JSON.parse((await body(req)).toString());const seen=new Set();for(const asset of input.assets||[]){const relativePath=relativeAssetPath(asset);if(seen.has(relativePath))throw new Error('重复素材路径：'+relativePath);seen.add(relativePath);if(typeof asset.name!=='string'||path.basename(asset.name)!==asset.name||typeof asset.path!=='string'||!asset.path.startsWith(uploadsRoot+path.sep))throw new Error('素材必须通过工作台上传');await access(asset.path)}for(const reference of input.references||[]){relativeAssetPath(reference);if(typeof reference.name!=='string'||path.basename(reference.name)!==reference.name||typeof reference.path!=='string'||!reference.path.startsWith(uploadsRoot+path.sep))throw new Error('参考图片必须通过工作台上传');await access(reference.path)}json(res,201,workflow.create(input));return}
  if(await projectRoutes({req,res,url,parts,store,workflow,json,body,base,skills,editors,providers,skillRegistry}))return;
  if(await providerRoutes({req,res,url,parts,store,workflow,json,body,base,providers,uploadsRoot}))return;
+ if(await libraryRoutes({req,res,url,parts,library,json,body}))return;
  if(parts[0]==='project-input'&&parts.length===3&&req.method==='GET'){const project=store.get(parts[1]),index=Number(parts[2]),asset=Number.isInteger(index)?project.assets[index]:null;if(!asset)throw new Error('素材不存在');const rootUploads=await realpath(uploadsRoot),file=await realpath(asset.path);if(!file.startsWith(rootUploads+path.sep))throw new Error('素材路径无效');const ext=path.extname(file).toLowerCase(),mime={'.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg','.webp':'image/webp','.gif':'image/gif','.svg':'image/svg+xml','.mp4':'video/mp4','.webm':'video/webm','.mp3':'audio/mpeg','.wav':'audio/wav','.m4a':'audio/mp4'}[ext];if(!mime)throw new Error('素材不支持预览');if(ext==='.mp4'){await media(req,res,file);return}res.writeHead(200,{'Content-Type':mime,'Cache-Control':'private, max-age=3600'});res.end(await readFile(file));return}
  if(parts[0]==='asset-input'&&parts.length===3&&req.method==='GET'){const project=store.get(parts[1]);const requested=new URL(req.url,origin).searchParams.get('path')||'';const asset=(project.assetManifest?.assets||[]).find((item:any)=>item.relativePath===requested);if(!asset?.path)throw new Error('素材不存在');const rootUploads=await realpath(uploadsRoot),file=await realpath(asset.path);if(!file.startsWith(rootUploads+path.sep))throw new Error('素材路径无效');const ext=path.extname(file).toLowerCase(),mime={'.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg','.webp':'image/webp','.gif':'image/gif','.svg':'image/svg+xml','.mp4':'video/mp4','.webm':'video/webm'}[ext];if(!mime)throw new Error('该素材不支持预览');if(ext==='.mp4'){await media(req,res,file);return}res.writeHead(200,{'Content-Type':mime,'Cache-Control':'private, max-age=3600'});res.end(await readFile(file));return}
  if(parts[0]==='artifact-media'&&parts.length>=4&&req.method==='GET'){const project=store.get(parts[1]);const revision=[...Object.values(project.revisions),...(project.revisionHistory||[]).map((entry:any)=>entry.revision)].find((entry:any)=>entry.jobId===parts[2]) as any;const relative=parts.slice(3).join('/');if(!revision?.artifactManifest?.artifacts.some((item:any)=>item.path===relative))throw new Error('产物不存在');const ext=path.extname(relative).toLowerCase();const mime={'.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg','.webp':'image/webp','.gif':'image/gif','.svg':'image/svg+xml','.mp4':'video/mp4','.webm':'video/webm'}[ext];if(!mime)throw new Error('该产物不支持预览');const file=await safeFile(revision.cwd,relative);if(ext==='.mp4'){await media(req,res,file);return}res.writeHead(200,{'Content-Type':mime,'Cache-Control':'private, max-age=3600'});res.end(await readFile(file));return}
+ if(parts[0]==='design-keyframe'&&parts.length===5&&req.method==='GET'){
+  const project=store.get(parts[1]);
+  const revision=[...Object.values(project.revisions||{}),...(project.revisionHistory||[]).map((entry:any)=>entry.revision)].find((entry:any)=>entry?.jobId===parts[2]) as any;
+  const scene=revision?.artifact?.scenes?.find((item:any)=>item.id===parts[3]);
+  const index=Number(parts[4]);
+  if(!scene||!Number.isInteger(index)||index<0||index>=(scene.keyframes?.length||0))throw new Error('关键帧不存在');
+  const relative=typeof scene.keyframes[index]==='string'?scene.keyframes[index]:scene.keyframes[index]?.path;
+  const file=await safeFile(revision.cwd,relative);
+  const ext=path.extname(file).toLowerCase(),mime={'.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg','.webp':'image/webp','.svg':'image/svg+xml'}[ext];
+  if(!mime)throw new Error('该关键帧不是图片');
+  res.writeHead(200,{'Content-Type':mime,'Cache-Control':'private, max-age=3600'});res.end(await readFile(file));return;
+ }
  if(parts[0]==='style-frame'&&parts.length===4&&req.method==='GET'){const project=store.get(parts[1]);const revision=[...Object.values(project.revisions),...(project.revisionHistory||[]).map((entry:any)=>entry.revision)].find((entry:any)=>entry.jobId===parts[2]) as any;const index=Number(parts[3]);if(!revision||!Number.isInteger(index)||index<0||index>=(revision.styleFrames?.length||0))throw new Error('风格帧不存在');const file=path.join(root,project.id,'previews',`${revision.jobId}-style-${index+1}.jpg`);res.writeHead(200,{'Content-Type':'image/jpeg','Cache-Control':'private, max-age=3600'});res.end(await readFile(file));return}
+ if(parts[0]==='plan-style-frame'&&parts.length===4&&req.method==='GET'){const project=store.get(parts[1]);const revisions=[...Object.values(project.revisions||{}),...(project.revisionHistory||[]).map((entry:any)=>entry.revision)];const revision=revisions.find((entry:any)=>entry?.jobId===parts[2]&&entry?.styleFrames) as any;const index=Number(parts[3]);const frame=revision?.styleFrames?.[index];if(!frame)throw new Error('风格帧不存在');const ext=String(frame.ext||'svg').replace(/[^a-z0-9]/gi,'');const file=path.join(root,project.id,'previews',`${revision.jobId}-plan-style-${index+1}.${ext}`);const mime={png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg',webp:'image/webp',gif:'image/gif',svg:'image/svg+xml'}[ext.toLowerCase()]||'application/octet-stream';res.writeHead(200,{'Content-Type':mime,'Cache-Control':'private, max-age=3600'});res.end(await readFile(file));return}
+ if(parts[0]==='style-option-preview'&&parts.length===3&&req.method==='GET'){
+  const project=store.get(parts[1]);
+  const option=findStyleOption(project,parts[2]);if(!option)throw new Error('未知的风格选项');
+  const revision=project.revisions?.plan;if(!revision?.plan||!revision?.cwd)throw new Error('还没有可预览的创作方案');
+  const cacheDir=path.join(root,project.id,'previews','style-option-previews');
+  const safeId=String(option.id).replace(/[^a-zA-Z0-9._-]/g,'_');
+  const cacheFile=path.join(cacheDir,`${String(revision.hash||revision.jobId).slice(0,12)}-${safeId}.svg`);
+  let svg='';
+  try{svg=await readFile(cacheFile,'utf8')}catch{}
+  if(!svg){
+   const reference=option.referenceImage?await (async()=>{
+    const fromProject=(project.styleReferences||[]).find((item:any)=>item.relativePath===option.referenceImage?.relativePath);
+    if(fromProject)return fromProject;
+    const relative=option.referenceImage?.relativePath;
+    return relative?{...option.referenceImage,path:path.join(uploadsRoot,relative)}:option.referenceImage;
+   })():null;
+   svg=await renderStylePreviewFrame({cwd:revision.cwd,plan:revision.plan,project,assetManifest:project.assetManifest,style:option,referenceImage:reference});
+   await mkdir(cacheDir,{recursive:true});await writeFile(cacheFile,svg);
+  }
+  res.writeHead(200,{'Content-Type':'image/svg+xml; charset=utf-8','Cache-Control':'private, max-age=600'});res.end(svg);return;
+ }
  if(parts[0]==='media'&&parts.length===3){const project=store.get(parts[1]);let file;if(parts[2]==='final'&&project.outputJob)file=path.join(root,project.id,'output/final.mp4');else{const revision=project.revisions[parts[2]]||[...Object.values(project.revisions),...(project.revisionHistory||[]).map((entry:any)=>entry.revision)].find((entry:any)=>entry.jobId===parts[2]) as any;if(revision)file=path.join(root,project.id,'previews',revision.jobId+'.mp4')}if(!file)throw new Error('预览尚未生成');await media(req,res,file);return}
  if(parts[0]==='player'&&parts.length>=4){const project=store.get(parts[1]);const revision=[...Object.values(project.revisions),...(project.revisionHistory||[]).map((entry:any)=>entry.revision)].find((entry:any)=>entry.jobId===parts[2]) as any;if(!revision)throw new Error('预览版本不存在');const relative=parts.slice(3).join('/');const directory=relative.startsWith('public/')?path.resolve(revision.cwd,revision.artifact.source?.root||'.'):path.join(revision.cwd,'player');const file=path.resolve(directory,relative);if(!file.startsWith(directory+path.sep))throw new Error('无效路径');const ext=path.extname(file);res.writeHead(200,{'Content-Type':ext==='.html'?'text/html; charset=utf-8':ext==='.js'?'application/javascript':ext==='.png'?'image/png':ext==='.svg'?'image/svg+xml':ext==='.jpg'?'image/jpeg':'application/octet-stream'});res.end(await readFile(file));return}
  if(parts[0]==='assets'&&req.method==='GET'){const dir=path.join(base,'apps/web/dist');const file=path.resolve(dir,parts.join('/'));if(!file.startsWith(dir+path.sep))throw new Error('无效路径');res.writeHead(200,{'Content-Type':file.endsWith('.css')?'text/css':'application/javascript'});res.end(await readFile(file));return}

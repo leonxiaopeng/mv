@@ -8,6 +8,7 @@ export type PublicState=typeof states[number];
 export const statusForStage:Record<string,string>={
  analysis:'ANALYZING',
  plan:'PLANNING',
+ keyframes:'PRODUCTION',
  storyboard:'PRODUCTION',
  production:'PRODUCTION',
  'editor-preview':'PRODUCTION',
@@ -15,6 +16,7 @@ export const statusForStage:Record<string,string>={
 };
 export const reviewForStage:Record<string,string>={
  plan:'PLAN_REVIEW',
+ keyframes:'PRODUCTION',
  storyboard:'PRODUCTION',
  production:'DELIVERY_REVIEW',
 };

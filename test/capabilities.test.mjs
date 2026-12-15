@@ -96,6 +96,8 @@ test('Skill 注册表在内容变化后标记需要重新验证',async t=>{
 });
 test('内置预设区分正式与实验，并各自声明所需能力',()=>{
  assert.equal(presets['talkcraft-complete'].experimental,false);
+ assert.equal(presets['shotcraft-complete'].skillId,'video-shotcraft');
+ assert.equal(presets['shotcraft-complete'].nativeEditor,'generic');
  assert.equal(presets['table-sop-complete'].experimental,false);
  assert.equal(presets['table-sop-talkcraft-motion'].experimental,true);
  assert.equal(presets['table-sop-talkcraft-motion'].motionSkillId,'video-talkcraft');

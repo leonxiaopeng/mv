@@ -1,14 +1,45 @@
-import {access,realpath,writeFile} from 'node:fs/promises';
+import {access,readFile,realpath,writeFile,copyFile,mkdtemp,rm} from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import {run} from './process.ts';
+import {parseAgentFinalJson} from './final-json.ts';
 import {sandboxProfile} from './sandbox.ts';
+export function claudeConfigDir(env:Record<string,string|undefined>=process.env,home=os.homedir()){
+ return env.CLAUDE_CONFIG_DIR||path.join(home,'.claude');
+}
+// Read the same settings files the CLI reads so the workbench can display the
+// model the CLI will actually use when no --model is passed.
+export async function readClaudeSettings(dir=claudeConfigDir()){
+ const merged:any={env:{}};
+ for(const name of ['settings.json','settings.local.json']){
+  try{const value=JSON.parse(await readFile(path.join(dir,name),'utf8'));if(value&&typeof value==='object'){merged.env={...merged.env,...(value.env||{})};for(const [key,item] of Object.entries(value))if(key!=='env')merged[key]=item}}catch{}
+ }
+ return merged;
+}
+// Resolve an alias such as "sonnet" with the ANTHROPIC_DEFAULT_<ALIAS>_MODEL
+// mapping; otherwise return the explicitly configured name unchanged.
+export function resolveClaudeModel({settings={},env=process.env}:{settings?:any;env?:Record<string,string|undefined>}={}){
+ const settingsEnv=(settings&&settings.env)||{};
+ const values:Record<string,string|undefined>={...settingsEnv,...env};
+ const envModel=typeof values.ANTHROPIC_MODEL==='string'&&values.ANTHROPIC_MODEL.trim()?values.ANTHROPIC_MODEL.trim():null;
+ const settingsModel=typeof settings?.model==='string'&&settings.model.trim()?settings.model.trim():null;
+ const selected=envModel||settingsModel||null;
+ const source=envModel?'env.ANTHROPIC_MODEL':settingsModel?'settings.model':'cli-default';
+ if(!selected||selected.toLowerCase()==='default')return {model:null,alias:null,configured:selected,source};
+ if(/^(fable|opus|sonnet|haiku)$/i.test(selected)){
+  const key=`ANTHROPIC_DEFAULT_${selected.toUpperCase()}_MODEL`;
+  const mapped=typeof values[key]==='string'&&values[key].trim()?values[key].trim():null;
+  if(mapped&&mapped!==selected)return {model:mapped,alias:selected,configured:selected,source,variable:key};
+ }
+ return {model:selected,alias:null,configured:selected,source};
+}
 // Same OS-level boundary as the Codex runner: the agent may only write its task
-// directory, the temp directory and its own CLI state, and cannot reach the
-// controller on localhost. Approvals stay in the controller.
-export function claudeSandboxProfile({cwd,tmp=os.tmpdir(),home=os.homedir(),stateDirs=[],controllerPort=Number(process.env.PORT||5173)}:{cwd:string;tmp?:string;home?:string;stateDirs?:string[];controllerPort?:number}){
- const writable=[tmp,...stateDirs.map(p=>path.resolve(p)),path.join(home,'.claude'),path.join(home,'Library/Caches/claude-cli-nodejs'),path.join(home,'Library/Application Support/ClaudeCode')];
- return sandboxProfile({cwd,writable,literals:[path.join(home,'.claude.json')],controllerPort});
+// directory and this task's isolated CLI state/temp directories, and cannot
+// reach the controller on localhost. The real ~/.claude settings, skills and
+// memories stay read-only so one task cannot persist changes for later runs.
+export function claudeSandboxProfile({cwd,tmp=os.tmpdir(),stateDirs=[],controllerPort=Number(process.env.PORT||5173)}:{cwd:string;tmp?:string;stateDirs?:string[];controllerPort?:number}){
+ const writable=[tmp,...stateDirs.map(p=>path.resolve(p))];
+ return sandboxProfile({cwd,writable,literals:[],controllerPort});
 }
 // `claude -p` can exit 0 while reporting an API/auth failure in its result
 // event, so the exit code alone is not evidence that the task ran.
@@ -36,23 +67,34 @@ export class ClaudeAdapter {
   let auth:any=null;
   try{const output=await run(this.command,['auth','status'],{timeout:20000});auth=JSON.parse(output.slice(output.indexOf('{')))}catch{}
   if(auth?.loggedIn===false)throw new Error('Claude CLI 未登录，请先运行 claude auth login');
-  this.cached={id:this.id,available:true,authMethod:auth?.authMethod||'unknown'};
+  const model=resolveClaudeModel({settings:await readClaudeSettings()});
+  this.cached={id:this.id,available:true,authMethod:auth?.authMethod||'unknown',defaultModel:model.model,defaultModelAlias:model.alias,defaultModelSource:model.source};
   this.checkedAt=Date.now();
   return this.cached;
  }
  async execute(task,ctx){
   await this.check();
-  const profile=claudeSandboxProfile({cwd:await realpath(ctx.cwd),stateDirs:this.stateDirs});
-  await writeFile(path.join(ctx.cwd,'isolation.sb'),profile);
-  const args=['-f',path.join(ctx.cwd,'isolation.sb'),this.command,'-p','--output-format','stream-json','--verbose','--permission-mode','bypassPermissions','--no-session-persistence','--disable-slash-commands','--strict-mcp-config','--no-chrome'];
-  // Claude Code confines file tools to the working directory; the Skill lives
-  // outside it, so grant read access explicitly (writes stay denied by the sandbox).
-  for(const dir of ctx.readDirs||[])args.push('--add-dir',dir);
-  if(task.model)args.push('--model',task.model);
-  const protocol='\n需要用户输入时，结束本轮并最终只输出 JSON：{"interaction":{"type":"question|choice|approval|revision_request","interactionId":"新 UUID","question":"问题","options":[],"artifactRefs":[]},"summary":"进度"}。不要自行回答或批准。';
-  const output=await run('/usr/bin/sandbox-exec',args,{...ctx,input:ctx.prompt+protocol});
-  const result=assertClaudeResult(output);
-  const final=String(result.result||'').trim();let parsed:any;try{parsed=JSON.parse(final.replace(/^```(?:json)?\s*|\s*```$/g,''))}catch{}
-  return {workDir:ctx.cwd,summary:parsed?.summary||(!parsed?.interaction?final:undefined),interaction:parsed?.interaction};
+  // Give the CLI a throwaway config directory seeded with the user's settings
+  // (model/env only). Writes to sessions/caches stay inside this task and are
+  // removed afterwards; real ~/.claude skills/settings can never be modified.
+  const configDir=await mkdtemp(path.join(os.tmpdir(),'studio-claude-'));
+  const source=claudeConfigDir();
+  for(const name of ['settings.json','settings.local.json']){
+   try{await copyFile(path.join(source,name),path.join(configDir,name))}catch{}
+  }
+  try{
+   const profile=claudeSandboxProfile({cwd:await realpath(ctx.cwd),stateDirs:[...this.stateDirs,configDir]});
+   await writeFile(path.join(ctx.cwd,'isolation.sb'),profile);
+   const args=['-f',path.join(ctx.cwd,'isolation.sb'),this.command,'-p','--output-format','stream-json','--verbose','--permission-mode','bypassPermissions','--no-session-persistence','--disable-slash-commands','--strict-mcp-config','--no-chrome'];
+   // Claude Code confines file tools to the working directory; the Skill lives
+   // outside it, so grant read access explicitly (writes stay denied by the sandbox).
+   for(const dir of ctx.readDirs||[])args.push('--add-dir',dir);
+   if(task.model)args.push('--model',task.model);
+   const protocol='\n需要用户输入时，结束本轮并最终只输出 JSON：{"interaction":{"type":"question|choice|approval|revision_request","interactionId":"新 UUID","question":"问题","options":[],"artifactRefs":[]},"summary":"进度"}。不要自行回答或批准。';
+   const output=await run('/usr/bin/sandbox-exec',args,{...ctx,env:{...process.env,CLAUDE_CONFIG_DIR:configDir},input:ctx.prompt+protocol});
+   const result=assertClaudeResult(output);
+   const final=String(result.result||'').trim();const parsed=parseAgentFinalJson(final)
+   return {workDir:ctx.cwd,summary:parsed?.summary||(!parsed?.interaction?final:undefined),interaction:parsed?.interaction};
+  }finally{await rm(configDir,{recursive:true,force:true}).catch(()=>{})}
  }
 }

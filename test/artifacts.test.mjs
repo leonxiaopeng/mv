@@ -8,3 +8,17 @@ test('索引路径越界必须拒绝',async t=>{const {root,index,collector}=awa
 test('未知分镜格式不猜测成功，符号链接不能绕过工作区',async t=>{const {root,collector}=await fixture(t);await symlink('/etc/hosts',path.join(root,'outside.txt'));await assert.rejects(collector.collect(root,'storyboard'),/符号链接/)});
 test('仅有 storyboard 的时间轴制作无需逐镜 Remotion 组件',async t=>{const {root,collector}=await fixture(t);await rm(path.join(root,'studio-artifacts.json'));await writeFile(path.join(root,'storyboard.json'),JSON.stringify({schemaVersion:1,fps:30,width:1080,height:1920,scenes:[{id:'s01',startFrame:0,durationFrames:30,narration:'测试',design:'动画',assets:[]}]}));const result=await collector.collect(root,'production');assert.equal(result.engine,'timeline');assert.equal(result.storyboard.scenes[0].implementation,undefined)});
 test('原生制作接受未填写逐镜组件标签的工程',async t=>{const {root,collector}=await fixture(t);const result=await collector.collect(root,'production');assert.equal(result.engine,'native');assert.equal(result.storyboard.scenes[0].implementation,undefined)});
+
+test('工作目录内的符号链接镜像视为 Skill 工程内部结构，不拒绝也不重复入库；越界链接仍拒绝',async t=>{
+ const {root,collector}=await fixture(t);
+ await mkdir(path.join(root,'native/talkcraft/remotion/public'),{recursive:true});
+ await mkdir(path.join(root,'public/assets'),{recursive:true});
+ await writeFile(path.join(root,'public/assets/a.txt'),'asset');
+ await symlink('../../../../public/assets',path.join(root,'native/talkcraft/remotion/public/assets'));
+ const result=await collector.collect(root,'storyboard');
+ assert.ok(result.artifacts.some(item=>item.path==='public/assets/a.txt'));
+ assert.ok(!result.artifacts.some(item=>item.path.includes('public/assets/assets')));
+ await symlink('../../../../outside',path.join(root,'public/outside'));
+ await symlink('/etc/hosts',path.join(root,'public/assets/outside.txt'));
+ await assert.rejects(collector.collect(root,'storyboard'),/符号链接/);
+});

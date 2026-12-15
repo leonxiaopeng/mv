@@ -1,7 +1,7 @@
-export type Stage = 'plan' | 'storyboard' | 'production';
+export type Stage = 'plan' | 'keyframes' | 'storyboard' | 'production';
 export type InteractionType='question'|'choice'|'approval'|'revision_request';
 export interface AgentInteraction {type:InteractionType;interactionId:string;question:string;options?:{label:string;value:string}[];multiple?:boolean;artifactRefs:string[];projectId:string;taskId:string;stage:string;status:'pending'|'answered'|'invalidated';version:string;createdAt:string;updatedAt:string;answer?:string|string[]}
-export interface VideoScene {id:string; startFrame:number; durationFrames:number; narration:string; design:string; assets:string[]; assetRefs?:string[]; assetRequests?:{kind:'image'|'video';description:string}[]; motionRefs?:MotionRef[]; motionSkill?:string; motionNote?:string; implementation?:SceneImplementation}
+export interface VideoScene {id:string; startFrame:number; durationFrames:number; narration:string; design:string; assets:string[]; assetRefs?:string[]; assetRequests?:{kind:'image'|'video';description:string}[]; motionRefs?:MotionRef[]; motionSkill?:string; motionNote?:string; keyframes?:string[]|{path:string;label?:string}[]; implementation?:SceneImplementation}
 /** Two real implementation paths: the long-lived timeline engine, or a Skill's
  *  own Remotion project (fallback kept for native-source Skills). */
 export type SceneImplementation = {engine:'remotion';componentId:string;props?:Record<string,unknown>} | {engine:'timeline'};
@@ -22,10 +22,21 @@ export interface AssetNeed {
   licenseNote?:string;
   acquiredAssetId?:string;
 }
+export interface PlanSentence {text:string;startSeconds?:number;endSeconds?:number;sceneId?:string}
+export interface PlanScript {
+  source?:string;
+  format?:string;
+  text?:string;
+  sentences?:PlanSentence[];
+  notes?:string;
+}
 export interface CreativePlan {
   schemaVersion:2;
   preset?:string;
   understanding:{summary:string; narrationAsset?:string; assetNotes?:{path:string;note:string}[]};
+  /** Organized narration/subtitle/script produced by the Skill, used as the
+   *  source of truth for shot timing and display in the preproduction review. */
+  script?:PlanScript;
   style:{direction:string; references?:string[]; notes?:string; tokens?:Record<string,unknown>};
   assets:{existing:string[]; needs:AssetNeed[]};
   scenes:PlanScene[];
@@ -129,12 +140,13 @@ export interface SkillManifest {
   checkedAt?:string;
   sourceUpdatedAt?:string;
 }
-export interface MotionRecipe {id:string; name:string; category:string; description?:string; source:string; preview?:boolean; license?:string; inputs?:string[]}
+export interface MotionRecipe {id:string; name:string; category:string; description?:string; source:string; preview?:boolean; previewKind?:'image'|'html'; thumb?:boolean; license?:string; inputs?:string[]}
 export interface CompatibilityCheck {id:string; ok:boolean; detail:string}
 export interface CompatibilityReport {compatible:boolean; verified:boolean; checks:CompatibilityCheck[]; report:string; generatedAt:string}
 
 // —— 制作预设 ——
-export type PresetId='talkcraft-complete'|'table-sop-complete'|'table-sop-talkcraft-motion';
+export type PresetId='talkcraft-complete'|'shotcraft-complete'|'table-sop-complete'|'table-sop-talkcraft-motion';
+export interface StyleTheme {id:string; name:string; colors:Record<string,string>}
 export interface ProductionPreset {
   id:PresetId;
   title:string;
@@ -185,3 +197,42 @@ export interface AssetProvider {
   validate(candidate:ProviderCandidate):Promise<{ok:boolean;detail:string}>;
 }
 export interface AssetNeedState extends AssetNeed {matchedAssetId?:string; gap?:string}
+
+// —— 公共素材库 ——
+export type LibraryKind='image'|'video'|'audio'|'music'|'sfx'|'motion'|'document'|'other';
+export type LibraryStatus='candidate'|'approved'|'rejected';
+export interface LibrarySource {
+  origin:'generated'|'upload'|'provider'|'manual';
+  projectId?:string;
+  projectTitle?:string;
+  jobId?:string;
+  stage?:string;
+  sceneId?:string;
+  agentId?:string;
+  skillId?:string;
+  relativePath?:string;
+  at:string;
+}
+export interface LibraryAsset {
+  id:string;
+  sha256:string;
+  kind:LibraryKind;
+  title:string;
+  description:string;
+  tags:string[];
+  status:LibraryStatus;
+  license:{status:LicenseStatus;note?:string};
+  /** File path relative to the library root (never an absolute path). */
+  file:string;
+  size:number;
+  mime?:string;
+  durationSeconds?:number;
+  width?:number;
+  height?:number;
+  metadata?:Record<string,unknown>;
+  sources:LibrarySource[];
+  usageCount:number;
+  createdAt:string;
+  updatedAt:string;
+  approvedAt?:string;
+}
