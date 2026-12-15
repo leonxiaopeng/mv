@@ -151,7 +151,7 @@ export class NativeSkillAdapter {
     if(this.spec.motionRecipes){
       try{const library=await this.motionLibrary();recipes=`可用配方（真实检测，motionRefs 只能引用这些 ID）：${JSON.stringify(library.map(recipe=>recipe.id))}\n`}catch{}
     }
-    return `${this.spec.intro}\n${sharedRules(task,root)}${recipes}\n技能能力（本地检测）：${JSON.stringify(Object.fromEntries(Object.entries(manifest.capabilities).map(([key,value]:any)=>[key,{available:value.available,count:value.count}])))}\n${rules}\n${task.stage!=='plan'&&task.approvedPlan?'已批准方案：'+JSON.stringify(task.approvedPlan)+'\n':''}${task.approvedStoryboard?'已批准分镜：'+JSON.stringify(task.approvedStoryboard)+'\n':''}${task.feedback?.length?'返修意见：'+JSON.stringify(task.feedback)+'\n':''}${closing}`;
+    return `${this.spec.intro}\n${sharedRules({...task,approvedPlan:undefined,approvedStoryboard:undefined,assetManifest:undefined,skillManifest:undefined},root)}${recipes}\n技能能力（本地检测）：${JSON.stringify(Object.fromEntries(Object.entries(manifest.capabilities).map(([key,value]:any)=>[key,{available:value.available,count:value.count}])))}\n${rules}\n请按需读取工作目录中的 approved-plan.json、approved-storyboard.json 和 asset-manifest.json。\n${closing}`;
   }
   async readDirs(){return [await this.locate()]}
   validateOutput(result:any,stage:string){return validateArtifact(result,stage)}

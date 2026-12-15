@@ -33,6 +33,7 @@ export class Workflow {
  create(input){
   assert(typeof input.title==='string'&&input.title.trim(),'请填写项目名称');
   assert(typeof input.brief==='string'&&input.brief.trim(),'请填写制作要求');
+  if(input.sourceFolder){const folder=relativeAssetPath({relativePath:input.sourceFolder});assert(!folder.includes('/'),'上传目录名必须是单个文件夹');assert((input.assets||[]).every((asset:any)=>relativeAssetPath(asset).startsWith(folder+'/')),'项目素材必须来自所选上传目录')}
   // An explicit per-stage config is the plugin path (tests, custom Skills).
   // The UI always sends a preset, which is what enables the capability gate.
   const presetId=input.preset||input.config?.preset||this.defaults?.preset||(input.config?'custom':'talkcraft-complete');
@@ -312,7 +313,7 @@ export class Workflow {
     id:job.id,stage:job.stage,sceneId:focus?.id,targetSceneId,focusScene:focus,skillId:config.skill,brief:project.brief,
     mode:project.mode,aspect:project.aspect,preset:project.preset,
     analysis:job.stage==='production'?undefined:project.assetManifest,
-    assetManifest:project.assetManifest,skillManifest:report?.manifest,
+    assetManifest:project.assetManifest,skillManifest:report?.manifest?{id:report.manifest.id,version:report.manifest.version,root:report.manifest.root}:undefined,
     assets:focus?[...new Set([...focus.assets,...(project.feedback||[]).filter((entry:any)=>entry.sceneId===focus.id).flatMap((entry:any)=>entry.assets||[]),project.revisions.plan?.plan.understanding?.narrationAsset].filter(Boolean))]:project.assets.map(relativeAssetPath),
     sourceFolder:project.sourceFolder,approvedPlan:focusedPlan,
     approvedStoryboard:focus?{...project.revisions.storyboard.artifact,scenes:[focus]}:project.revisions.storyboard?.artifact,

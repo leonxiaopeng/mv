@@ -54,6 +54,10 @@ test('自动模式从上传分析连续推进到完整预览，Agent 每阶段�
  assert.ok(result.revisions.production);
  assert.equal(result.approvals.length,0);
 });
+test('项目素材必须保持用户所选目录的相对路径',async t=>{
+ const {w,p}=await setup(t);
+ assert.throws(()=>w.create({title:'bad',brief:'bad',sourceFolder:'用户素材',assets:[{name:'other.mp4',relativePath:'别的目录/other.mp4'}],config:p.config}),/所选上传目录/);
+});
 test('批准创作方案后生成分镜；平台状态统一为 PRODUCTION，Skill 检查点由清单声明',async t=>{
  const {w,store,p}=await setup(t);
  await approvePlan(w,store,p);await w.tick();

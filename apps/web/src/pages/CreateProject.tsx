@@ -2,7 +2,7 @@ import React,{useEffect,useRef,useState} from 'react';
 import {api,uploadFolder,folderFiles} from '../api/client';
 import {assetKind} from '../../../../packages/shared/src/assets';
 const kindNames={audio:'音频',video:'视频',image:'图片',subtitle:'字幕',code:'代码',document:'文稿 / 文档',other:'其他文件'};
-const DEFAULT_TITLE='Go GMP 调度模型',DEFAULT_BRIEF='用真实素材讲清 Go GMP 调度模型，先分析口播与录屏，形成创作方案供我审核。';
+const DEFAULT_TITLE='',DEFAULT_BRIEF='';
 const defaults={mode:'voice',aspect:'16:9'};
 
 // Creating a project now starts at a preset, not at a free-form Skill list.
@@ -63,7 +63,7 @@ export function CreateProject({capabilities,onCreate,onError,projects=[]}:{capab
    <label><input type="radio" checked={reuse==='reuse'} onChange={()=>setReuse('reuse')}/> 复用原项目（回到原工程继续）</label>
    {reuse==='reuse'&&<p className="muted">复用会打开已有项目，不重新导入素材；请在项目页继续或返修。<button type="button" className="secondary" onClick={()=>sameName[0]&&onCreate(sameName[0].id)}>打开 {sameName[0]?.title}</button></p>}
   </div>}
-  <label>创作要求<textarea name="brief" required disabled={busy} defaultValue={DEFAULT_BRIEF}/></label>
+  <label>创作要求<textarea name="brief" required disabled={busy} placeholder="描述这支视频要讲什么、面向谁，以及希望的风格"/></label>
   <div className="inline-fields"><label>模式<select name="mode" value={mode} onChange={e=>setMode(e.target.value)}><option value="voice">voice（口播驱动）</option><option value="silent">silent（纯画面）</option></select></label>
    <label>比例<select name="aspect" value={aspect} onChange={e=>setAspect(e.target.value)}><option value="16:9">16:9</option><option value="9:16">9:16</option><option value="1:1">1:1</option></select></label></div>
   <div className="panel folder-picker"><h3>素材文件夹</h3><p className="muted">直接选择整个文件夹，不需要逐个挑文件或指定用途。子目录会原样保留；系统用 FFprobe/FFmpeg/文本解析生成 asset-manifest.json，AI 的语义判断会在创作方案里单独标注。</p>

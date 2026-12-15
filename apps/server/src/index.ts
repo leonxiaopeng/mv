@@ -2,7 +2,7 @@ import {assetPath,relativeAssetPath} from '../../../packages/shared/src/assets.t
 import http from 'node:http';
 import {mkdir,readFile,writeFile,stat,access,realpath} from 'node:fs/promises';
 import {createReadStream} from 'node:fs';
-import {randomUUID,randomBytes} from 'node:crypto';
+import {randomBytes,createHash} from 'node:crypto';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {Store} from './database/store.ts';
@@ -59,8 +59,13 @@ const server=http.createServer(async(req,res)=>{try{
   res.writeHead(200,{'Content-Type':mediaInfo.mime,'Cache-Control':'private, max-age=3600'});res.end(body.toString('utf8').replace(/href="\.\.\/_lib\/([^"]+)"/g,(_,file)=>`href="/api/motions/${encodeURIComponent(parts[2])}/_lib/${file}"`));return}res.writeHead(200,{'Content-Type':mediaInfo.mime,'Cache-Control':'private, max-age=3600'});res.end(body);return}}
  if(url.pathname==='/api/assets'&&req.method==='POST'){
   const relativePath=assetPath(decodeURIComponent(String(req.headers['x-relative-path']||req.headers['x-filename']||'asset'))),name=path.basename(relativePath);
-  const dir=path.join(uploadsRoot,randomUUID()),file=path.join(dir,relativePath);
-  await mkdir(path.dirname(file),{recursive:true});await writeFile(file,await body(req,500*1024*1024));
+  const file=path.join(uploadsRoot,relativePath),content=await body(req,500*1024*1024);
+  await mkdir(path.dirname(file),{recursive:true});
+  try{await writeFile(file,content,{flag:'wx'})}catch(error:any){
+   if(error.code!=='EEXIST')throw error;
+   const existing=await readFile(file);
+   if(createHash('sha256').update(existing).digest('hex')!==createHash('sha256').update(content).digest('hex'))throw new Error('上传目录中已有同名但内容不同的文件，请更换目录名或移走旧版本：'+relativePath);
+  }
   json(res,200,{name,relativePath,path:file});return;
  }
  if(url.pathname==='/api/assets/manual'&&req.method==='POST'){

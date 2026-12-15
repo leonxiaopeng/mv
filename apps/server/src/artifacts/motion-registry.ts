@@ -2,6 +2,7 @@ import {writeFile} from 'node:fs/promises';
 import path from 'node:path';
 import {motionComponents} from '../../../../packages/timeline-engine/src/render-plan.ts';
 import {motionComponentProps} from '../../../../packages/motion-library/src/names.ts';
+import {motionPresets} from '../../../../packages/motion-library/src/presets.ts';
 import {themeIds,themes} from '../../../../packages/themes/src/index.ts';
 
 // The local effect registry. Agents read this file and reference existing
@@ -23,6 +24,7 @@ export function motionRegistry(){
    description:definition.description,
    props:motionComponentProps[id as keyof typeof motionComponentProps],
   })),
+  presets:motionPresets,
   timelineShape:{
    file:'timeline.json',
    version:1,
