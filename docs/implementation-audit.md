@@ -4,7 +4,7 @@
 
 | 原要求 | 当前实现与证据 | 边界 |
 |---|---|---|
-| apps/web、apps/server、packages/shared、packages/remotion | 已迁移，React/TypeScript/Vite、Node/TypeScript | 无 Next.js、多轨剪辑器属 V2 |
+| apps/web、apps/server、apps/renderer、packages/{shared,timeline-engine,motion-library,themes,media-utils} | 已迁移，React/TypeScript/Vite、Node/TypeScript | 无 Next.js、多轨剪辑器属 V2 |
 | projects/<id> 与 data/studio.db | 已落实项目资产/分镜/源码快照/预览/输出与 SQLite 分离 | 每个阶段保留独立源码快照，不在审核版本上原地修改 |
 | 完整阶段状态 | CREATED、ANALYZING、PLANNING、PLAN_REVIEW、PRODUCTION、DELIVERY_REVIEW、COMPLETED，加 REVISION_REQUIRED / FAILED；Skill 内部步骤（SHOTBOOK、首镜、设计图、样片、Workbench 回传）由各 Skill 清单声明为检查点 | 分析是 FFprobe/FFmpeg/文本解析；语义理解交给规划 Agent；公共状态机不写死某一 Skill 的专有阶段 |
 | 创作方案审核 | plan 阶段产出 `creative-plan.json`（schemaVersion 2：理解/风格/逐镜草案/素材需求含状态/动效建议/Skill 依据）；平台校验结构、资源存在性、逐项读取证据、素材引用真实性、动效卡 ID 真实性后进入 PLAN_REVIEW；分镜必须覆盖已批准方案的每个镜头 | 方案不渲染预览；无法从运行记录解析任何工具调用的执行器只核对文件存在并标注“未记录” |

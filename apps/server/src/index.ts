@@ -8,7 +8,6 @@ import {fileURLToPath} from 'node:url';
 import {Store} from './database/store.ts';
 import {Workflow} from './workflow/machine.ts';
 import {loadRegistry} from './config/registry.ts';
-import {runtimeModules} from '../../../packages/remotion/src/runtime.ts';
 import {startWorker} from './jobs/worker.ts';
 import {projectRoutes} from './routes/projects.ts';
 import {providerRoutes} from './routes/providers.ts';
@@ -35,7 +34,10 @@ const providers=new AssetProviderRegistry([
  new WebpageCaptureProvider(),
  new OpenverseAssetProvider(),
 ]);
-const workflow=new Workflow({store,root,agents,skills,editors,artifacts,renderer,defaults,providers,uploadsRoot,prepareWorkspace:async cwd=>{await mkdir(path.join(cwd,'node_modules'),{recursive:true}).catch(()=>{});try{const {symlink}=await import('node:fs/promises');await symlink(runtimeModules,path.join(cwd,'node_modules'),'dir')}catch(e:any){if(e.code!=='EEXIST'&&e.code!=='ENOENT')throw e}await writeFile(path.join(cwd,'package.json'),JSON.stringify({private:true,type:'module'}))}});
+// No per-video Remotion project or dependency install: timeline projects are
+// pure data and render through the shared bundle in apps/renderer. Native-source
+// Skills link the shared runtime on demand inside their own renderer.
+const workflow=new Workflow({store,root,agents,skills,editors,artifacts,renderer,defaults,providers,uploadsRoot});
 const port=Number(process.env.PORT||5173),origin=`http://127.0.0.1:${port}`,token=randomBytes(32).toString('hex');
 const json=(res,status,data)=>{res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(data))};
 async function body(req,max=1024*1024){const chunks=[];let size=0;for await(const chunk of req){size+=chunk.length;if(size>max)throw new Error('上传超出大小限制');chunks.push(chunk)}return Buffer.concat(chunks)}

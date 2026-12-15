@@ -51,10 +51,12 @@ test('批准创作方案后生成分镜；平台状态统一为 PRODUCTION，Ski
  assert.equal(x.checkpoints.storyboard.status,'pending');
  assert.equal(x.checkpoints.storyboard.title,'分镜与首镜确认');
 });
-test('分镜缺少已批准方案的镜头时失败',async t=>{
+test('分镜缺少已批准方案的镜头时记录审核警告，不中断制作',async t=>{
  const {w,store,p}=await setup(t,{planScenes:()=>({...plan(),scenes:[{id:'two',purpose:'开场',narration:'示例',visual:'文字推进',durationSeconds:2}]})});
  await approvePlan(w,store,p);await w.tick();
- const x=store.get(p.id);assert.equal(x.status,'FAILED');assert.match(x.error,/缺少已批准方案中的镜头：two/);
+ const x=store.get(p.id);
+ assert.equal(x.status,'PRODUCTION',x.error);
+ assert.match(x.revisions.storyboard.artifact.reviewWarnings.join('\n'),/缺少已批准方案中的镜头：two/);
 });
 test('返修创作方案会失效自身与下游审批、产物，并重跑规划',async t=>{
  const {w,store,p}=await setup(t);
@@ -327,8 +329,11 @@ test('创作方案只检查本任务的素材字段格式',()=>{
  assert.equal(validateCreativePlan({...input,assets:{existing:['a_other'],needs:[{...need,assetId:'n1'}]}}).assets.existing[0],'a_other');
  assert.throws(()=>validateCreativePlan({...input,scenes:[{...input.scenes[0],assetRefs:[null]}]}),/素材引用 ID 格式无效/);
 });
-test('分镜引用未登记的素材或编造的动效卡时失败',async t=>{
- for(const [mutation,pattern] of [[(a)=>{a.scenes[0].assets=['invented.png']},/未登记的素材/],[(a)=>{a.scenes[0].motionRefs=['made-up-card']},/不存在的动效配方/]]){
+test('分镜引用未登记素材或编造动效卡时记录警告，不中断制作',async t=>{
+ for(const [mutation,pattern,check] of [
+  [(a)=>{a.scenes[0].assets=['invented.png']},/未登记的素材/,()=>{}],
+  [(a)=>{a.scenes[0].motionRefs=['made-up-card']},/不存在的动效配方/,(a)=>{assert.deepEqual(a.scenes[0].motionRefs,[])}],
+ ]){
   const {w,store,p,agent}=await setup(t);
   const execute=agent.execute;
   agent.execute=async(task,ctx)=>{
@@ -339,8 +344,10 @@ test('分镜引用未登记的素材或编造的动效卡时失败',async t=>{
   };
   await approvePlan(w,store,p);await w.tick();
   const x=store.get(p.id);
-  assert.equal(x.status,'FAILED',x.error);
-  assert.match(x.error,pattern);
+  assert.equal(x.status,'PRODUCTION',x.error);
+  const revision=x.revisions.storyboard;
+  assert.match(revision.artifact.reviewWarnings.join('\n'),pattern);
+  check(revision.artifact);
  }
 });
 test('已批准方案的哈希变化后不能继续制作',async t=>{
@@ -401,12 +408,13 @@ test('素材分析记录客观信息与 AI 推断分开，并保留关键帧',as
  assert.equal(inferred.description,'讲解用的提纲');
  assert.equal(inferred.inference.by,'agent');
 });
-test('创作方案里编造的动效卡 ID 在规划阶段就被拒绝',async t=>{
+test('创作方案里编造的动效卡 ID 被移除并标注，不阻断规划审核',async t=>{
  const {w,store,p}=await setup(t,{planScenes:()=>({...plan(),scenes:[{id:'one',purpose:'开场',narration:'示例',visual:'推进',durationSeconds:2,motion:[{kind:'motion_recipe',id:'not-a-real-card'}]}]})});
  await toPlanReview(w,p);
  const x=store.get(p.id);
- assert.equal(x.status,'FAILED');
- assert.match(x.error,/不存在的动效配方/);
+ assert.equal(x.status,'PLAN_REVIEW',x.error);
+ assert.match((x.revisions.plan.plan.warnings||[]).join('\n'),/动效配方不存在/);
+ assert.deepEqual(x.revisions.plan.plan.scenes[0].motion,[]);
 });
 test('创作方案引用真实存在的动效卡可以通过（来自 Skill 动效库）',async t=>{
  const {w,store,p,skill}=await setup(t,{planScenes:()=>({...plan(),scenes:[{id:'one',purpose:'开场',narration:'示例',visual:'推进',durationSeconds:2,motion:[{kind:'motion_recipe',id:'card-a'}]}]})});

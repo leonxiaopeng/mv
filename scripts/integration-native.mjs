@@ -8,8 +8,8 @@ import assert from 'node:assert/strict';
 import {Store} from '../apps/server/src/database/store.ts';
 import {Workflow} from '../apps/server/src/workflow/machine.ts';
 import {IndexedArtifactAdapter} from '../apps/server/src/artifacts/collector.ts';
-import {RemotionRenderer} from '../packages/remotion/src/renderer.ts';
-import {runtimeModules} from '../packages/remotion/src/runtime.ts';
+import {RemotionRenderer} from '../apps/server/src/artifacts/renderer.ts';
+import {runtimeModules} from '../apps/renderer/src/engine.ts';
 import {validateArtifact,validatePlan} from '../packages/shared/src/contracts.ts';
 
 const root=path.resolve('.studio/native-integration');

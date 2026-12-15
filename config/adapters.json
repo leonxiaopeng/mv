@@ -37,7 +37,7 @@
     }
   ],
   "renderer": {
-    "module": "../packages/remotion/src/renderer.ts",
+    "module": "../apps/server/src/artifacts/renderer.ts",
     "export": "RemotionRenderer"
   },
   "defaults": {

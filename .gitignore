@@ -8,3 +8,5 @@ data/*
 .idea/
 assets/*
 !assets/.gitkeep
+cache/
+

@@ -103,8 +103,10 @@ export function validateArtifact(a,stage){
  if(s.motionRefs!==undefined)assert(Array.isArray(s.motionRefs)&&s.motionRefs.every(v=>(typeof v==='string'&&v.trim())||(v&&typeof v.skill==='string'&&typeof v.id==='string')),'动效引用格式无效；motionRefs 是卡片 ID 字符串或 {skill,id}');
  }
  assert(end<=a.fps*600,'V1 单片最长十分钟');
- assert(typeof a.entry==='string'&&!a.entry.startsWith('/')&&!a.entry.split('/').includes('..')&&typeof a.compositionId==='string','缺少合法 Remotion 入口与 Composition ID');
- if(stage==='production')assert(a.scenes.every(s=>s.implementation?.engine==='remotion'&&typeof s.implementation.componentId==='string'),'缺少 Remotion 镜头实现');
+ if(a.entry!==undefined)assert(typeof a.entry==='string'&&!a.entry.startsWith('/')&&!a.entry.split('/').includes('..'),'无效 Remotion 入口路径');
+ if(a.compositionId!==undefined)assert(typeof a.compositionId==='string'&&a.compositionId.length>0,'无效 Composition ID');
+ // The renderer checks the actual project. Scene implementation labels are
+ // optional metadata and must not reject an otherwise renderable AI output.
  return a;
 }
 // Version of a Skill directory that changes whenever its real content changes.

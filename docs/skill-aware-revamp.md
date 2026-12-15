@@ -6,7 +6,7 @@
 
 | 模块 | 现状 |
 |---|---|
-| 工作台 / 控制器 / 共享协议 | `apps/web`（React+Vite）、`apps/server`（Node+TS）、`packages/shared`、`packages/remotion` |
+| 工作台 / 控制器 / 共享协议 | `apps/web`（React+Vite）、`apps/server`（Node+TS）、`packages/shared`（渲染器后来迁出为 `apps/renderer` + `packages/timeline-engine`） |
 | 项目与审批存储 | `projects/<id>`、`data/studio.db`（SQLite，事务审批、持久化队列） |
 | Agent Adapter | Codex / Claude，含 macOS `sandbox-exec` 写隔离与输出目录边界 |
 | Skill Adapter | Talkcraft / Shotcraft / TableVideo，定位真实目录、按阶段生成任务书 |

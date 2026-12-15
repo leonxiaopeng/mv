@@ -41,13 +41,19 @@ apps/server/src/
   database/        SQLite
   config/          插件注册表
   media/           媒体质量校验与关键帧工具
-packages/shared/   数据类型、Skill 能力词汇、运行时协议
-packages/remotion/ 渲染器及 Player 接入
+packages/shared/        数据类型、Skill 能力词汇、时间轴协议(timeline.ts)与运行时协议
+packages/timeline-engine/ 时间轴校验、编译、时间推导、动画与动效组件注册表（纯数据，无 JSX）
+packages/motion-library/  可复用动效组件（标题、字幕条、计数、图表、代码块…）
+packages/themes/          字体、颜色、字幕风格（studio / paper / ink-press）
+packages/media-utils/     FFprobe 探测与 SRT → 帧解析
+apps/renderer/            唯一的共享 Remotion 工程（index.tsx + TimelineVideo）
+  src/legacy/             Skill 原生 Remotion 工程的兜底渲染路径
 projects/<id>/
   assets/          原始输入快照
   asset-manifest.json  素材清单（客观信息 + 标注过的 AI 推断）
   creative-plan.json   已批准的创作方案（含素材需求与缺口）
-  storyboard.json      当前分镜版本记录
+  storyboard.json      已批准的分镜（镜头、时长、素材、设计说明）
+  timeline.json        可选：分镜阶段产出的轻量时间轴 sidecar（图层数据，不是工程）
   manifest.json        实际产物索引
   scenes/<job>/        每阶段隔离工作目录，可保留 Skill 原生子目录结构
   keyframes/           视频关键帧
@@ -60,6 +66,18 @@ config/adapters.json
 ```
 
 旧版 `.studio/` 保留作回滚备份。迁移命令 `npm run migrate` 仅在新数据库不存在时复制旧库，绝不覆盖新库。本次旧库没有视频项目，无需迁移旧项目产物。
+
+## 渲染架构：一个引擎 + 多个轻量工程数据
+
+渲染不再为每条视频新建 Remotion 工程、复制动效代码或单独安装依赖：
+
+- `apps/renderer/src/index.tsx` 是唯一的 Remotion 入口。它只用一套 Composition：`Composition` 的 fps、画幅和时长由 `inputProps.timeline` 里的时间轴经 `calculateMetadata` 推导，所以同一个 bundle 能渲染任意画幅、帧率和时长。
+- 打包结果按引擎源码指纹缓存在 `cache/remotion-bundles/<fingerprint>`，源码不变就复用；只保留最近两版。素材不进 bundle：渲染时用本地 HTTP 服务同时提供 bundle 与项目的 `public/`，`staticFile('assets/...')` 直接读到项目素材。
+- 项目数据只有 `storyboard.json` 和可选的 `timeline.json`。分镜阶段可以完全不写 React 源码；数据里的图层支持 `text / image / video / callout / chart / code / motion`，`transitionIn` 支持 `cut / fade / wipe-left / slide-up`，`motion.component` 只能取动效库注册的真实组件（kinetic-title、lower-third、count-up、caption-stack、progress-bar、bar-chart、code-block、terminal-type、logo-lockup、callout-badge），未知组件在渲染前报错。
+- 时间轴以每镜时长为唯一事实来源，绝对帧由 `sceneTimings()` 推导；音轨与字幕越界会被裁剪并作为警告记录。
+- 没有 `timeline.json` 时，编译层只按分镜素材生成**结构占位**，并把 `placeholder: true` 与「尚无真实画面设计」写进审核警告——审核界面会显式提示，不会把占位说成成片。
+- Skill 原生 Remotion 工程仍受支持（`studio-artifacts.json` 里的 `remotion` 字段），作为兜底路径；`npm run check` 会分别报告 `timeline` 与 `native` 两种模式。
+- 素材缺失、动效组件未知、图层越界等问题一律降级为审核警告（缺的图层被跳过、缺卡 ID 被移除），不中断整条制作；只有审批完整性（逐镜返修暗改其他镜头、未批准却制作/导出、批准后文件变化）仍然是硬失败。
 
 ## 使用与产物接入
 
@@ -101,7 +119,7 @@ Agent 在指定工作目录使用真实 Skill，可以保留其原生文件布�
 
 Agent、Skill、Artifact、Renderer 在 `config/adapters.json` 配置模块路径、导出类和 options。各阶段分别配置 agent、skill、artifact、model。修改配置并重启即可加载新实现，工作流和审批界面无需变化。界面只展示实际注册和能力检查结果。
 
-现在已实现 CodexAdapter、ClaudeAdapter、TalkcraftAdapter、ShotcraftAdapter、TableVideoAdapter、IndexedArtifactAdapter、RemotionRenderer。其他 Agent/Skill 需要相应适配器；不能只改名称。接口见 `packages/shared/src/types.ts`。
+现在已实现 CodexAdapter、ClaudeAdapter、TalkcraftAdapter、ShotcraftAdapter、TableVideoAdapter、IndexedArtifactAdapter、RemotionRenderer（`timeline` + `native` 两种模式）。其他 Agent/Skill 需要相应适配器；不能只改名称。接口见 `packages/shared/src/types.ts`。
 
 Skill 的能力清单由 `skills/detect.ts` 在本地检测：每项能力必须由一个或多个真实文件路径支撑，`describe()` 返回 capability→sources、版本（声明版本 + 内容指纹）与检查点；`skills/registry.ts` 记住上次验证的指纹，Skill 升级后标记需要重新验证。任务书只给当前阶段要读的索引，不把整库规则同时塞进上下文。
 
@@ -119,12 +137,15 @@ Claude 适配器与 Codex 使用同样的 macOS `sandbox-exec` 边界：只能�
 npm test
 npm run build
 npm run typecheck
-node scripts/smoke-render.mjs
+node scripts/smoke-timeline.mjs        # 共享时间轴引擎真实渲染 + Player
+node scripts/integration-timeline.mjs  # 纯数据项目跑完整审批与导出
+node scripts/smoke-render.mjs          # Skill 原生 Remotion 兜底路径
+node scripts/browser-smoke-timeline.mjs  # Player 在真实 Chromium 中按帧定位
 node scripts/browser-smoke.mjs
 node scripts/integration-native.mjs
 node scripts/reuse-preview-smoke.mjs
 ```
 
-71 项测试覆盖插件配置、替换实现、预设能力检查、Skill 能力清单与版本指纹、素材分析（分类/关键帧引用/推断验证）、素材来源（本地/手动/上传/网页/截图缺工具/授权限制）、三段审批与检查点、幂等、返修作废下游、漏镜头与未登记素材拦截、编造动效卡拦截、重新规划、篡改、重试、恢复、实时日志、不同原生目录的产物收集、Skill 依据核对（含谎报读取被拒绝），以及 Claude 沙箱与结果错误识别、三个 Skill 适配器的定位与任务书。真实渲染测试使用明确的合成场景，不代表真实 AI 创作验收。
+92 项测试覆盖插件配置、替换实现、预设能力检查、Skill 能力清单与版本指纹、素材分析（分类/关键帧引用/推断验证）、素材来源（本地/手动/上传/网页/截图缺工具/授权限制）、三段审批与检查点、幂等、返修作废下游、漏镜头与未登记素材拦截、编造动效卡拦截、重新规划、篡改、重试、恢复、实时日志、不同原生目录的产物收集、Skill 依据核对（含谎报读取被拒绝），以及 Claude 沙箱与结果错误识别、三个 Skill 适配器的定位与任务书；新增时间轴引擎一组（校验、时间推导、动画纯函数、动效注册表与实现一致性、音轨/字幕裁剪、分镜→时间轴编译、素材路径归一化、主题、缺失素材与未知组件的降级）。真实渲染测试使用明确的合成场景，不代表真实 AI 创作验收。
 
-完整对照与缺失项见 [实施审计](docs/implementation-audit.md) 与 [本次改造差异清单](docs/skill-aware-revamp.md)。尚未跑过真实用户素材的 Codex/Claude + Skill 生产闭环（本次尝试的演示项目在规划阶段遇到 Codex 网络超时，未产生方案）；plan 的读取记录核对覆盖 Claude stream-json 与 Codex 的 shell 命令（识别 `cat`/`sed`/`head`、变量、`cd` 后相对路径与 `zsh -c` 转义），无法解析任何工具调用的执行器才只核对文件存在并如实标注；页面截图需要 puppeteer/playwright（当前未安装），Openverse 在本机网络下不可达，两者都只报告缺口；逐字对齐验证、Talkcraft 全量质检脚本、独立视觉审片和 Talkcraft Workbench 的自动安全接入尚未完成。渲染/打包阶段执行生成源码，目前未做容器隔离；本服务用于同机可信用户。
+完整对照与缺失项见 [实施审计](docs/implementation-audit.md)、[本次改造差异清单](docs/skill-aware-revamp.md) 与 [渲染引擎说明](docs/render-engine.md)。尚未跑过真实用户素材的 Codex/Claude + Skill 生产闭环（本次尝试的演示项目在规划阶段遇到 Codex 网络超时，未产生方案）；plan 的读取记录核对覆盖 Claude stream-json 与 Codex 的 shell 命令（识别 `cat`/`sed`/`head`、变量、`cd` 后相对路径与 `zsh -c` 转义），无法解析任何工具调用的执行器才只核对文件存在并如实标注；页面截图需要 puppeteer/playwright（当前未安装），Openverse 在本机网络下不可达，两者都只报告缺口；逐字对齐验证、Talkcraft 全量质检脚本、独立视觉审片和 Talkcraft Workbench 的自动安全接入尚未完成。渲染/打包阶段执行生成源码，目前未做容器隔离；本服务用于同机可信用户。共享引擎只在合成素材上验证过真实渲染（`scripts/smoke-timeline.mjs` 与 `scripts/integration-timeline.mjs`），没有用真实 AI 生成的数据跑过整条链路；Skill 原生工程走兜底路径，同样只在合成场景验证。

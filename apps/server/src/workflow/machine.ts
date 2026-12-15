@@ -7,9 +7,11 @@ import {run} from '../agents/process.ts';
 import {relativeAssetPath} from '../../../../packages/shared/src/assets.ts';
 import {assert,hash,validateCreativePlan,validatePlan,verifySkillSources} from '../../../../packages/shared/src/contracts.ts';
 import {observedReads} from '../agents/reads.ts';
-import {assetCoverage,motionCoverage,planCoverage,sameOtherScenes,isApproved} from './guards.ts';
+import {assetCoverageWarnings,motionCoverage,planCoverageWarnings,sameOtherScenes,isApproved} from './guards.ts';
 import {setState,statusForStage} from './transitions.ts';
 import {validateMediaPlan} from '../media/quality.ts';
+import {buildTimelineProject} from '../artifacts/timeline.ts';
+import {writeMotionRegistry} from '../artifacts/motion-registry.ts';
 import {analyzeAssets,mergePlanInferences} from '../assets/analyzer.ts';
 import {planCapabilities} from '../skills/capability-planner.ts';
 import {assertPreset} from '../skills/presets.ts';
@@ -295,6 +297,9 @@ export class Workflow {
    for(const asset of project.assets){const target=path.join(cwd,'public/assets',relativeAssetPath(asset));await mkdir(path.dirname(target),{recursive:true});await cp(asset.path,target)}
    await this.prepareWorkspace(cwd);
    if(project.assetManifest)await this.writeAgentManifest(cwd,project.assetManifest);
+   // Existing effects are chosen by name + props; generating a new component is
+   // the exception, not the default. The registry is data the agent can read.
+   await writeMotionRegistry(cwd);
    if(job.stage==='production'&&!job.sceneId){job.sceneId=project.revisions.storyboard.artifact.scenes[0].id;this.store.job(job)}
    const focus=job.stage==='production'?project.revisions.storyboard.artifact.scenes.find((scene:any)=>scene.id===job.sceneId):null;
    const focusedPlan=focus&&project.revisions.plan?.plan?{...project.revisions.plan.plan,scenes:project.revisions.plan.plan.scenes.filter((scene:any)=>scene.id===focus.id)}:project.revisions.plan?.plan;
@@ -336,12 +341,17 @@ export class Workflow {
     const motionFamilies=[config.skill,...(presetNeedsMotion(project.preset)?[report?.motionSkill?.id].filter(Boolean):[])] as string[];
     const knownRecipes=new Set<string>();
     for(const family of motionFamilies){const adapter=this.skills[family];if(adapter&&typeof adapter.motionLibrary==='function'){try{for(const recipe of await adapter.motionLibrary())knownRecipes.add(recipe.id)}catch{}}}
+    // Unknown recipe IDs are removed from the plan and reported, not used to
+    // abort planning: the user reviews the plan and can ask for a revision.
     const fakeCards:string[]=[];
     for(const scene of plan.scenes)for(const motion of scene.motion||[])if(motion.kind==='motion_recipe'){
      const id=typeof motion.id==='string'?motion.id:null;
      if(!id||!knownRecipes.has(id))fakeCards.push(`${scene.id}: ${id||'（未写 ID）'}`);
     }
-    assert(!fakeCards.length,`创作方案引用了不存在的动效配方（${motionFamilies.join('+')}）：${fakeCards.join('、')}。请先实际读取卡片文件，只写真实存在的 ID`);
+    if(fakeCards.length){
+     for(const scene of plan.scenes)if(scene.motion)scene.motion=scene.motion.filter((motion:any)=>motion.kind!=='motion_recipe'||knownRecipes.has(String(motion.id)));
+     plan.warnings=[...(plan.warnings||[]),`以下动效配方不存在（${motionFamilies.join('+')}），已从方案移除，不计为复用：${fakeCards.join('、')}`];
+    }
     const reads=observedReads(transcript,cwd);
     const roots=[...(typeof skill.readDirs==='function'?await skill.readDirs():[]),cwd];
     // 区分已观察到的读取、未观察到读取和执行器没有可解析记录。
@@ -362,28 +372,64 @@ export class Workflow {
     setState(project,'PLAN_REVIEW',x=>this.store.save(x));
    }else{
     const collector=this.artifacts[config.artifact];
-    const artifactManifest=await collector.collect(cwd,job.stage);
+    const artifactManifest=await collector.collect(cwd,job.stage).catch((error:any)=>{
+     // A missing index/storyboard is the agent's output problem, not a platform
+     // fault: keep the raw reason so the summary asks for a concrete fix.
+     throw new Error(`Agent 没有产出可渲染的产物：${error.message}`);
+    });
     await writeFile(path.join(projectDir,'manifest.json'),JSON.stringify(artifactManifest,null,2));
     artifactManifest.adapterId=config.artifact;
-    const artifact=skill.validateOutput(artifactManifest.storyboard,job.stage);
+    const artifact=artifactManifest.storyboard;
+    // A project that ships storyboard + timeline data is rendered by the one
+    // shared engine. Skills that emit their own Remotion project keep the
+    // native path; both are real renders, never a stand-in.
+    // The plan is where the narration audio is identified; use it when the
+    // storyboard did not repeat it, so the shared engine still gets the voice.
+    if(!artifact.narrationAsset&&project.revisions.plan?.plan?.understanding?.narrationAsset)artifact.narrationAsset=project.revisions.plan.plan.understanding.narrationAsset;
+    let timelineProject:any=null;
+    if(artifactManifest.engine==='timeline'){
+     // A Skill may ship a timeline sidecar; if it ships nothing but a
+     // storyboard, the timeline is derived from the storyboard and flagged as
+     // structural placeholder rather than pretending to be finished design.
+     timelineProject=await buildTimelineProject({cwd,storyboard:artifact,assetManifest:project.assetManifest}).catch((error:any)=>{
+      throw new Error(`时间轴编译失败：${error.message}。请检查 storyboard.json 与 timeline.json 的镜头 id/时长/图层是否一致`);
+     });
+     artifact.timeline=timelineProject.timeline;
+     artifact.renderEngine='timeline';
+     artifact.timelineWarnings=timelineProject.warnings;
+     artifact.placeholderScenes=timelineProject.placeholderScenes;
+    }else{
+     artifact.renderEngine='native';
+    }
+    skill.validateOutput(artifact,job.stage);
+    const reviewWarnings:string[]=[...(artifact.timelineWarnings||[])];
     if(artifact.scenes.some((scene:any)=>scene.motionRefs?.length)){
      const families=[config.skill,...(presetNeedsMotion(project.preset)?[report?.motionSkill?.id||'video-talkcraft']:[])];
      const known=new Set<string>();
      for(const family of families){const adapter=this.skills[family];if(adapter&&typeof adapter.motionLibrary==='function'){try{for(const recipe of await adapter.motionLibrary())known.add(recipe.id)}catch{}}}
-     motionCoverage(artifact,known,families.join('+'));
+     reviewWarnings.push(...motionCoverage(artifact,known,families.join('+')));
     }
     artifact.source=artifactManifest.source;artifact.previewPath=artifactManifest.preview;artifact.requireAudio=Boolean(artifact.narrationAsset);
     if(project.revisions.plan){
-     planCoverage(artifact,project.revisions.plan.plan);
-     assetCoverage(artifact,project.revisions.plan.plan,(project.assetManifest?.assets||[]).map((asset:any)=>asset.relativePath));
+     // Gaps are surfaced at review and handed back on revision; they don't
+     // stop the rest of the film from being produced and judged.
+     reviewWarnings.push(...planCoverageWarnings(artifact,project.revisions.plan.plan));
+     reviewWarnings.push(...assetCoverageWarnings(artifact,project.revisions.plan.plan,(project.assetManifest?.assets||[]).map((asset:any)=>asset.relativePath)));
     }
-    if(job.stage==='storyboard'&&prior?.artifact&&targetSceneId)sameOtherScenes(artifact,prior.artifact,targetSceneId);
+    // A per-scene repair may not silently rewrite the other approved scenes.
+    // This is an integrity error, so it fails the job with a precise diff list.
+    if(job.stage==='storyboard'&&prior?.artifact&&targetSceneId){
+     try{sameOtherScenes(artifact,prior.artifact,targetSceneId)}
+     catch(error:any){throw new Error(error.message+'。如确需改动其他镜头，请返修整个分镜而不是单镜返修')}
+    }
     const scenes=project.revisions.storyboard?.artifact.scenes||[];
     const index=job.stage==='production'?scenes.findIndex((scene:any)=>scene.id===job.sceneId):-1;
     assert(job.stage!=='production'||index>=0,'制作任务缺少有效镜头');
     const hasNext=job.stage==='production'&&!job.repairOnly&&index<scenes.length-1;
     await mkdir(path.join(cwd,'.studio-render'),{recursive:true});
     const quality=hasNext?null:await validateMediaPlan(cwd,artifact,project.assetManifest,artifactManifest);
+    if(quality?.warnings?.length)reviewWarnings.push(...quality.warnings);
+    artifact.reviewWarnings=[...new Set(reviewWarnings)];
     await this.fingerprint(cwd,artifact,artifactManifest);
     if(!hasNext){
      setState(project,'PRODUCTION',x=>this.store.save(x));

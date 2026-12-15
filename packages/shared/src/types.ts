@@ -1,10 +1,13 @@
 export type Stage = 'plan' | 'storyboard' | 'production';
 export type InteractionType='question'|'choice'|'approval'|'revision_request';
 export interface AgentInteraction {type:InteractionType;interactionId:string;question:string;options?:{label:string;value:string}[];multiple?:boolean;artifactRefs:string[];projectId:string;taskId:string;stage:string;status:'pending'|'answered'|'invalidated';version:string;createdAt:string;updatedAt:string;answer?:string|string[]}
-export interface VideoScene {id:string; startFrame:number; durationFrames:number; narration:string; design:string; assets:string[]; assetRefs?:string[]; assetRequests?:{kind:'image'|'video';description:string}[]; motionRefs?:MotionRef[]; motionSkill?:string; motionNote?:string; implementation?:{engine:'remotion';componentId:string;props?:Record<string,unknown>}}
+export interface VideoScene {id:string; startFrame:number; durationFrames:number; narration:string; design:string; assets:string[]; assetRefs?:string[]; assetRequests?:{kind:'image'|'video';description:string}[]; motionRefs?:MotionRef[]; motionSkill?:string; motionNote?:string; implementation?:SceneImplementation}
+/** Two real implementation paths: the long-lived timeline engine, or a Skill's
+ *  own Remotion project (fallback kept for native-source Skills). */
+export type SceneImplementation = {engine:'remotion';componentId:string;props?:Record<string,unknown>} | {engine:'timeline'};
 /** A motion reference is either a bare recipe ID or an explicit {skill,id}. */
 export type MotionRef = string | {skill:string; id:string};
-export interface Storyboard {schemaVersion:1; fps:number; width:number; height:number; entry:string; compositionId:string; scenes:VideoScene[]; narrationAsset?:string}
+export interface Storyboard {schemaVersion:1; fps:number; width:number; height:number; entry?:string; compositionId?:string; scenes:VideoScene[]; narrationAsset?:string}
 export interface PlanScene {id:string; purpose:string; narration:string; visual:string; durationSeconds?:number; assets?:string[]; assetRefs?:string[]; assetNeeds?:string[]; motion?:PlanMotion[]}
 export interface PlanMotion {kind:'motion_recipe'|'remotion_graphic'|'native_editor'|'none'; skill?:string; id?:string; note?:string}
 export interface AssetNeed {

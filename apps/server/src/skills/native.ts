@@ -32,6 +32,7 @@ export interface NativeSkillSpec {
 }
 
 const sharedRules=(task:any,root:string)=>`读取 ${root}/SKILL.md，并按 SKILL.md 的要求只读取当前阶段需要的 references、模板和示例；以实际返回的正文为准，长文被截断时补读。不要一次读完整库。
+动效先走本地特效注册表 motion-registry.json：按分镜需要匹配已有组件（kinetic-title、lower-third、count-up、caption-stack、progress-bar、bar-chart、code-block、terminal-type、logo-lockup、callout-badge），已有组件只填写 props，不要为单个镜头生成新的动画代码。确实没有合适组件时，可以把候选组件写在工作目录（实现文件 + motion-candidates.json 列出 id/文件/用途），但不要声称它已可用：平台不会渲染公共库以外的组件，需先加入公共动效库并测试。在摘要说明新组件名、用途和需要的测试。
 你是创作执行器。外部程序负责审批、版本控制和导出；不要启动 Skill 自带工作台，不要初始化或改写 Skill 的 state 流程（例如 00_本期控制/state.json），不要调用会改变流程状态或替用户提交外部任务的命令，也不要改变本工作台的流程状态。
 当前任务：${JSON.stringify(task)}
 asset-manifest.json 是平台对素材的客观分析（时长、画幅、字幕条数、关键帧图片路径）；AI 推断的描述必须标为推断，并以运行记录中真实打开文件为证据。public/assets 下保留用户素材的原目录。
@@ -61,18 +62,21 @@ const planRules=`只执行规划阶段，不写任何动画源码、不建 Remot
 Skill 里要求“先确认风格/分镜再制作”的步骤，在这里对应成：把判断和依据写进创作方案，由工作台审核交给用户。`;
 
 const storyboardRules=`只执行分镜阶段，依据工作目录内已批准的 approved-plan.json（creative-plan）输出完整分镜，并真实完成可播放的首镜实现；其余镜头可以在 design 中明确标记为待制作。
-必须保留方案中每个镜头的 id 与叙事意图；确需删除、合并或新增镜头时在最终摘要说明原因——平台会对照已批准方案检查覆盖，缺镜头直接失败。不要在运行中停下来等待对话确认。
-只使用已批准方案中 existing 的素材；方案中 to_retrieve/unavailable 的素材不得冒充存在，确实阻塞的镜头写 assetRequests:[{kind:'image'|'video',description:'具体缺什么'}]。
+必须保留方案中每个镜头的 id 与叙事意图；确需删除、合并或新增镜头时在最终摘要说明原因，平台会把缺口作为审核警告交给你在返修时补齐。不要在运行中停下来等待对话确认。
+只使用已批准方案中 existing 的素材；方案中 to_retrieve/unavailable 的素材不得冒充存在。缺素材时先用已有素材或动效表达同一内容并写进 design；整镜确实无法表达的才写 assetRequests:[{kind:'image'|'video',description:'具体缺什么'}]。
 动效：落实方案给该镜的动效建议；复用配方时写 motionRefs:['真实配方 ID']，新写写 motionNote，不得凭名称伪称复用。
-产物约定：在工作目录根写 studio-artifacts.json 索引：{"storyboard":"原生输出目录/storyboard.json","remotion":{"root":"原生输出目录/remotion","entry":"src/index.tsx","componentModule":"src/video.tsx","componentExport":"Video","compositionId":"Video"},"preview":"原生输出目录/preview.mp4"}。
-所有路径必须指向工作目录内真实存在的文件；preview 和 componentModule 可以省略，已有 MP4 可以直接索引。entry 必须用 registerRoot 注册，compositionId 必须与 Composition 的 id 一致；注意实际文件后缀可能是 .ts。componentModule 只有在导出可直接渲染的纯视频组件时才填写，它不能依赖 registerRoot。
+渲染有两套引擎，优先用共享引擎：写 storyboard.json（以及可选的 timeline.json sidecar），平台用长期维护的 Remotion 引擎渲染，不需要每个视频新建 Remotion 工程、复制动效代码或安装依赖。只有 Skill 的原生工作流必须产出自己的工程时才用原生工程。
+共享引擎产物：工作目录根写 storyboard.json；需要精确画面时再写 timeline.json（{"version":1,"theme":{"id":"studio|paper|ink-press"},"scenes":[{"id":"s01","background":{"color":"#10141c"},"transitionIn":{"kind":"fade","frames":8},"layers":[...]}]}）。layer 支持 text/image/video/callout/chart/code/motion；motion 的 component 只能是 kinetic-title、lower-third、count-up、caption-stack、progress-bar、bar-chart、code-block、terminal-type、logo-lockup、callout-badge 之一，props 按组件名传。图片/视频路径写相对 public 的 assets/... 。
+如果没有写 timeline.json，平台会按分镜素材生成结构占位，并在审核时标注「尚无真实画面设计」——这不是成片，请在摘要里说明。
+原生工程（可选）：写 studio-artifacts.json 索引 {"storyboard":"原生输出目录/storyboard.json","remotion":{"root":"原生输出目录/remotion","entry":"src/index.tsx","componentModule":"src/video.tsx","componentExport":"Video","compositionId":"Video"},"preview":"原生输出目录/preview.mp4"}。所有路径必须指向工作目录内真实存在的文件；preview 和 componentModule 可以省略。entry 必须用 registerRoot 注册，compositionId 必须与 Composition 的 id 一致；componentModule 只有在导出可直接渲染的纯视频组件时才填写。
 标准分镜 JSON：{"schemaVersion":1,"fps":30,"width":1920,"height":1080,"entry":"src/index.tsx","compositionId":"Video","scenes":[{"id":"s01","startFrame":0,"durationFrames":90,"narration":"口播","design":"画面与动效设计","assets":[],"motionRefs":[],"implementation":{"engine":"remotion","componentId":"Scene01"}}]}。镜头时间轴从 0 连续，时长与口播匹配，素材使用 public/assets 下的文件配合 staticFile。`;
 
 const productionRules=`只执行制作阶段的当前镜头（task.sceneId），只修改实现这一镜所需的代码与素材引用，不重做其他镜头；工作目录里的 approved-storyboard.json 是整片的已批准结构，approved-plan.json（creative-plan.json 的已批准副本）是该镜的创作方案与素材需求。保留原分镜的 fps、画幅以及 scenes 里的 id/startFrame/durationFrames/narration/design/assets 字段不变；不要重新设计或改动已批准的结构。
 沿用已批准工程结构与工作目录中已存在的源码，重新输出标准分镜 JSON 与 studio-artifacts.json 索引（格式同上一阶段），时间轴连续，时长匹配口播。不得安装依赖，素材使用 public/assets 下的文件配合 staticFile，不导出最终 MP4，不写工作目录之外的文件。`;
 
 const closing=`禁止：安装或更新依赖（工作目录的 node_modules 已指向共享 runtime）、导出最终 MP4（预览可选）、写工作目录之外的文件、伪造素材或动画、用静态图冒充动画。
-如果 Skill 流程需要页面截图、图片/视频生成、TTS、素材下载等当前工作目录没有的工具或授权：不要安装、不要提交，按 Skill 规则说明缺少项，继续完成不依赖它的部分，并在最终摘要列出。最终只回复完成摘要：完成项、未完成项、缺失素材和已做的真实检查。`;
+遇到素材缺失、工具不可用、某镜没法完全照方案做时，先靠自己的判断继续推进：换用项目里已有的相近素材、用动效组件或图形表达同一信息、调整画面结构，把取舍写进 design 和最终摘要。只有整镜的叙事无法表达时才写 assetRequests，并在摘要说明。不要为了一个文件停下来、也不要让整个任务失败。
+如果 Skill 流程需要页面截图、图片/视频生成、TTS、素材下载等当前工作目录没有的工具或授权：不要安装、不要提交，继续完成不依赖它的部分，并在最终摘要列出。最终只回复完成摘要：完成项、未完成项、替代方案、缺失素材和已做的真实检查。`;
 
 const defaultPhases:SkillPhase[]=[
  {id:'plan',title:'素材理解与创作规划',reads:['SKILL.md'],outputs:['creative-plan.json'],checkpoint:'platform:plan'},

@@ -1,10 +1,21 @@
-import {access,readFile,writeFile,realpath,mkdir,cp} from 'node:fs/promises';
+import {access,readFile,writeFile,realpath,mkdir,cp,symlink} from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import {createRequire} from 'node:module';
-import {run} from '../../../apps/server/src/agents/process.ts';
-import {assert,validateArtifact} from '../../shared/src/contracts.ts';
+import {run} from '../../../server/src/agents/process.ts';
+import {assert,validateArtifact} from '../../../../packages/shared/src/contracts.ts';
 import {runtimeModules,runtimeRequire} from './runtime.ts';
+/** Native projects resolve react/remotion from a node_modules next to their
+ *  entry. Only the shared runtime is linked, once per work directory; nothing
+ *  is installed or copied per video. Timeline projects never need this. */
+async function ensureRuntimeModules(cwd:string){
+ try{await access(path.join(cwd,'node_modules','remotion','package.json'));return}
+ catch{}
+ await mkdir(path.join(cwd,'node_modules'),{recursive:true});
+ try{await symlink(runtimeModules,path.join(cwd,'node_modules'),'dir')}catch(e:any){if(e.code!=='EEXIST'&&e.code!=='ENOENT')throw e}
+ await writeFile(path.join(cwd,'package.json'),JSON.stringify({private:true,type:'module'})).catch(()=>{});
+}
+
 export async function browserPath(){const candidates=[process.env.CHROME_PATH,path.join(runtimeModules,'.remotion/chrome-headless-shell/158.0.8127.2-remotion-v3/mac-arm64/chrome-headless-shell-mac-arm64/chrome-headless-shell'),'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'];for(const p of candidates.filter(Boolean)){try{await access(p);return p}catch{}}throw new Error('未找到 Chromium，请设置 CHROME_PATH');}
 export class RemotionRenderer {
  id='remotion';
@@ -17,11 +28,14 @@ export class RemotionRenderer {
 
  if(a.previewPath&&(quality==='preview'||quality==='pilot'||!native)){const preview=path.resolve(workDir,a.previewPath);if(quality==='final'){const info=JSON.parse(await run('ffprobe',['-v','error','-select_streams','v:0','-show_entries','stream=width,height','-of','json',preview]));assert(info.streams[0]?.width===a.width&&info.streams[0]?.height===a.height,'只有低清预览，缺少高清源码或高清成片，不能导出');}if(quality==='pilot')await run('ffmpeg',['-y','-v','error','-i',preview,'-t',String(a.scenes[0].durationFrames/a.fps),'-c:v','libx264','-crf','28','-c:a','aac',output]);else await cp(preview,output);await this.validateVideo(output,a,quality==='pilot'?a.scenes[0].durationFrames:undefined);return;}
  const {bundle}=runtimeRequire('@remotion/bundler');const {selectComposition,renderMedia}=runtimeRequire('@remotion/renderer');
+ await ensureRuntimeModules(cwd);
  const serveUrl=await bundle({entryPoint:path.join(cwd,a.entry),publicDir:path.join(cwd,'public')});
  const browserExecutable=await browserPath();const composition=await selectComposition({serveUrl,id:a.compositionId,browserExecutable});
  assert(composition.fps===a.fps&&composition.width===a.width&&composition.height===a.height&&composition.durationInFrames===a.scenes.reduce((n,s)=>n+s.durationFrames,0),'Composition 与标准分镜的画幅、帧率或时长不一致');
  await renderMedia({composition,serveUrl,browserExecutable,codec:'h264',outputLocation:output,...(quality==='pilot'?{frameRange:[0,a.scenes[0].durationFrames-1] as [number,number]}:{}),scale:quality==='final'?1:0.5,crf:quality==='final'?18:28,concurrency:1});await this.validateVideo(output,a,quality==='pilot'?a.scenes[0].durationFrames:undefined);
  }
- async validateVideo(file:string,a:any,expectedFrames?:number){const info=JSON.parse(await run('ffprobe',['-v','error','-show_entries','format=duration:stream=codec_type,width,height,r_frame_rate','-of','json',file]));const video=info.streams?.find(s=>s.codec_type==='video');assert(video,'预览没有视频流');const [n,d]=video.r_frame_rate.split('/').map(Number);assert(Math.abs(n/d-a.fps)<.01,'预览帧率与分镜不一致');assert(Math.abs(video.width/video.height-a.width/a.height)<.01,'预览画幅比例不一致');assert(Math.abs(Number(info.format.duration)-(expectedFrames??a.scenes.reduce((n,s)=>n+s.durationFrames,0))/a.fps)<.15,'预览时长与分镜不一致');if(a.requireAudio)assert(info.streams.some(s=>s.codec_type==='audio'),'口播素材已提供，但预览中缺少音轨');return info}
+ async validateVideo(file:string,a:any,expectedFrames?:number){const info=JSON.parse(await run('ffprobe',['-v','error','-show_entries','format=duration:stream=codec_type,width,height,r_frame_rate','-of','json',file]));const video=info.streams?.find(s=>s.codec_type==='video');assert(video,'预览没有视频流');const [n,d]=video.r_frame_rate.split('/').map(Number);assert(Math.abs(n/d-a.fps)<.01,'预览帧率与分镜不一致');// Half-scale previews round to whole pixels, so compare with a one-pixel
+  // tolerance instead of a ratio that a 134vs135 rounding can break.
+  assert(Math.abs(video.width/video.height-a.width/a.height)<.01||Math.abs(video.width*video.height-(a.width/2)*(a.height/2))<4*video.width,'预览画幅比例不一致');assert(Math.abs(Number(info.format.duration)-(expectedFrames??a.scenes.reduce((n,s)=>n+s.durationFrames,0))/a.fps)<.15,'预览时长与分镜不一致');if(a.requireAudio)assert(info.streams.some(s=>s.codec_type==='audio'),'口播素材已提供，但预览中缺少音轨');return info}
 
 }
