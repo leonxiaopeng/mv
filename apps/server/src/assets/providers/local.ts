@@ -2,6 +2,7 @@ import {copyFile,mkdir,readdir,stat} from 'node:fs/promises';
 import path from 'node:path';
 import {relativeAssetPath} from '../../../../../packages/shared/src/assets.ts';
 import {analyzeAsset} from '../analyzer.ts';
+import {projectAssetLocation,projectUploadDir} from '../location.ts';
 import type {AssetProvider,ProviderCandidate} from '../../../../../packages/shared/src/types.ts';
 import {sanitizeName} from './shared.ts';
 
@@ -26,31 +27,37 @@ export class LocalAssetProvider implements AssetProvider{
   }));
  }
  async preview(candidate:ProviderCandidate){return {kind:'text' as const,text:`本地素材：${candidate.title}\n${candidate.description||'（尚未有描述）'}`}}
- async acquire(candidate:ProviderCandidate,{projectId,needId,uploadsRoot}:{projectId:string;needId?:string;uploadsRoot:string}){
-  const project=this.getProject(projectId);
+ async acquire(candidate:ProviderCandidate,{projectId,project:projectArg,needId,uploadsRoot}:{projectId:string;project?:any;needId?:string;uploadsRoot:string}){
+  const project=projectArg||this.getProject(projectId);
   const asset=(project?.assetManifest?.assets||[]).find((item:any)=>'local:'+item.id===candidate.id);
   if(!asset)throw new Error('本地素材不存在或不属于当前项目');
-  const relativePath=relativeAssetPath(asset);
-  const target=path.join(uploadsRoot,projectId,relativePath);
+  const location=projectAssetLocation({project:{...project,id:projectId},uploadsRoot,relativePath:relativeAssetPath(asset)});
+  const relativePath=location.relativePath,target=location.path;
   await mkdir(path.dirname(target),{recursive:true});
   if(asset.path&&path.resolve(asset.path)!==path.resolve(target))await copyFile(asset.path,target);
-  return analyzeAsset({...asset,path:target,needId:needId||asset.needId,source:{...asset.source,kind:'user_upload'}});
+  return analyzeAsset({...asset,relativePath,path:target,needId:needId||asset.needId,source:{...asset.source,kind:'user_upload'}});
  }
  async validate(candidate:ProviderCandidate){return {ok:Boolean(candidate.metadata?.assetId),detail:candidate.metadata?.assetId?'引用项目内已分析素材':'缺少素材 ID'}}
 }
 
-// Files a user drops into data/uploads/<projectId>/_manual/ are indexed here so
-// "user manually supplied material" is a first-class acquisition path.
+// Files a user uploads into the project's manual staging folder are indexed
+// here; acquisition writes the confirmed copy into the selected upload folder's
+// found/manual/ directory.
 export class ManualAssetProvider implements AssetProvider{
  id='manual';
  title='用户手动补充';
- description='用户自行放入项目补充素材目录（data/uploads/<项目>/_manual）的文件';
+ description='用户上传到项目手动补充目录的文件；确认后保存到上传目录 found/manual/';
  capabilities=['search','acquire','preview'];
- constructor({uploadsRoot}:{uploadsRoot:string}){this.uploadsRoot=uploadsRoot}
+ constructor({uploadsRoot,getProject=null}:{uploadsRoot:string;getProject?:((id:string)=>any)|null}){this.uploadsRoot=uploadsRoot;this.getProject=getProject}
  uploadsRoot:string;
- async available(){return {ok:true,detail:'data/uploads/<项目>/_manual'}}
+ getProject:((id:string)=>any)|null;
+ manualDir(projectId?:string,projectArg?:any){
+  const project=projectArg||(this.getProject&&projectId?this.getProject(projectId):null)||{id:projectId||''};
+  return path.join(projectUploadDir(project,this.uploadsRoot,path.join(this.uploadsRoot,projectId||'')),'_manual');
+ }
+ async available(){return {ok:true,detail:'项目上传目录的 _manual 子目录（确认后保存到 found/manual/）'}}
  async search({q,projectId,limit=20}:{q:string;kind?:string;scene?:string;needId?:string;limit?:number;projectId?:string}){
-  const root=path.join(this.uploadsRoot,projectId||'', '_manual');
+  const root=this.manualDir(projectId);
   let entries;try{entries=await readdir(root,{withFileTypes:true})}catch{return []}
   const query=(q||'').toLowerCase();
   const candidates:ProviderCandidate[]=[];
@@ -63,11 +70,12 @@ export class ManualAssetProvider implements AssetProvider{
   return candidates;
  }
  async preview(candidate:ProviderCandidate){return {kind:'text' as const,text:`手动素材：${candidate.title}（文件已由用户放入项目目录）`}}
- async acquire(candidate:ProviderCandidate,{projectId,needId,uploadsRoot}:{projectId:string;needId?:string;uploadsRoot:string}){
-  const name=sanitizeName(candidate.title),source=path.join(this.uploadsRoot,projectId,'_manual',candidate.title);
+ async acquire(candidate:ProviderCandidate,{projectId,project:projectArg,needId,uploadsRoot}:{projectId:string;project?:any;needId?:string;uploadsRoot:string}){
+  const project=projectArg||(this.getProject?this.getProject(projectId):null)||{id:projectId};
+  const name=sanitizeName(candidate.title),source=path.join(this.manualDir(projectId,project),candidate.title);
   const info=await stat(source);if(!info.isFile())throw new Error('手动素材不存在');
-  const relativePath=path.posix.join('补充',name);
-  const target=path.join(uploadsRoot,projectId,relativePath);
+  const location=projectAssetLocation({project:{...project,id:projectId},uploadsRoot,relativePath:path.posix.join('found','manual',name)});
+  const relativePath=location.relativePath,target=location.path;
   await mkdir(path.dirname(target),{recursive:true});
   await copyFile(source,target);
   return analyzeAsset({name,relativePath,path:target,needId,source:{kind:'manual',provider:this.id,url:source},license:{status:'pending_review',note:'用户手动补充，来源与授权需用户确认'}});

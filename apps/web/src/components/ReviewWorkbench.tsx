@@ -1,0 +1,433 @@
+import React,{useEffect,useRef,useState} from 'react';
+
+type Tool='ellipse'|'arrow'|'rect'|'pen';
+type Shape={type:Tool;points:{x:number;y:number}[]};
+const TOOLS:[Tool,string][]=[['ellipse','1 椭圆圈'],['arrow','2 箭头'],['rect','3 矩形'],['pen','4 自由笔']];
+const SPEEDS=[0.5,1,1.5];
+const DISPLAY_STATUS:Record<string,string>={待处理:'待改',再改:'待改',失败:'待改',改中:'改中',待看:'待看',通过:'通过'};
+const clamp=(value:number,min:number,max:number)=>Math.min(max,Math.max(min,value));
+const fmt=(seconds:number)=>{const safe=Number.isFinite(seconds)?Math.max(0,seconds):0;return `${String(Math.floor(safe/60)).padStart(2,'0')}:${(safe%60).toFixed(3).padStart(6,'0')}`};
+const mediaUrl=(projectId:string,file:string)=>`/review-media/${projectId}/${file.split('/').map(encodeURIComponent).join('/')}`;
+const noteDisplayStatus=(note:any)=>DISPLAY_STATUS[note.status]||note.status||'待改';
+
+function paintShape(context:CanvasRenderingContext2D,shape:Shape,alpha=1){
+ const points=shape?.points||[];if(!points.length)return;
+ const w=context.canvas.width,h=context.canvas.height;
+ const p=points.map(point=>({x:point.x*w,y:point.y*h}));
+ const a=p[0],b=p.at(-1) as {x:number;y:number};
+ context.save();context.globalAlpha=alpha;context.strokeStyle='#ff3b30';context.lineWidth=w*.004;context.lineCap='round';context.lineJoin='round';context.beginPath();
+ if(shape.type==='ellipse')context.ellipse((a.x+b.x)/2,(a.y+b.y)/2,Math.max(.1,Math.abs(b.x-a.x)/2),Math.max(.1,Math.abs(b.y-a.y)/2),0,0,Math.PI*2);
+ else if(shape.type==='rect')context.rect(a.x,a.y,b.x-a.x,b.y-a.y);
+ else if(shape.type==='arrow'){
+  context.moveTo(a.x,a.y);context.lineTo(b.x,b.y);
+  const theta=Math.atan2(b.y-a.y,b.x-a.x),len=w*.022;
+  for(const angle of [-.5,.5]){context.moveTo(b.x,b.y);context.lineTo(b.x-len*Math.cos(theta+angle),b.y-len*Math.sin(theta+angle))}
+ }else{
+  context.moveTo(a.x,a.y);for(const point of p.slice(1))context.lineTo(point.x,point.y);
+ }
+ context.stroke();context.restore();
+}
+
+export function ReviewWorkbench({project,revision,stage,action,history=[],viewJobId='',onSelectRevision,viewingOld=false,approveLabel,canApprove=false,onApprove,locked=false,warnings=[]}:{
+ project:any;revision:any;stage:'storyboard'|'production';action:(name:string,data?:any)=>Promise<boolean>;
+ history?:any[];viewJobId?:string;onSelectRevision?:(id:string)=>void;viewingOld?:boolean;
+ approveLabel:string;canApprove:boolean;onApprove:()=>void;locked:boolean;warnings?:string[];
+}){
+ const fps=revision?.artifact?.fps||30;
+ const scenes=revision?.artifact?.scenes||[];
+ const totalFrames=scenes.reduce((sum:number,scene:any)=>sum+scene.durationFrames,0);
+ const duration=totalFrames/fps||1;
+ const [selectedIndex,setSelectedIndex]=useState(0);
+ const scene=scenes[Math.min(selectedIndex,scenes.length-1)]||scenes[0];
+ const sceneStart=scene.startFrame/fps,sceneEnd=(scene.startFrame+scene.durationFrames)/fps;
+ const allNotes=project.review?.notes||[];
+ const sceneNotes=allNotes.filter((note:any)=>note.sceneId===scene.id);
+ const versions=project.review?.versions?.[scene.id]||[];
+ const fullPreviewUrl=`/media/${project.id}/${revision.jobId}`;
+ const entries:any[]=[{id:'base',label:'原始',file:null,videoUrl:fullPreviewUrl,source:'全片预览'},...versions.map((version:any)=>({id:version.id,label:version.id,file:version.file,videoUrl:mediaUrl(project.id,version.file),source:version.noteId||''}))];
+ const [selectedVersion,setSelectedVersion]=useState('base');
+ const currentIndex=Math.max(0,entries.findIndex((entry:any)=>entry.id===selectedVersion));
+ const currentEntry=entries[currentIndex]||entries[0];
+ const previousEntry=currentIndex>0?entries[currentIndex-1]:null;
+ const [split,setSplit]=useState(false),[compareOld,setCompareOld]=useState(false);
+ const mainEntry=split&&previousEntry?currentEntry:(compareOld&&previousEntry?previousEntry:currentEntry);
+ const sideEntry=split&&previousEntry?previousEntry:null;
+ const isKeyframeEntry=(entry:any)=>entry?.id==='base'&&stage==='storyboard'&&selectedIndex>0;
+ const mainIsKeyframe=isKeyframeEntry(mainEntry);
+ const [playing,setPlaying]=useState(false),[currentTime,setCurrentTime]=useState(0),[loopShot,setLoopShot]=useState(false),[speed,setSpeed]=useState(1);
+ const [tool,setTool]=useState<Tool>('ellipse'),[strokes,setStrokes]=useState<Shape[]>([]),[drawing,setDrawing]=useState<Shape|null>(null);
+ const [noteText,setNoteText]=useState(''),[globalScope,setGlobalScope]=useState(false),[assignee,setAssignee]=useState(()=>{try{return localStorage.getItem('studio-review-assignee')||'manual'}catch{return 'manual'}});
+ const [filter,setFilter]=useState('all'),[reopenTarget,setReopenTarget]=useState<{kind:'shot'|'note';id:string}|null>(null),[reopenText,setReopenText]=useState('');
+ const [busy,setBusy]=useState(false),[toastText,setToastText]=useState(''),[banner,setBanner]=useState(''),[mediaError,setMediaError]=useState(false),[hoverNoteId,setHoverNoteId]=useState<string|null>(null),[masterReady,setMasterReady]=useState(false);
+ const screenRef=useRef<HTMLDivElement>(null),mainPaneRef=useRef<HTMLDivElement>(null),canvasRef=useRef<HTMLCanvasElement>(null);
+ const masterRef=useRef<HTMLVideoElement>(null),videoRef=useRef<HTMLVideoElement>(null),sideVideoRef=useRef<HTMLVideoElement>(null);
+ const noteInputRef=useRef<HTMLTextAreaElement>(null),reopenInputRef=useRef<HTMLTextAreaElement>(null);
+ const toastTimer=useRef<any>(null),bannerTimer=useRef<any>(null);
+ const currentTimeRef=useRef(0);currentTimeRef.current=currentTime;
+ const stateRef=useRef<any>({});
+ const syncRef=useRef<any>(()=>{});
+ const keyHandlerRef=useRef<any>(()=>{});
+ const prevVersionsKey=useRef('');
+ const toast=(message:string)=>{setToastText(message);clearTimeout(toastTimer.current);toastTimer.current=setTimeout(()=>setToastText(''),3500)};
+
+ const keyframeRevision=project.revisions?.keyframes;
+ const keyframeScene=keyframeRevision?.artifact?.scenes?.find((item:any)=>item.id===scene.id)||scene;
+ const keyframes=keyframeScene?.keyframes||scene.keyframes||[];
+ const keyframeJobId=keyframeRevision?.jobId||revision.jobId;
+ const shotStatus=(()=>{
+  const scoped=allNotes.filter((note:any)=>note.sceneId===scene.id);
+  if(scoped.some((note:any)=>note.status==='改中'))return '改中';
+  if(scoped.some((note:any)=>note.status==='待看'))return '待看';
+  if(scoped.some((note:any)=>['待处理','再改','失败'].includes(note.status)))return '待改';
+  if(scoped.length&&scoped.every((note:any)=>note.status==='通过'))return '通过';
+  const explicit=project.review?.shotStatus?.[scene.id]?.status;
+  if(explicit==='通过'||explicit==='待改')return explicit;
+  return 'none';
+ })();
+ const statusLabel=shotStatus==='none'?'未标记':shotStatus;
+ const statusOfScene=(item:any)=>{
+  const scoped=allNotes.filter((note:any)=>note.sceneId===item.id);
+  if(scoped.some((note:any)=>note.status==='改中'))return '改中';
+  if(scoped.some((note:any)=>note.status==='待看'))return '待看';
+  if(scoped.some((note:any)=>['待处理','再改','失败'].includes(note.status)))return '待改';
+  if(scoped.length&&scoped.every((note:any)=>note.status==='通过'))return '通过';
+  const explicit=project.review?.shotStatus?.[item.id]?.status;
+  return explicit==='通过'?'通过':explicit==='待改'?'待改':'none';
+ };
+
+ // Keep the viewed version on the latest repair version unless the user
+ // explicitly pinned an older one; show a banner when a new version arrives.
+ const versionsKey=`${scene.id}:${versions.map((version:any)=>version.id).join(',')}`;
+ useEffect(()=>{
+  const previous=prevVersionsKey.current;prevVersionsKey.current=versionsKey;
+  const [previousScene,...rest]=previous.split(':');
+  const previousCount=rest.join(':').split(',').filter(Boolean).length;
+  if(previousScene===scene.id&&versions.length>previousCount){
+   const latest=versions.at(-1),beforeLatest=versions.at(-2)?.id||'base';
+   setSelectedVersion(current=>current==='base'||current===beforeLatest?latest.id:current);
+   setBanner(`${scene.id} 已更新到 ${latest.id}`);
+   clearTimeout(bannerTimer.current);bannerTimer.current=setTimeout(()=>setBanner(''),7000);
+  }else if(previousScene!==scene.id){
+   setSelectedVersion(versions.at(-1)?.id||'base');
+  }
+ },[versionsKey]);
+
+ useEffect(()=>{
+  setStrokes([]);setDrawing(null);setHoverNoteId(null);setReopenTarget(null);setMediaError(false);setCompareOld(false);
+ },[scene.id]);
+
+ const syncVideo=(video:HTMLVideoElement|null,entry:any,time:number,shouldPlay:boolean)=>{
+  if(!video||!entry||isKeyframeEntry(entry))return;
+  const local=entry.id==='base'?time:clamp(time-sceneStart,0,Math.max(0,(scene.durationFrames-1)/fps));
+  video.playbackRate=speed;
+  if(video.readyState>=1&&Math.abs(video.currentTime-local)>1/(fps*2))video.currentTime=Math.max(0,local);
+  if(shouldPlay){if(video.paused)video.play().catch(()=>{})}
+  else if(!video.paused)video.pause();
+ };
+ const syncVisible=(time?:number)=>{
+  const master=masterRef.current;
+  const t=time!==undefined?time:(playing&&master&&!master.paused?master.currentTime:currentTimeRef.current);
+  syncVideo(videoRef.current,mainEntry,t,playing);
+  if(sideEntry)syncVideo(sideVideoRef.current,sideEntry,t,playing);
+ };
+ syncRef.current=()=>syncVisible();
+
+ const resizeCanvas=()=>{
+  const canvas=canvasRef.current,pane=mainPaneRef.current;if(!canvas||!pane)return;
+  const rect=pane.getBoundingClientRect();if(!rect.width||!rect.height)return;
+  const video=videoRef.current;
+  const ratio=(video?.videoWidth||revision.artifact.width||1920)/(video?.videoHeight||revision.artifact.height||1080);
+  const width=Math.min(rect.width,rect.height*ratio),height=width/ratio;
+  Object.assign(canvas.style,{left:(rect.width-width)/2+'px',top:(rect.height-height)/2+'px',width:width+'px',height:height+'px'});
+ };
+ useEffect(()=>{
+  if(!mainPaneRef.current)return;
+  const observer=new ResizeObserver(()=>resizeCanvas());observer.observe(mainPaneRef.current);
+  return()=>observer.disconnect();
+ },[mainIsKeyframe,split]);
+
+ stateRef.current={playing,loopShot,scenes,fps,duration,selectedIndex};
+ useEffect(()=>{
+  let raf=0,last=0;
+  const step=(now:number)=>{
+   const master=masterRef.current,s=stateRef.current;
+   if(master&&s.playing&&!master.paused){
+    let t=master.currentTime;const sc=s.scenes[s.selectedIndex];
+    if(sc){
+     const start=sc.startFrame/s.fps,end=(sc.startFrame+sc.durationFrames)/s.fps;
+     if(s.loopShot&&t>=end-1/(s.fps*2)){master.currentTime=start;t=start}
+    }
+    if(t>=s.duration-1/(s.fps*2)){master.pause();setPlaying(false)}
+    const nextIndex=s.scenes.findIndex((item:any)=>t>=item.startFrame/s.fps&&t<(item.startFrame+item.durationFrames)/s.fps);
+    if(nextIndex>=0&&nextIndex!==s.selectedIndex)setSelectedIndex(nextIndex);
+    if(now-last>33){last=now;setCurrentTime(master.currentTime)}
+   }
+   syncRef.current?.();
+   raf=requestAnimationFrame(step);
+  };
+  raf=requestAnimationFrame(step);return()=>cancelAnimationFrame(raf);
+ },[]);
+
+ const goToTime=(time:number,{keepHover=false}:{keepHover?:boolean}={})=>{
+  const clamped=clamp(time,0,duration-1/fps);
+  const index=scenes.findIndex((item:any)=>clamped>=item.startFrame/fps&&clamped<(item.startFrame+item.durationFrames)/fps);
+  const targetIndex=index>=0?index:scenes.length-1;
+  const targetScene=scenes[targetIndex];
+  const master=masterRef.current;
+  if(stage==='storyboard'&&targetIndex>0){master?.pause();setPlaying(false)}
+  if(master){
+   const max=Number.isFinite(master.duration)&&master.duration>0?Math.max(0,master.duration-1/fps):clamped;
+   master.currentTime=Math.min(clamped,max);
+   if(!playing)master.pause();
+  }
+  setCurrentTime(clamped);
+  if(targetIndex!==selectedIndex)setSelectedIndex(targetIndex);
+  setStrokes([]);setDrawing(null);if(!keepHover)setHoverNoteId(null);
+  syncVisible(clamped);
+  // After a scene switch the visible entry is re-evaluated on the next render.
+  requestAnimationFrame(()=>{syncVisible();resizeCanvas()});
+  return targetScene;
+ };
+ const togglePlay=async()=>{
+  const master=masterRef.current;if(!master)return;
+  if(playing){master.pause();setPlaying(false);syncVisible();return}
+  if(mainIsKeyframe){toast('此镜只有关键帧，暂无动画样片');return}
+  if(mediaError||!masterReady){toast('预览视频尚未生成或无法载入');return}
+  try{
+   if(Math.abs(master.currentTime-clamp(currentTime,0,duration-1/fps))>1/fps)master.currentTime=clamp(currentTime,0,Math.max(0,(master.duration||duration)-1/fps));
+   master.playbackRate=speed;await master.play();setPlaying(true);syncVisible();
+  }catch(e:any){toast(e.message||'播放失败')}
+ };
+ const pause=()=>{const master=masterRef.current;if(master&&!master.paused)master.pause();setPlaying(false);syncVisible()};
+ const frameStep=(delta:number)=>{pause();goToTime((Math.round(currentTime*fps)+delta)/fps)};
+ const changeShot=(delta:number)=>{pause();const index=clamp(selectedIndex+delta,0,scenes.length-1);goToTime(scenes[index].startFrame/fps)};
+ const seekFromTimeline=(event:React.PointerEvent<HTMLDivElement>)=>{
+  const rect=event.currentTarget.getBoundingClientRect();if(!rect.width)return;
+  goToTime(clamp((event.clientX-rect.left)/rect.width,0,1)*duration);
+ };
+ const timelineDrag=useRef(false);
+ const timelineDown=(event:React.PointerEvent<HTMLDivElement>)=>{
+  timelineDrag.current=true;event.currentTarget.setPointerCapture(event.pointerId);seekFromTimeline(event);
+ };
+ const timelineMove=(event:React.PointerEvent<HTMLDivElement>)=>{if(timelineDrag.current)seekFromTimeline(event)};
+ const timelineUp=(event:React.PointerEvent<HTMLDivElement>)=>{timelineDrag.current=false;if(event.currentTarget.hasPointerCapture(event.pointerId))event.currentTarget.releasePointerCapture(event.pointerId)};
+ const toggleLoop=()=>setLoopShot(value=>!value);
+ const toggleCompare=()=>{if(!previousEntry)return;setCompareOld(value=>!value);requestAnimationFrame(()=>{syncVisible();resizeCanvas()})};
+ const toggleSplit=()=>{if(!previousEntry)return;setSplit(value=>!value);requestAnimationFrame(()=>{syncVisible();resizeCanvas()})};
+ const changeSpeed=(value:number)=>{setSpeed(value);if(masterRef.current)masterRef.current.playbackRate=value;if(videoRef.current)videoRef.current.playbackRate=value;if(sideVideoRef.current)sideVideoRef.current.playbackRate=value};
+
+ // Annotation canvas, aligned to the contained video picture.
+ const draw=()=>{
+  const canvas=canvasRef.current;if(!canvas)return;const context=canvas.getContext('2d');if(!context)return;
+  context.clearRect(0,0,canvas.width,canvas.height);
+  if(!playing){
+   const nearby=hoverNoteId?allNotes.find((note:any)=>note.id===hoverNoteId):allNotes.find((note:any)=>note.sceneId===scene.id&&Math.abs((note.timeSeconds||0)-currentTime)<=.5);
+   if(nearby&&nearby.sceneId===scene.id&&(nearby.id===hoverNoteId||Math.abs((nearby.timeSeconds||0)-currentTime)<=.5))for(const shape of nearby.shapes||[])paintShape(context,shape,.38);
+  }
+  for(const shape of strokes)paintShape(context,shape);
+  if(drawing)paintShape(context,drawing);
+ };
+ useEffect(()=>{draw()},[strokes,drawing,playing,currentTime,hoverNoteId,allNotes.length,scene.id,mainIsKeyframe]);
+ useEffect(()=>{resizeCanvas();syncVisible()},[selectedVersion,selectedIndex,split,compareOld,scene.id]);
+ const point=(event:React.PointerEvent<HTMLCanvasElement>)=>{
+  const rect=event.currentTarget.getBoundingClientRect();
+  return {x:clamp((event.clientX-rect.left)/rect.width,0,1),y:clamp((event.clientY-rect.top)/rect.height,0,1)};
+ };
+ const onCanvasDown=(event:React.PointerEvent<HTMLCanvasElement>)=>{
+  if(!scene||busy||locked||viewingOld||mainIsKeyframe)return;
+  pause();event.currentTarget.setPointerCapture(event.pointerId);
+  const at=point(event);setDrawing({type:tool,points:[at,at]});event.preventDefault();
+ };
+ const onCanvasMove=(event:React.PointerEvent<HTMLCanvasElement>)=>{
+  if(!drawing)return;const at=point(event);
+  if(drawing.type==='pen')setDrawing({...drawing,points:[...drawing.points,at]});
+  else setDrawing({...drawing,points:[drawing.points[0],at]});
+ };
+ const onCanvasUp=(event:React.PointerEvent<HTMLCanvasElement>)=>{
+  if(drawing){if(drawing.points.length>1||drawing.type==='pen')setStrokes(current=>[...current,drawing]);setDrawing(null);noteInputRef.current?.focus()}
+  if(event.currentTarget.hasPointerCapture(event.pointerId))event.currentTarget.releasePointerCapture(event.pointerId);
+ };
+ const undo=()=>setStrokes(current=>current.slice(0,-1));
+ const clear=()=>{setStrokes([]);setDrawing(null);setHoverNoteId(null)};
+
+ const runAction=async(name:string,data:any,message?:string)=>{
+  if(busy)return false;
+  setBusy(true);
+  try{const ok=await action(name,data);if(!ok)throw Error('操作失败');if(message)toast(message);return true}
+  catch(e:any){toast(e.message)}finally{setBusy(false)}
+  return false;
+ };
+ const sendNote=async()=>{
+  if(busy||locked||viewingOld)return;
+  if(!noteText.trim()&&!strokes.length){toast('请写下意见或画圈注');return}
+  pause();setBusy(true);
+  try{
+   let markedImage:any=null;const video=videoRef.current;
+   if(video&&!mainIsKeyframe&&video.readyState>=2&&video.videoWidth){
+    const out=document.createElement('canvas');out.width=video.videoWidth;out.height=video.videoHeight;
+    const context=out.getContext('2d');
+    if(context){context.drawImage(video,0,0,out.width,out.height);for(const shape of strokes)paintShape(context,shape);markedImage=out.toDataURL('image/png')}
+   }
+   const time=currentTime;
+   const ok=await action('review/notes',{stage,sceneId:scene.id,text:noteText,timeSeconds:time,frame:Math.round(time*fps),markedImage,shapes:strokes,scope:globalScope?'global':'shot',dispatch:assignee==='codex'});
+   if(!ok)throw Error('发送审片意见失败');
+   setNoteText('');setStrokes([]);setDrawing(null);
+   toast('已发送审片意见'+(assignee==='codex'?' · 交给 Codex':''));
+  }catch(e:any){toast(e.message)}finally{setBusy(false)}
+ };
+ const respondNote=async(note:any,actionName:'approve'|'reopen',text='')=>{
+  await runAction(`review/notes/${note.id}/respond`,{action:actionName,text},actionName==='approve'?`${note.id} 已通过`:'已标记再改');
+  if(actionName==='reopen'){setReopenTarget(null);setReopenText('')}
+ };
+ const dispatchNote=async(note:any)=>{await runAction(`review/notes/${note.id}/dispatch`,{},`${note.id} 已交给 Codex`)};
+ const approveShot=async()=>{await runAction(`review/shots/${scene.id}/status`,{stage,status:'通过'},`镜头 ${scene.id} 已通过`)};
+ const startReopen=(target:{kind:'shot'|'note';id:string})=>{pause();setReopenTarget(target);setReopenText('');requestAnimationFrame(()=>reopenInputRef.current?.focus())};
+ const submitReopen=async()=>{
+  const text=reopenText.trim();if(!text){toast('请写补充要求');return}
+  if(!reopenTarget)return;
+  const ok=reopenTarget.kind==='note'
+   ?await runAction(`review/notes/${reopenTarget.id}/respond`,{action:'reopen',text},'已补充再改要求')
+   :await runAction(`review/shots/${scene.id}/status`,{stage,status:'再改',text,timeSeconds:currentTime,frame:Math.round(currentTime*fps)},'已补充再改要求');
+  if(ok){setReopenTarget(null);setReopenText('')}
+ };
+ const jumpToNote=(note:any)=>{
+  pause();goToTime(note.timeSeconds||0,{keepHover:true});setHoverNoteId(note.id);screenRef.current?.focus();
+  requestAnimationFrame(()=>{draw()});
+ };
+
+ const visibleNotes=allNotes.filter((note:any)=>filter==='all'||(filter==='open'?note.status!=='通过':note.status==='待看')).slice().sort((a:any,b:any)=>(a.timeSeconds||0)-(b.timeSeconds||0));
+
+ // NMT-style shortcuts.
+ keyHandlerRef.current=(event:KeyboardEvent)=>{
+  if(locked)return;
+  const target=event.target as HTMLElement|null;
+  const isInput=Boolean(target?.matches?.('input,textarea,select,[contenteditable=true]'));
+  if(event.key==='Escape'){clear();(document.activeElement as HTMLElement|null)?.blur?.();screenRef.current?.focus();return}
+  if(isInput||event.ctrlKey||event.metaKey||event.altKey)return;
+  const key=event.key.toLowerCase();
+  if([' ','arrowleft','arrowright','arrowup','arrowdown','l','c','1','2','3','4','z'].includes(key))event.preventDefault();
+  if(key===' ')void togglePlay();
+  else if(key==='arrowleft'||key==='arrowright')frameStep((key==='arrowleft'?-1:1)*(event.shiftKey?30:1));
+  else if(key==='arrowup')changeShot(-1);
+  else if(key==='arrowdown')changeShot(1);
+  else if(key==='l')toggleLoop();
+  else if(key==='c')toggleCompare();
+  else if(['1','2','3','4'].includes(key))setTool((['ellipse','arrow','rect','pen'] as Tool[])[Number(key)-1]);
+  else if(key==='z')undo();
+ };
+ useEffect(()=>{
+  const listener=(event:KeyboardEvent)=>keyHandlerRef.current(event);
+  window.addEventListener('keydown',listener);
+  return()=>window.removeEventListener('keydown',listener);
+ },[]);
+ useEffect(()=>()=>{clearTimeout(toastTimer.current);clearTimeout(bannerTimer.current)},[]);
+
+ const videoBadge=(entry:any)=>`${scene.id} · ${entry?.id==='base'?'原始版本':entry?.label||''}${compareOld&&!split&&entry?.id!==currentEntry?.id?' 上一版':''}`;
+ const renderPaneVisual=(entry:any,ref:React.RefObject<HTMLVideoElement|null>,isMain:boolean)=>{
+  if(isKeyframeEntry(entry)){
+   return <div className="nmt-keyframes">{keyframes.length?keyframes.map((item:any,index:number)=><figure key={index}><a href={`/design-keyframe/${project.id}/${keyframeJobId}/${encodeURIComponent(scene.id)}/${index}`} target="_blank" rel="noreferrer"><img src={`/design-keyframe/${project.id}/${keyframeJobId}/${encodeURIComponent(scene.id)}/${index}`} alt={`${scene.id} 关键帧 ${index+1}`}/></a><figcaption>{typeof item==='string'?item.split('/').at(-1):item?.label||`关键帧 ${index+1}`}</figcaption></figure>):<div className="nmt-placeholder">{scene.id} 暂无关键帧</div>}</div>;
+  }
+  return <video key={`${entry?.id}:${entry?.videoUrl}`} ref={ref} src={entry?.videoUrl} muted playsInline preload="auto"
+   onLoadedMetadata={()=>{resizeCanvas();syncVisible()}}
+   onError={()=>{if(isMain)setMediaError(true)}}
+   onEnded={()=>{if(isMain)setPlaying(false)}}/>;
+ };
+
+ const activeNotes=sceneNotes;
+ const showReopenForm=Boolean(reopenTarget);
+ const lockedNow=locked||viewingOld;
+
+ return <div className="nmt-review">
+  <div className="nmt-top">
+   <strong>审片台</strong>
+   <span className="nmt-stage">{stage==='storyboard'?'分镜与首镜样片':'成片审片'}</span>
+   <span className="nmt-rev-meta">{scenes.length} 镜 · {fmt(duration)} · {stage==='storyboard'?'首镜样片 + 关键帧':'完整动画'}</span>
+   {history.length>0&&<select className="nmt-rev" aria-label="查看返修版本" value={viewingOld?viewJobId:''} onChange={event=>onSelectRevision?.(event.target.value)}><option value="">当前版本 · {revision.hash?.slice(0,8)}</option>{history.map((entry:any,index:number)=><option key={entry.revision.jobId} value={entry.revision.jobId}>历史版本 {index+1} · {entry.revision.hash.slice(0,8)}</option>)}</select>}
+   <span className="nmt-banner" role="status">{banner}</span>
+   <span className="nmt-hint">空格播放 · ← → 逐帧 · ↑ ↓ 换镜 · C 对比</span>
+   {viewingOld?<span className="nmt-viewing-old">正在查看历史版本</span>:null}
+   {onApprove?<button className="nmt-release" disabled={!canApprove||lockedNow||busy} onClick={onApprove}>{approveLabel}</button>:null}
+  </div>
+  {warnings.length>0&&<div className="nmt-warnings"><strong>审核提示（{warnings.length}）</strong><ul>{warnings.map((warning:string,index:number)=><li key={index}>{warning}</li>)}</ul></div>}
+  <div className="nmt-main">
+   <section className="nmt-workspace">
+    <div id="nmt-screen" ref={screenRef} tabIndex={0} aria-label="审片画面，按空格播放或暂停" className={`nmt-screen ${split&&previousEntry?'nmt-split':''}`}>
+     <div className="nmt-pane" ref={mainPaneRef}>
+      {renderPaneVisual(mainEntry,videoRef,true)}
+      {!mainIsKeyframe&&<canvas ref={canvasRef} width={1920} height={1080} className="nmt-annotation" onPointerDown={onCanvasDown} onPointerMove={onCanvasMove} onPointerUp={onCanvasUp} onPointerCancel={()=>setDrawing(null)}/>}
+      <span className="nmt-badge">{videoBadge(mainEntry)}</span>
+      {mediaError&&!mainIsKeyframe&&<div className="nmt-media-error">这一版暂无可用视频预览{revision.previewStale?'（全片预览尚未重新合成）':''}；可切到最新镜头版本，或等待后台渲染完成。</div>}
+     </div>
+     {split&&previousEntry&&<div className="nmt-pane">
+      {renderPaneVisual(sideEntry,sideVideoRef,false)}
+      <span className="nmt-badge">{videoBadge(sideEntry)}</span>
+     </div>}
+     {!masterReady&&!mediaError&&<div className="nmt-loading">载入片段…</div>}
+    </div>
+    <video ref={masterRef} className="nmt-master" src={fullPreviewUrl} preload="auto" playsInline
+     onLoadedMetadata={event=>{setMasterReady(true);setMediaError(false);const master=event.currentTarget;master.currentTime=clamp(currentTime,0,Math.max(0,(master.duration||duration)-1/fps));syncVisible();resizeCanvas()}}
+     onError={()=>{setMediaError(true);setMasterReady(false)}}
+     onEnded={()=>{setPlaying(false);syncVisible()}}/>
+    <div className="nmt-transport">
+     <button onClick={()=>void togglePlay()} disabled={lockedNow||mainIsKeyframe}>{playing?'暂停':'播放'}</button>
+     <output className="nmt-clock">{fmt(currentTime)} / {fmt(duration)}</output>
+     <button aria-pressed={loopShot} className={loopShot?'selected':''} onClick={toggleLoop}>L 循环当前镜</button>
+     <span className="nmt-speeds">{SPEEDS.map(value=><button key={value} className={speed===value?'selected':''} onClick={()=>changeSpeed(value)}>{value}×</button>)}</span>
+     <button disabled={!previousEntry||lockedNow} className={compareOld?'selected':''} onClick={toggleCompare}>C {compareOld?'当前版':'上一版'}</button>
+     <button disabled={!previousEntry||lockedNow} className={split?'selected':''} onClick={toggleSplit}>并排</button>
+    </div>
+    <div id="nmt-timeline" className="nmt-timeline" tabIndex={0} aria-label="全片时间轴" onPointerDown={timelineDown} onPointerMove={timelineMove} onPointerUp={timelineUp} onPointerCancel={()=>{timelineDrag.current=false}}>
+     <div className="nmt-chapters">{scenes.map((item:any,index:number)=><span key={item.id} className="nmt-chapter" style={{left:`${(item.startFrame/totalFrames)*100}%`}}>{item.id}</span>)}</div>
+     <div className="nmt-segments">{scenes.map((item:any,index:number)=>{
+      const status=statusOfScene(item),vers=project.review?.versions?.[item.id]||[];
+      return <div key={item.id} className={`nmt-segment ${index===selectedIndex?'active':''}`} data-status={status} style={{width:`${(item.durationFrames/totalFrames)*100}%`}} title={`${item.id}  ${fmt(item.startFrame/fps)} ~ ${fmt((item.startFrame+item.durationFrames)/fps)}\n${item.narration||''}`}>{vers.length>0&&<small>{vers.at(-1).id}</small>}</div>;
+     })}</div>
+     <div className="nmt-playhead" style={{left:`${(currentTime/duration)*100}%`}}/>
+    </div>
+    <div className="nmt-legend"><span data-status="none">未标记</span><span data-status="待改">待改</span><span data-status="改中">改中</span><span data-status="待看">待看</span><span data-status="通过">通过</span></div>
+    <div className="nmt-tools" aria-label="圈注工具">
+     {TOOLS.map(([value,label])=><button key={value} data-tool={value} className={tool===value?'selected':''} onClick={()=>setTool(value)}>{label}</button>)}
+     <button onClick={undo}>Z 撤销</button>
+     <button onClick={clear}>清空</button>
+     <label className="nmt-global"><input type="checkbox" checked={globalScope} onChange={event=>setGlobalScope(event.target.checked)}/>全片同类都改</label>
+     <label className="nmt-assignee">交给 <select value={assignee} onChange={event=>{setAssignee(event.target.value);try{localStorage.setItem('studio-review-assignee',event.target.value)}catch{}}}><option value="manual">手动</option><option value="codex">Codex</option></select></label>
+    </div>
+    <form className="nmt-note-form" onSubmit={event=>{event.preventDefault();void sendNote()}}>
+     <textarea ref={noteInputRef} rows={3} value={noteText} onChange={event=>setNoteText(event.target.value)} placeholder="写下修改要求，回车发送，Shift+回车换行" aria-label="修改意见" disabled={lockedNow} onKeyDown={event=>{if(event.key==='Enter'&&!event.shiftKey&&!(event.nativeEvent as any).isComposing){event.preventDefault();void sendNote()}}}/>
+     <button type="submit" disabled={busy||lockedNow}>{busy?'发送中…':'发送意见 ↵'}</button>
+    </form>
+    <p className="nmt-hint-line">在画面上按下即可暂停圈注。意见发送后保持暂停，按空格继续。{lockedNow?' 当前任务进行中或正在查看历史版本，暂不可提交。':''}</p>
+   </section>
+   <div className="nmt-side">
+    <section className="nmt-shot-info">
+     <h2>当前镜</h2>
+     <div className="nmt-shot-heading"><span className="nmt-shot-id">{scene.id}</span><span className="nmt-shot-status" data-status={shotStatus}>{statusLabel}</span></div>
+     <p className="nmt-shot-time">{fmt(sceneStart)} ~ {fmt(sceneEnd)} · {scene.durationFrames} 帧</p>
+     <p className="nmt-shot-vo">{scene.narration||'（本镜无口播）'}</p>
+     <div className="nmt-versions">{entries.map((entry:any)=><button key={entry.id} className={selectedVersion===entry.id?'selected':''} title={entry.source} onClick={()=>{setSelectedVersion(entry.id);requestAnimationFrame(()=>{syncVisible();resizeCanvas()})}}>{entry.id==='base'?'原始':entry.label}</button>)}</div>
+     {shotStatus==='待看'&&!lockedNow&&<div className="nmt-review-actions"><button className="nmt-approve" disabled={busy} onClick={()=>void approveShot()}>通过</button><button className="nmt-revise" disabled={busy} onClick={()=>startReopen({kind:'shot',id:scene.id})}>再改</button></div>}
+    </section>
+    <section className="nmt-notes-panel">
+     <div className="nmt-notes-heading"><h2>意见</h2><select aria-label="筛选意见" value={filter} onChange={event=>setFilter(event.target.value)}><option value="all">全部</option><option value="open">未完成</option><option value="review">待看</option></select></div>
+     {showReopenForm&&<form className="nmt-reopen-form" onSubmit={event=>{event.preventDefault();void submitReopen()}}><textarea ref={reopenInputRef} rows={2} value={reopenText} onChange={event=>setReopenText(event.target.value)} placeholder="补充要求，回车发送" onKeyDown={event=>{if(event.key==='Enter'&&!event.shiftKey&&!(event.nativeEvent as any).isComposing){event.preventDefault();void submitReopen()}}}/><div className="nmt-reopen-actions"><button type="submit" disabled={busy}>发送补充</button><button type="button" onClick={()=>{setReopenTarget(null);setReopenText('')}}>取消</button></div></form>}
+     <div className="nmt-notes-list">
+      {visibleNotes.length===0&&<p className="nmt-hint-line">暂无意见</p>}
+      {visibleNotes.map((note:any)=>{
+       const displayStatus=noteDisplayStatus(note),lastLog=note.log?.at(-1);
+       return <article key={note.id} className="nmt-note" data-status={displayStatus} tabIndex={0} onClick={()=>jumpToNote(note)} onKeyDown={event=>{if(event.key==='Enter'){event.preventDefault();jumpToNote(note)}}}>
+        <div className="nmt-note-head"><i className="nmt-status-dot"/><span>{note.id} · {note.sceneId} · {fmt(note.timeSeconds||0)} · {displayStatus}{note.scope==='global'?' · 全片同类':''}</span></div>
+        {note.status==='改中'&&lastLog&&<div className="nmt-progress">{lastLog.owner?`${lastLog.owner} · `:''}{lastLog.stage}</div>}
+        <p>{note.text||'（圈注）'}</p>
+        {(note.replies||[]).map((reply:any,index:number)=><p className="nmt-reply" key={index}>{reply.from==='codex'?'Codex：':reply.from==='user'?'补充：':'回复：'}{reply.text}</p>)}
+        {note.markedImage&&<img src={mediaUrl(project.id,note.markedImage)} loading="lazy" alt={`${note.id} 带圈注截图`}/>}
+        {!lockedNow&&note.status==='待看'&&<div className="nmt-note-actions"><button onClick={event=>{event.stopPropagation();void respondNote(note,'approve')}}>通过</button><button onClick={event=>{event.stopPropagation();jumpToNote(note);startReopen({kind:'note',id:note.id})}}>再改</button></div>}
+        {!lockedNow&&['待处理','再改','失败'].includes(note.status)&&<div className="nmt-note-actions"><button onClick={event=>{event.stopPropagation();void dispatchNote(note)}}>转给 Codex</button></div>}
+       </article>;
+      })}
+     </div>
+    </section>
+   </div>
+  </div>
+  <div className={`nmt-toast ${toastText?'show':''}`} role="status">{toastText}</div>
+ </div>;
+}

@@ -35,7 +35,7 @@ const styleNotes=(task:any)=>[task.template?`用户从 Skill 官方资源中选�
 const sharedRules=(task:any,root:string)=>`读取 ${root}/SKILL.md，并按 SKILL.md 的要求只读取当前阶段需要的 references、模板和示例；以实际返回的正文为准，长文被截断时补读。不要一次读完整库。
 动效先走本地特效注册表 motion-registry.json：按分镜需要匹配已有组件（kinetic-title、lower-third、count-up、caption-stack、progress-bar、bar-chart、code-block、terminal-type、logo-lockup、callout-badge），已有组件只填写 props，不要为单个镜头生成新的动画代码。确实没有合适组件时，可以把候选组件写在工作目录（实现文件 + motion-candidates.json 列出 id/文件/用途），但不要声称它已可用：平台不会渲染公共库以外的组件，需先加入公共动效库并测试。在摘要说明新组件名、用途和需要的测试。
 你是创作执行器。外部程序负责审批、版本控制和导出；不要启动 Skill 自带工作台，不要初始化或改写 Skill 的 state 流程（例如 00_本期控制/state.json），不要调用会改变流程状态或替用户提交外部任务的命令，也不要改变本工作台的流程状态。
-与用户确认：Skill 流程中若规定需要用户确认/选择路线、分段、风格、DESIGN 方向、素材取舍等关键事项，或遇到必须由用户拍板的歧义，不要自行假设，也不要假装用户已经确认——请结束本轮并按统一交互协议只输出交互 JSON（question/choice/approval/revision_request，选项提供 label/value），平台会暂停任务，等用户回答后从当前阶段继续。平台已有的方案、分镜、成片审核按钮由工作台审批流程负责，不要用交互协议重复请求这些审批；不需要用户决定的常规细节按 Skill 默认规则推进。
+与用户确认：仅当 Skill 规则明确规定必须由用户选择关键事项（如分段、DESIGN 方向、素材取舍）且现有要求、素材或 Skill 默认规则无法推导，或确实遇到必须由用户拍板的歧义时，才结束本轮并按统一交互协议只输出交互 JSON（question/choice/approval/revision_request，选项提供 label/value），等用户回答后从当前阶段继续。不要为弹窗硬造通用“创作方向/路线”选择题，问题和选项要基于当前项目真实口播与素材；不要自行假设或假装用户已经确认，用户已回答或授权由你推荐的事项不要再换问法重复询问。平台已有的方案、分镜、成片审核按钮由工作台审批流程负责，不要用交互协议重复请求这些审批；不需要用户决定的常规细节按 Skill 默认规则推进。
 当前任务：${JSON.stringify({...task,analysis:undefined,assetManifest:undefined,approvedPlan:undefined,approvedStoryboard:undefined,skillManifest:undefined,conversation:undefined})}
 asset-manifest.json 是平台对素材的客观分析（时长、画幅、字幕条数、关键帧图片路径）；AI 推断的描述必须标为推断，并以运行记录中真实打开文件为证据。public/assets 下保留用户素材的原目录。
 分镜与制作阶段优先查当前 Skill 的真实动效库与源码，再决定复用、组合或新写；复用时在 scene 写 motionRefs:['配方 ID']（只能用任务里列出的真实存在的 ID），新写可写 motionNote，不得凭名称伪称复用。用户指定某镜动效时只调整该镜。\n若 task.targetSceneId 有值，本轮只修改该镜设计；其他镜头的内容、顺序、时长与素材保持原样，输出仍保留完整分镜。返修意见中的 sceneId 指定镜头，visualNotes 是口播没有提及但画面需要展示的内容，assets 是本次新加素材的相对路径；按镜头落实，并在本轮产物的 design 与素材引用中体现。不要把 visualNotes 冒充口播原文。
@@ -52,7 +52,7 @@ const planRules=`只执行规划阶段，不写任何动画源码、不建 Remot
 在工作目录根写 creative-plan.json（同时写一份 plan.json，内容相同）：
 {"schemaVersion":2,
  "understanding":{"summary":"一段话概述素材组成、主口播与关键素材（不逐文件描述）","narrationAsset":"主口播的精确相对路径（无口播则省略）"},
- "script":{"source":"口播/字幕/文稿来源的相对路径","format":"narration|subtitle|script","text":"整理后的口播稿（保留原意与事实）","sentences":[{"text":"一句口播","startSeconds":0,"endSeconds":3.2,"sceneId":"s01"}],"notes":"缺失、时间不确定或需要用户补充的地方"},
+ "script":{"source":"口播/字幕/文稿来源的相对路径","format":"narration|subtitle|script","text":"整理后的口播稿（保留原意与事实）","paragraphs":[{"narration":"一句/一段口播原文","startSeconds":0,"endSeconds":6.2,"sceneId":"s01","onScreen":{"prompts":["画面需要展示的提示词或文字"],"keywords":["关键词"],"notes":"口播之外的补充说明"},"visualIntent":"这一段为什么这样拍、画面表达建议","materials":[{"path":"真实素材相对路径","startSeconds":0,"endSeconds":4.5,"note":"素材用途"}],"questions":["AI 无法确定、需要与用户讨论的问题"]}],"sentences":[{"text":"一句口播","startSeconds":0,"endSeconds":3.2,"sceneId":"s01"}],"questions":["脚本级待讨论问题"],"notes":"缺失、时间不确定或需要用户补充的地方"},
  "style":{"direction":"视觉方向与参考依据","references":["实际读取的参考文件名"],"notes":"取舍与风险"},
  "assets":{"existing":["asset-manifest.json 里的资产 id"],"needs":[{"id":"n1","kind":"image|video|webpage|audio|graphic|document","description":"具体要什么","purpose":"哪一镜、承担什么叙事作用","scenes":["s01"],"status":"existing|to_retrieve|to_generate|to_animate|unavailable","assetId":"已有素材 id（仅 existing）","providerHints":["可用来源"],"licenseNote":"授权风险"}]},
  "scenes":[{"id":"s01","purpose":"这一镜的叙事作用","narration":"本镜口播原文或空字符串","visual":"画面怎么变化、镜头怎么走","durationSeconds":6,"assets":["public/assets 下真实存在的相对路径"],"assetRefs":["n1"],"motion":[{"kind":"motion_recipe","id":"真实配方 ID"},{"kind":"remotion_graphic","note":"自绘内容"}]}],
@@ -61,7 +61,8 @@ const planRules=`只执行规划阶段，不写任何动画源码、不建 Remot
  "openQuestions":[]}
 硬性要求：
 - 镜头 id 稳定唯一，覆盖整片；durationSeconds 总和接近主口播时长（无口播按内容估时）；不写 frame 编号。
-- script 必须来自真实素材：字幕/文稿/口播音频能确认的内容写入 text 与 sentences（带真实 startSeconds/endSeconds 与 sceneId）；缺失时在 notes 说明并通过交互请用户补充，不得编造口播稿。
+- script 必须来自真实素材：字幕/文稿/口播音频能确认的内容写入 text 与 paragraphs/sentences（带真实 startSeconds/endSeconds 与 sceneId）；缺失时在 notes 说明并通过交互请用户补充，不得编造口播稿。
+- 创作脚本（script）由所选 Skill 按其专业创作规范主动整理：结合口播、字幕、录屏、图片、代码等真实素材理解并匹配素材，用户不必逐项标注；至少体现按语义段落整理的口播及起止时间、口播之外的画面提示词/关键词/补充说明、各段适合使用的素材路径及片段、创作意图与画面表达建议、AI 无法确定而需要与用户讨论的问题。可按 Skill 规范增加字段，不要用固定模板替代 Skill 的方法；已有录音的真实口播原文与时间必须保留，视觉表达可以持续优化。脚本是贯穿后续分镜、视觉设计与制作并可继续由用户编辑或对话修订的动态文档（平台会同步为 creative-script.json）。
 - 本阶段不要生成任何 style-frames 预览帧文件，也不要复制模板帧或运行 rsvg-convert 转码；静态预览帧由平台依据 scenes[].assets 与真实上传素材自动合成（会优先使用 IP/角色/产品/截图等真实画面）。请把镜头真实素材引用写准确。
 - scenes[].assets 只能写 asset-manifest.json 中真实存在且已分析的素材，或本轮通过 asset-finder.mjs 下载到上传目录 found/... 并写入 found-assets.json 的真实文件（使用工具返回的 relativePath）；禁止把待检索/待生成写成现有文件。
 - status=existing 必须用 assetId 指向 asset-manifest.json 中的真实资产；不要在 assetNotes 逐文件写说明，素材应用通过 scenes[].assets 与镜头设计体现。
@@ -72,7 +73,11 @@ const planRules=`只执行规划阶段，不写任何动画源码、不建 Remot
 Skill 里要求“先确认风格/分镜再制作”的步骤，平台级方案审核由工作台按钮负责；若 Skill 要求在规划前先向用户确认路线、风格或关键取舍（例如 table-video 的分段/设计路线选择），必须先使用统一交互协议向用户提问并等待回答，不得自行决定，也不得只写进 openQuestions 后继续产出；openQuestions 只记录不阻塞的备注。
 风格与素材使用（必须遵守）：风格约束只来自用户创作要求、用户选择的模板/风格参考与参考图片、以及用户明确点名的风格；上传素材是创作素材与事实证据，不要让素材目录名、旧期演示风格或 Skill 默认审美替用户锁死全片风格。每个镜头都要说明真实图片/录屏/图表/音频等素材如何参与画面，不要把全片降级成固定海报字卡+极缓推镜。每镜在 visual 中用一句话写清入场/变化/落定的画面意图即可；详细的 2–3 个关键节点与关键帧设计留给用户确认预演后的 keyframes 阶段。只有确实没有合适素材时，才使用通用图形并在方案说明缺口。`;
 
+const conversationRules=`只执行创作对话协作阶段：结合当前 Skill 的专业创作规范与工作目录素材，响应用户补充的创作意图、画面文字、素材匹配、表达优化或问题。
+工作目录有 creative-script.json（当前动态创作脚本）、asset-manifest.json（真实素材分析）以及存在时的 approved-plan.json / approved-storyboard.json。必须主动把能落实的修改写入工作目录的 creative-script.json，而不是只给修改建议；可按 Skill 规范增加字段，不受固定模板限制。已有录音或字幕的真实口播内容（paragraphs[].narration 与起止时间、sentences、text）保持原文与时间，只优化画面提示词/关键词/补充说明/素材片段/创作意图/待讨论问题；没有已有录音时才可按用户意图整理口播表达。素材只引用真实存在的路径，不编造文件或素材 ID。不要启动 Skill 工作台、改写 Skill state、修改审批记录或控制代码；需要用户拍板时按统一交互协议提问。完成后回复简短修改摘要。`;
+
 const keyframesRules=`只执行关键帧阶段（keyframes），依据工作目录内已批准的 approved-plan.json（creative-plan）快速输出完整分镜 JSON 与每镜关键帧静态设计；本阶段严禁触碰 Remotion：不要写任何 TSX/JSX/Remotion 动画源码，不要创建 Remotion 工程、package.json、studio-artifacts.json 或 timeline.json，不要运行渲染、Remotion CLI、tsc、lint、测试或安装依赖。
+阅读工作目录的 creative-script.json（动态创作脚本），与分镜/关键帧保持内容一致；如实际设计需要补充画面提示词、关键词、补充说明、素材片段或待讨论问题，可直接更新 creative-script.json 交由平台同步；已有录音的真实口播原文与时间范围必须保留，只优化视觉表达，脚本格式不要受固定模板限制。
 必须保留方案中每个镜头的 id 与叙事意图；确需删除、合并或新增镜头时在最终摘要说明原因，平台会把缺口作为审核警告交给你在返修时补齐。若关键帧阶段确实需要用户决定风格、结构或素材取舍，按统一交互协议向用户提问并等待回答；方案与关键帧审批本身仍由平台审核流程负责。
 素材范围与多样性（必须遵守）：approved-plan.json 的镜头 id、叙事意图、口播与用户已确认的视觉路线必须保留；素材不必局限于 plan.assets.existing，可从 asset-manifest.json 里全部真实存在且已分析的素材中，为每镜选择最贴切的文件（优先落实方案 scenes[].assets，可补充 manifest 中尚未使用的图片、榜单截图、视频关键帧等）。方案中 to_retrieve/unavailable 的素材不得冒充存在。路线限制：若方案/用户明确选择“纯 MG”或明确排除 mp4 录屏，则不得把 mp4 动态录屏放进镜头，但要在最终摘要列明哪些视频因路线被排除；若方案没有明确排除录屏且素材库有视频，必须检查这些视频的 asset-manifest.json 关键帧并判断是否用于对应镜头，不能默认忽略。缺素材时先尝试用工作目录的 asset-finder.mjs 检索公开真实素材（见工具说明，下载后引用 found/... 返回路径）；仍无结果再用已有素材或动效表达同一内容并写进 design；整镜确实无法表达的才写 assetRequests:[{kind:'image'|'video',description:'具体缺什么'}]。
 开工时先读取完整 asset-manifest.json，按镜头做一次素材分配（在思考中完成，不必另写文件）：每镜至少安排一个承担本镜信息的专属素材（截图、录屏关键帧、模型卡、图表、角色特定动作等）或明确的构图/主体变化；连续镜头可以承接视觉语言，但不要把同一套背景、胶带、印章、贴纸、字体原样铺满所有镜头，通用装饰只作陪衬。发现 manifest 中大量素材未使用时，先检查是否适合本镜，再决定复用还是替换，不要直接沿用上一镜的 assets 列表。返修 task.targetSceneId 时只改该镜，并优先检查未使用素材替换该镜重复装饰，其他镜头保持原样。
@@ -83,18 +88,18 @@ const keyframesRules=`只执行关键帧阶段（keyframes），依据工作目�
 关键帧设计要求（本阶段的唯一视觉产物，供用户确认）：每个镜头都要给出至少 2–3 个关键节点的静态关键帧设计（入场/动作中段/落定），真实使用 public/assets 中该镜引用的素材；用 SVG/PNG/JPG/WebP 均可（推荐轻量 SVG 或小尺寸 PNG），把每镜关键帧放在 design-keyframes/<sceneId>/<序号>-<节点>.svg|png|jpg|jpeg|webp，并在 storyboard.json 每个 scene 的 keyframes 中列出相对路径。关键帧是静态设计示意，不是 Remotion 动画实现。
 效率优先：先读 approved-plan.json、asset-manifest.json 与必要的 Skill 规则；使用 grep/head/sed 只读取必要章节，不要通读全部 references/cards；不需要逐个打开全部原始素材，但必须核对 manifest 中未使用素材与视频关键帧，每镜最多打开 2-3 张候选素材或关键帧确认；不要运行任何渲染或测试。产物齐全（storyboard.json + 所有关键帧图片）后立即结束并回复摘要。若 task.targetSceneId 有值，本轮只修改该镜的设计与关键帧，其他镜头的内容、顺序、时长、素材与关键帧保持原样，输出仍保留完整分镜。`;
 
-const storyboardRules=`只执行首镜实现阶段（storyboard）：工作目录里的 approved-storyboard.json 是用户已经确认的关键帧与分镜 JSON（来自 keyframes 阶段），approved-plan.json 是已批准创作方案。你只做一件事：依据已批准分镜真实实现首镜的可播放动画（使用共享时间轴引擎或 Skill 原生 Remotion 工程）并输出可渲染产物与 studio-artifacts.json / storyboard.json；不要重新设计或改动已批准分镜的 fps、画幅、scenes 的 id/startFrame/durationFrames/narration/design/assets/keyframes 等结构（可在该结构上补首镜实现）。
+const storyboardRules=`只执行首镜实现阶段（storyboard）：工作目录里的 approved-storyboard.json 是用户已经确认的关键帧与分镜 JSON（来自 keyframes 阶段），approved-plan.json 是已批准创作方案。阅读 creative-script.json（动态创作脚本）保持工程与脚本一致；发现脚本中画面表达、素材片段或说明需要补充时可更新 creative-script.json（保留已有录音的真实口播原文与时间范围，只优化视觉表达）。你只做一件事：依据已批准分镜真实实现首镜的可播放动画（使用共享时间轴引擎或 Skill 原生 Remotion 工程）并输出可渲染产物与 studio-artifacts.json / storyboard.json；不要重新设计或改动已批准分镜的 fps、画幅、scenes 的 id/startFrame/durationFrames/narration/design/assets/keyframes 等结构（可在该结构上补首镜实现）。
 其余镜头保留已批准分镜内容和占位实现即可（逐镜制作时再实现），不要为其余镜头写完整动画，也不要导出最终 MP4。关键帧已在上一阶段确认；不要重新生成关键帧，不要重写整套分镜，不要运行完整 Skill 质检循环或重复渲染；只做首镜最小可渲染实现。
 若首镜实现确实需要用户决定风格/结构/素材取舍，按统一交互协议向用户提问并等待回答；方案、关键帧与首镜审批由平台审核流程负责。
 素材使用遵循已批准分镜/方案以及平台弹窗确认的素材策略：若平台确认允许全库探索或视频录屏，可从 asset-manifest.json 中真实存在的素材补充本镜素材；方案中 to_retrieve/unavailable 的素材不得冒充存在。动效复用真实配方并记录来源，不伪造素材或音频。
 共享引擎方式：保留/更新 storyboard.json，可按需写 timeline.json sidecar（格式同平台规范），motion component 只能是公共动效库组件；不需要新建 Remotion 工程。
 原生工程方式：写 studio-artifacts.json 索引 {"storyboard":"原生输出目录/storyboard.json","remotion":{"root":"原生输出目录/remotion","entry":"src/index.tsx","componentModule":"src/video.tsx","componentExport":"Video","compositionId":"Video"}}，所有路径必须指向工作目录内真实存在的文件。entry 必须用 registerRoot 注册，compositionId 必须与 Composition 的 id 一致。
 时间轴连续，时长匹配口播；素材使用 public/assets 下的文件配合 staticFile。不得安装依赖，不导出最终 MP4，不写工作目录之外的文件。
-效率要求：不要运行完整 Skill 质检循环、不要重复渲染；如需抽帧检查首镜，只渲染并查看 1-2 张宽度不超过 480px 的缩略图（平台也会自动压缩 QA 图片并生成 .thumb.jpg；优先 Read *.thumb.jpg，不要直接 Read 原始大图）。产物齐全后立即结束并回复摘要。`;
+效率要求：按 Skill 规则完成必要的首镜验证即可，避免重复渲染、导出或完整 Skill 质检循环；如需抽帧检查，优先查看宽度不超过 480px 的缩略图或平台生成的 *.thumb.jpg。产物齐全后立即结束并回复摘要。`;
 
-const productionRules=`只执行 production 阶段，基于工作目录内已批准的 approved-storyboard.json 与 approved-plan.json（creative-plan.json 的已批准副本），一次完成整片所有镜头的正式制作，不要逐镜分批，也不要只处理首镜或把其余镜头留在待制作/占位状态。沿用已批准工程结构、首镜视觉语言与已批准关键帧设计，复用已有源码、动效组件和素材，一次补齐所有镜头的真实可渲染实现；不要重新设计或改动已批准结构，保留原分镜的 fps、画幅以及 scenes 里的 id/startFrame/durationFrames/narration/design/assets 字段不变。
+const productionRules=`只执行 production 阶段，基于工作目录内已批准的 approved-storyboard.json 与 approved-plan.json（creative-plan.json 的已批准副本），一次完成整片所有镜头的正式制作，不要逐镜分批，也不要只处理首镜或把其余镜头留在待制作/占位状态。沿用已批准工程结构、首镜视觉语言与已批准关键帧设计，复用已有源码、动效组件和素材，一次补齐所有镜头的真实可渲染实现；不要重新设计或改动已批准结构，保留原分镜的 fps、画幅以及 scenes 里的 id/startFrame/durationFrames/narration/design/assets 字段不变。阅读 creative-script.json（动态创作脚本），制作中如发现画面文字、素材片段或创作说明需要补充可更新 creative-script.json 保持与成片一致（已有录音的真实口播原文与时间范围必须保留，只优化视觉表达）。
 效率要求：复用现有工程与共享运行时，不重新创建工程、不逐镜单独渲染、不做全量 lint/抽帧检查；产物齐全后立即结束，由平台统一验证并渲染整片预览。不得安装依赖，素材使用 public/assets 下的文件配合 staticFile，不导出最终 MP4，不写工作目录之外的文件。`;
-const productionRepairRules=`只执行 production 阶段的单镜返修（task.sceneId），只修改实现这一镜所需的源码与素材引用，其他镜头的内容、实现、顺序、时长与素材保持原样，不要重做整片；工作目录里的 approved-storyboard.json 是整片的已批准结构，approved-plan.json（creative-plan.json 的已批准副本）包含该镜的创作方案与素材需求。保留原分镜的 fps、画幅以及 scenes 里的 id/startFrame/durationFrames/narration/design/assets 字段不变；不要重新设计或改动已批准的结构，输出仍保留完整分镜与 studio-artifacts.json 索引（格式同上一阶段），时间轴连续，时长匹配口播。
+const productionRepairRules=`只执行 production 阶段的单镜返修（task.sceneId），只修改实现这一镜所需的源码与素材引用，其他镜头的内容、实现、顺序、时长与素材保持原样，不要重做整片；工作目录里的 approved-storyboard.json 是整片的已批准结构，approved-plan.json（creative-plan.json 的已批准副本）包含该镜的创作方案与素材需求。阅读 creative-script.json；如本镜返修补充了画面文字、素材片段或说明，可同步更新 creative-script.json（保留已有录音的真实口播原文与时间范围，只优化视觉表达）。保留原分镜的 fps、画幅以及 scenes 里的 id/startFrame/durationFrames/narration/design/assets 字段不变；不要重新设计或改动已批准的结构，输出仍保留完整分镜与 studio-artifacts.json 索引（格式同上一阶段），时间轴连续，时长匹配口播。
 沿用已批准工程结构与工作目录中已存在的源码。不得安装依赖，素材使用 public/assets 下的文件配合 staticFile，不导出最终 MP4，不写工作目录之外的文件。`;
 
 const closing=`禁止：安装或更新依赖（工作目录的 node_modules 已指向共享 runtime）、导出最终 MP4（预览可选）、写工作目录之外的文件、伪造素材或动画、用静态图冒充动画。
@@ -170,7 +175,7 @@ export class NativeSkillAdapter {
   async prepareTask(task:any){
     const root=await this.locate();
     const manifest=await this.describe();
-    const rules=task.stage==='plan'?planRules:task.stage==='keyframes'?keyframesRules:task.stage==='storyboard'?storyboardRules:task.sceneId?productionRepairRules:productionRules;
+    const rules=task.stage==='conversation'?conversationRules:task.stage==='plan'?planRules:task.stage==='keyframes'?keyframesRules:task.stage==='storyboard'?storyboardRules:task.sceneId?productionRepairRules:productionRules;
     let recipes='';
     if(this.spec.motionRecipes){
       try{const library=await this.motionLibrary();recipes=`可用配方（真实检测，motionRefs 只能引用这些 ID）：${JSON.stringify(library.map(recipe=>recipe.id))}\n`}catch{}

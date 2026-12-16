@@ -2,6 +2,7 @@ import {mkdir,copyFile} from 'node:fs/promises';
 import path from 'node:path';
 import {assetPath} from '../../../../../packages/shared/src/assets.ts';
 import {analyzeAsset} from '../analyzer.ts';
+import {projectAssetLocation,projectUploadDir} from '../location.ts';
 import type {AssetProvider,ProviderCandidate} from '../../../../../packages/shared/src/types.ts';
 import {sanitizeName} from './shared.ts';
 
@@ -17,11 +18,12 @@ export class UploadAssetProvider implements AssetProvider{
  async search(){return []}
  async preview(candidate:ProviderCandidate){return {kind:'text' as const,text:candidate.description||candidate.title}}
  async validate(candidate:ProviderCandidate){return {ok:Boolean(candidate.metadata?.relativePath),detail:candidate.metadata?.relativePath?'文件已上传到项目补充目录':'缺少已上传文件'}}
- async acquire(candidate:ProviderCandidate,{projectId,needId,uploadsRoot}:{projectId:string;needId?:string;uploadsRoot:string}){
+ async acquire(candidate:ProviderCandidate,{projectId,project:projectArg,needId,uploadsRoot}:{projectId:string;project?:any;needId?:string;uploadsRoot:string}){
   const sourceRelative=assetPath(String(candidate.metadata?.relativePath||''));
-  const source=path.join(uploadsRoot,projectId,sourceRelative);
-  const relativePath=path.posix.join('upload',sanitizeName(candidate.title||path.basename(sourceRelative)));
-  const target=path.join(uploadsRoot,projectId,relativePath);
+  const project={...(projectArg||{}),id:projectId};
+  const source=path.join(projectUploadDir(project,uploadsRoot,path.join(uploadsRoot,projectId)),sourceRelative);
+  const location=projectAssetLocation({project,uploadsRoot,relativePath:path.posix.join('found','upload',sanitizeName(candidate.title||path.basename(sourceRelative)))});
+  const relativePath=location.relativePath,target=location.path;
   await mkdir(path.dirname(target),{recursive:true});
   if(path.resolve(source)!==path.resolve(target))await copyFile(source,target);
   return analyzeAsset({name:path.basename(target),relativePath,path:target,needId,source:{kind:'user_upload',pageUrl:candidate.pageUrl,url:candidate.url},license:candidate.license||{status:'user_owned',note:'用户提供的素材；商业使用权由用户负责'}});

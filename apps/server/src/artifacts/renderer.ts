@@ -1,3 +1,4 @@
+import path from 'node:path';
 import {run} from '../agents/process.ts';
 import {assert} from '../../../../packages/shared/src/contracts.ts';
 import type {Timeline} from '../../../../packages/shared/src/timeline.ts';
@@ -29,6 +30,31 @@ export class RemotionRenderer {
  async render(cwd:string,a:any,output:string,quality:'pilot'|'preview'|'final'='preview'){
   if(a.timeline)return this.renderTimeline(cwd,a,output,quality);
   return this.native.render(cwd,a,output,quality);
+ }
+ /** Re-render one scene only and write it to a standalone clip. Used by the
+  *  review desk after a Codex repair; the rest of the film is not re-rendered. */
+ async renderScene(cwd:string,a:any,output:string,{sceneId,quality='preview'}:{sceneId:string;quality?:'pilot'|'preview'|'final'}={} as any){
+  const scene=a.scenes?.find((item:any)=>item.id===sceneId);
+  assert(scene,'要重渲的镜头不存在：'+sceneId);
+  const frameRange:[number,number]=[scene.startFrame,scene.startFrame+scene.durationFrames-1];
+  if(a.timeline){
+   const timeline=a.timeline as Timeline;
+   await renderTimeline({projectDir:cwd,timeline,output,quality:quality as any,frameRange});
+   await this.validateVideo(output,{...a,fps:timeline.fps,width:timeline.width,height:timeline.height,requireAudio:false},scene.durationFrames);
+   return;
+  }
+  if(a.source){
+   await this.native.render(cwd,a,output,quality as any,{frameRange});
+   await this.validateVideo(output,{...a,requireAudio:false},scene.durationFrames);
+   return;
+  }
+  if(a.previewPath){
+   const fps=a.fps||30;
+   await run('ffmpeg',['-y','-v','error','-ss',String(scene.startFrame/fps),'-t',String(scene.durationFrames/fps),'-i',path.resolve(cwd,a.previewPath),'-c:v','libx264','-crf','28','-pix_fmt','yuv420p',output]);
+   await this.validateVideo(output,{...a,requireAudio:false},scene.durationFrames);
+   return;
+  }
+  throw new Error('当前产物没有可重渲的时间轴、工程源码或预览视频');
  }
  async renderTimeline(cwd:string,a:any,output:string,quality:'pilot'|'preview'|'final'){
   const timeline=a.timeline as Timeline;

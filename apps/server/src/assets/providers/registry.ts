@@ -24,10 +24,10 @@ export class AssetProviderRegistry{
   const instance=this.providers[provider];assert(instance,'未知素材来源：'+provider);
   return instance.preview(candidate,{projectId});
  }
- async acquire({provider,candidate,projectId,needId,uploadsRoot}:{provider:string;candidate:ProviderCandidate;projectId:string;needId?:string;uploadsRoot:string}):Promise<AssetRecord>{
+ async acquire({provider,candidate,projectId,project,needId,uploadsRoot}:{provider:string;candidate:ProviderCandidate;projectId:string;project?:any;needId?:string;uploadsRoot:string}):Promise<AssetRecord>{
   const instance=this.providers[provider];assert(instance,'未知素材来源：'+provider);
   const validation=await instance.validate(candidate);
   assert(validation.ok,'素材未通过校验：'+validation.detail);
-  return instance.acquire(candidate,{projectId,needId,uploadsRoot});
+  return instance.acquire(candidate,{projectId,project:project||{id:projectId},needId,uploadsRoot});
  }
 }

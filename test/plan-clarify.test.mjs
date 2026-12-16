@@ -30,8 +30,18 @@ test('规划前先向 Skill 澄清：有疑问立即暂停弹窗，多轮回答�
   if(task.stage==='plan'&&task.planPhase==='clarify'){
    const clarifyRound=calls.filter(call=>call.planPhase==='clarify').length;
    if(clarifyRound===1)return {workDir:cwd,interaction:{type:'choice',interactionId:'route',question:'请选择画面路线',options:[{label:'图文混排',value:'mixed'},{label:'纯动效',value:'motion'}]}};
-   assert.ok(task.conversation.some(message=>message.role==='user'&&message.text==='mixed'));
-   if(clarifyRound===2)return {workDir:cwd,interaction:{type:'question',interactionId:'route',question:'有没有指定主色？'}};
+   assert.ok(task.conversation.some(message=>message.role==='user'&&message.text==='图文混排'));
+   assert.equal(task.answeredInteractions[0].question,'请选择画面路线');
+   assert.deepEqual(task.answeredInteractions[0].answerLabels,['图文混排']);
+   assert.match(prompt,/已由用户回答的问题/);
+   assert.match(prompt,/委派型选项/);
+   assert.match(prompt,/图文混排/);
+   if(clarifyRound===2){
+    assert.equal(task.answeredInteractions.length,1);
+    return {workDir:cwd,interaction:{type:'question',interactionId:'route',question:'有没有指定主色？'}};
+   }
+   assert.equal(task.answeredInteractions.length,2);
+   assert.deepEqual(task.answeredInteractions[1].answerLabels,['深蓝']);
    assert.ok(task.conversation.some(message=>message.role==='user'&&message.text==='深蓝'));
    return {workDir:cwd,summary:'无待确认问题'};
   }
@@ -49,8 +59,14 @@ test('规划前先向 Skill 澄清：有疑问立即暂停弹窗，多轮回答�
  assert.equal(first.question,'请选择画面路线');
  const clarifyJob=store.jobs(p.id).find(job=>job.stage==='plan');
  assert.match(calls[0].prompt,/规划前澄清/);
+ assert.match(calls[0].prompt,/不要套用跨项目固定/);
  await assert.rejects(()=>readFile(path.join(w.root,p.id,'scenes',clarifyJob.id,'creative-plan.json'),'utf8'));
  w.answerInteraction(p.id,first.interactionId,first.version,'mixed');
+ const resumedJob=store.jobs(p.id).find(job=>job.stage==='plan'&&job.status==='running')||store.next();
+ const answeredJob=store.jobs(p.id).find(job=>job.resumeFromJobId===first.taskId);
+ assert.equal(answeredJob.interactionAnswer.answer,'mixed');
+ assert.deepEqual(answeredJob.interactionAnswer.answerLabels,['图文混排']);
+ assert.equal(answeredJob.interactionAnswer.question,'请选择画面路线');
  await w.tick();
  x=store.get(p.id);
  assert.equal(x.status,'WAITING_INPUT',x.error);

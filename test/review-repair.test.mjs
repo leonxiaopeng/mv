@@ -1,0 +1,250 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtemp,mkdir,readFile,writeFile,rm,access} from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import {Store} from '../apps/server/src/database/store.ts';
+import {Workflow} from '../apps/server/src/workflow/machine.ts';
+import {IndexedArtifactAdapter} from '../apps/server/src/artifacts/collector.ts';
+import {validateArtifact,validatePlan} from '../packages/shared/src/contracts.ts';
+
+const artifact=()=>({schemaVersion:1,fps:30,width:1920,height:1080,entry:'src/index.tsx',compositionId:'Video',scenes:[
+ {id:'s1',startFrame:0,durationFrames:30,narration:'第一句',design:'原设计一',assets:[],implementation:{engine:'remotion',componentId:'One'}},
+ {id:'s2',startFrame:30,durationFrames:30,narration:'第二句',design:'原设计二',assets:[],implementation:{engine:'remotion',componentId:'Two'}},
+]});
+const plan=()=>({schemaVersion:2,understanding:{summary:'两镜口播'},style:{direction:'简洁'},assets:{existing:[],needs:[]},scenes:[
+ {id:'s1',purpose:'开场',narration:'第一句',visual:'画面一',durationSeconds:1},
+ {id:'s2',purpose:'收束',narration:'第二句',visual:'画面二',durationSeconds:1},
+],skillSources:['SKILL.md']});
+const markedImage=()=>'data:image/png;base64,'+Buffer.from([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a,0,0,0,0]).toString('base64');
+
+async function setup(t,{codexBehavior,withCodex=true}={}){
+ const dir=await mkdtemp(path.join(os.tmpdir(),'studio-review-'));t.after(()=>rm(dir,{recursive:true,force:true}));
+ const store=new Store(dir);t.after(()=>store.db.close());
+ const renderCalls=[],sceneRenderCalls=[],codexCalls=[];
+ const agent={id:'replacement',check:async()=>{},execute:async(task,{cwd})=>{
+  if(task.stage==='plan')await writeFile(path.join(cwd,'creative-plan.json'),JSON.stringify(plan()));
+  else{await mkdir(path.join(cwd,'src'),{recursive:true});await writeFile(path.join(cwd,'src/index.tsx'),'animated');await writeFile(path.join(cwd,'artifact.json'),JSON.stringify(artifact()))}
+  return {workDir:cwd}
+ }};
+ const codex={id:'codex',check:async()=>{},execute:async(task,ctx)=>{
+  codexCalls.push({task,ctx});
+  if(codexBehavior)await codexBehavior(task,ctx);
+  else{
+   const file=path.join(ctx.cwd,'artifact.json');
+   const next=JSON.parse(await readFile(file,'utf8'));
+   next.scenes.find(scene=>scene.id==='s2').design='新版第二镜';
+   await writeFile(file+'.bak-'+task.note.id,await readFile(file));
+   await writeFile(file,JSON.stringify(next));
+   await writeFile(path.join(ctx.cwd,'src/index.tsx'),'animated updated');
+  }
+  return {summary:'已修改第二镜的实现'};
+ }};
+ const skillRoot=path.join(dir,'fixture-skill');await mkdir(skillRoot,{recursive:true});await writeFile(path.join(skillRoot,'SKILL.md'),'# skill');
+ const skill={id:'alternative',check:async()=>{},prepareTask:async()=>'',validateOutput:validateArtifact,validatePlan,readDirs:async()=>[skillRoot]};
+ const renderer={check:async()=>{},
+  render:async(cwd,a,output,quality)=>{renderCalls.push({quality,scenes:a.scenes.map(s=>s.id)});await mkdir(path.dirname(output),{recursive:true});await writeFile(output,'full-preview')},
+  renderScene:async(cwd,a,output,{sceneId})=>{sceneRenderCalls.push({sceneId,scenes:a.scenes.map(s=>s.id)});await mkdir(path.dirname(output),{recursive:true});await writeFile(output,'scene-clip:'+sceneId)},
+ };
+ const agents={replacement:agent,...(withCodex?{codex}:{})};
+ const w=new Workflow({store,root:path.join(dir,'projects'),uploadsRoot:path.join(dir,'uploads'),agents,skills:{alternative:skill},artifacts:{indexed:new IndexedArtifactAdapter()},renderer});
+ const config=Object.fromEntries(['plan','keyframes','storyboard','production'].map(stage=>[stage,{agent:'replacement',skill:'alternative',artifact:'indexed'}]));
+ const p=w.create({title:'审片项目',brief:'测试审片返修',config});
+ return {w,store,p,renderer,renderCalls,sceneRenderCalls,codexCalls,dir};
+}
+
+async function toDelivery(w,store,p){
+ w.start(p.id);await w.tick();await w.tick();
+ w.approve(p.id,'plan',store.get(p.id).revisions.plan.hash);
+ await w.tick();await w.tick();
+ const board=store.get(p.id);
+ assert.equal(board.status,'PRODUCTION',board.error);
+ w.approve(p.id,'storyboard',board.revisions.storyboard.hash);
+ await w.tick();
+ const delivered=store.get(p.id);
+ assert.equal(delivered.status,'DELIVERY_REVIEW',delivered.error);
+ return delivered;
+}
+async function complete(w,store,p){
+ const delivered=await toDelivery(w,store,p);
+ w.approve(p.id,'production',delivered.revisions.production.hash);
+ await w.tick();
+ assert.equal(store.get(p.id).status,'COMPLETED');
+ return store.get(p.id);
+}
+
+test('审片台：新建带圈注的意见并交给本机 Codex，只重渲该镜并保留新版本待人工复核',async t=>{
+ const {w,store,p,renderCalls,sceneRenderCalls,codexCalls,dir}=await setup(t,{codexBehavior:async(task,ctx)=>{
+  const file=path.join(ctx.cwd,'artifact.json');
+  const next=JSON.parse(await readFile(file,'utf8'));
+  next.scenes.find(scene=>scene.id==='s2').design='新版第二镜';
+  await writeFile(file,JSON.stringify(next));
+ }});
+ const completed=await complete(w,store,p);
+ const productionJobId=completed.revisions.production.jobId;
+ const oldHash=completed.revisions.production.hash;
+ const fullRendersBefore=renderCalls.length;
+ const note=await w.createReviewNote(p.id,{stage:'production',sceneId:'s2',text:'把第二镜改成 SHIFT',timeSeconds:1.2,frame:36,markedImage:markedImage()});
+ assert.equal(note.id,'N001');
+ assert.equal(note.status,'待处理');
+ const savedImage=path.join(dir,'projects',p.id,'review','notes','N001','marked.png');
+ await access(savedImage);
+ const dispatched=w.dispatchReviewNote(p.id,note.id);
+ assert.equal(dispatched.status,'改中');
+ let project=store.get(p.id);
+ assert.equal(project.status,'REVISION_REQUIRED');
+ assert.equal(project.outputJob,undefined);
+ assert.equal(project.approvals.some(entry=>entry.stage==='production'),false);
+ assert.equal(project.checkpoints.delivery.status,'pending');
+ const job=store.next();
+ assert.equal(job.stage,'review-repair');
+ assert.equal(job.noteId,'N001');
+ await w.tick();
+ project=store.get(p.id);
+ assert.equal(project.status,'DELIVERY_REVIEW',project.error);
+ assert.equal(project.error,null);
+ assert.equal(renderCalls.length,fullRendersBefore,'单镜返修不得重渲整片');
+ assert.deepEqual(sceneRenderCalls.map(call=>call.sceneId),['s2']);
+ assert.equal(codexCalls.length,1);
+ assert.equal(codexCalls[0].task.images[0],savedImage);
+ assert.equal(codexCalls[0].task.note.text,'把第二镜改成 SHIFT');
+ assert.match(codexCalls[0].ctx.prompt,/只修改镜头 s2/);
+ assert.match(codexCalls[0].ctx.prompt,/禁止修改平台控制代码、数据库、审批记录/);
+ const review=project.review;
+ const savedNote=review.notes.find(item=>item.id==='N001');
+ assert.equal(savedNote.status,'待看');
+ assert.deepEqual(savedNote.versions,['V001']);
+ assert.equal(savedNote.replies.at(-1).from,'codex');
+ assert.match(savedNote.replies.at(-1).text,/已修改第二镜/);
+ const versions=review.versions.s2;
+ assert.equal(versions.length,1);
+ assert.equal(versions[0].id,'V001');
+ assert.equal(versions[0].status,'待看');
+ assert.equal(await readFile(path.join(dir,'projects',p.id,versions[0].file),'utf8'),'scene-clip:s2');
+ const revision=project.revisions.production;
+ assert.notEqual(revision.hash,oldHash);
+ assert.equal(revision.previewStale,true);
+ assert.equal(revision.artifact.scenes.find(scene=>scene.id==='s2').design,'新版第二镜');
+ assert.equal(revision.artifact.scenes.find(scene=>scene.id==='s1').design,'原设计一');
+ assert.equal(project.checkpoints.delivery.status,'pending');
+ assert.equal(project.approvals.some(entry=>entry.stage==='production'),false);
+ // Previous full revision is kept in history; old full preview is copied under the new revision id.
+ assert.ok(project.revisionHistory.some(entry=>entry.stage==='production'&&entry.revision.jobId===productionJobId&&entry.revision.hash===oldHash));
+ assert.notEqual(revision.jobId,productionJobId);
+ assert.equal(await readFile(path.join(dir,'projects',p.id,'previews',revision.jobId+'.mp4'),'utf8'),'full-preview');
+});
+
+test('审片台：人工通过只确认意见与版本，不代替用户批准成片；再改后保留旧版本',async t=>{
+ const {w,store,p,sceneRenderCalls}=await setup(t);
+ await complete(w,store,p);
+ const note=await w.createReviewNote(p.id,{stage:'production',sceneId:'s2',text:'第一轮修改'});
+ w.dispatchReviewNote(p.id,note.id);
+ await w.tick();
+ let project=store.get(p.id);
+ let saved=project.review.notes.find(item=>item.id==='N001');
+ assert.equal(saved.status,'待看');
+ const approved=w.respondReviewNote(p.id,'N001','approve');
+ assert.equal(approved.status,'通过');
+ project=store.get(p.id);
+ assert.equal(project.review.versions.s2[0].status,'通过');
+ assert.equal(project.checkpoints.delivery.status,'pending');
+ assert.equal(project.approvals.some(entry=>entry.stage==='production'),false,'通过审片意见不等于批准成片');
+ const reopened=w.respondReviewNote(p.id,'N001','reopen');
+ assert.equal(reopened.status,'再改');
+ w.dispatchReviewNote(p.id,'N001');
+ await w.tick();
+ project=store.get(p.id);
+ assert.deepEqual(project.review.versions.s2.map(version=>version.id),['V001','V002']);
+ assert.equal(project.review.versions.s2[0].status,'通过');
+ assert.equal(project.review.versions.s2[1].status,'待看');
+ assert.deepEqual(project.review.notes.find(item=>item.id==='N001').versions,['V001','V002']);
+ assert.deepEqual(sceneRenderCalls.map(call=>call.sceneId),['s2','s2']);
+});
+
+test('审片台：Codex 意外改动其他镜头时拒绝写入版本并标记失败',async t=>{
+ const {w,store,p,sceneRenderCalls}=await setup(t,{codexBehavior:async(task,ctx)=>{
+  const file=path.join(ctx.cwd,'artifact.json');
+  const next=JSON.parse(await readFile(file,'utf8'));
+  next.scenes.find(scene=>scene.id==='s2').design='新版第二镜';
+  next.scenes.find(scene=>scene.id==='s1').design='被擅自改动';
+  await writeFile(file,JSON.stringify(next));
+ }});
+ await complete(w,store,p);
+ const note=await w.createReviewNote(p.id,{stage:'production',sceneId:'s2',text:'只改第二镜'});
+ w.dispatchReviewNote(p.id,note.id);
+ await w.tick();
+ const project=store.get(p.id);
+ const saved=project.review.notes.find(item=>item.id==='N001');
+ assert.equal(saved.status,'失败');
+ assert.match(saved.log.at(-1).stage,/其他镜头|其他已批准镜头/);
+ assert.equal(project.review.versions.s2,undefined);
+ assert.equal(sceneRenderCalls.length,0);
+ assert.equal(project.status,'DELIVERY_REVIEW');
+ assert.equal(project.error?true:false,true);
+ assert.equal(project.revisions.production.reviewRepair,undefined);
+});
+
+test('审片台：不修改镜头起止时间；未配置 Codex 时明确报错',async t=>{
+ const changed=await setup(t,{codexBehavior:async(task,ctx)=>{
+  const file=path.join(ctx.cwd,'artifact.json');
+  const next=JSON.parse(await readFile(file,'utf8'));
+  const scene=next.scenes.find(item=>item.id==='s2');
+  scene.durationFrames=45;
+  await writeFile(file,JSON.stringify(next));
+ }});
+ await complete(changed.w,changed.store,changed.p);
+ const note=await changed.w.createReviewNote(changed.p.id,{stage:'production',sceneId:'s2',text:'改时长'});
+ changed.w.dispatchReviewNote(changed.p.id,note.id);
+ await changed.w.tick();
+ let project=changed.store.get(changed.p.id);
+ assert.equal(project.review.notes.find(item=>item.id==='N001').status,'失败');
+ assert.match(project.review.notes.find(item=>item.id==='N001').log.at(-1).stage,/不得修改该镜的起止时间与时长/);
+
+ const missing=await setup(t,{withCodex:false});
+ await complete(missing.w,missing.store,missing.p);
+ const second=await missing.w.createReviewNote(missing.p.id,{stage:'production',sceneId:'s2',text:'需要 codex'});
+ missing.w.dispatchReviewNote(missing.p.id,second.id);
+ await missing.w.tick();
+ project=missing.store.get(missing.p.id);
+ assert.equal(project.review.notes[0].status,'失败');
+ assert.match(project.review.notes[0].log.at(-1).stage,/未配置 Codex 执行器/);
+});
+
+test('审片台：保存归一化圈注形状，镜头通过/再改更新意见与版本状态',async t=>{
+ const {w,store,p}=await setup(t);
+ await complete(w,store,p);
+ const note=await w.createReviewNote(p.id,{stage:'production',sceneId:'s2',text:'圈注位置要改',timeSeconds:0.8,shapes:[
+  {type:'ellipse',points:[{x:-1,y:0.2},{x:0.5,y:1.8}]},
+  {type:'arrow',points:[{x:0.1,y:0.1},{x:0.9,y:0.9}]},
+  {type:'free',points:[{x:0.1,y:0.1},{x:0.2,y:0.2}]},
+  {type:'bad',points:[{x:0.1,y:0.1}]},
+ ],scope:'global'});
+ assert.equal(note.scope,'global');
+ assert.equal(note.shapes.length,3);
+ assert.equal(note.shapes[0].type,'ellipse');
+ assert.deepEqual(note.shapes[0].points,[{x:0,y:0.2},{x:0.5,y:1}]);
+ assert.equal(note.shapes[2].type,'pen');
+ w.dispatchReviewNote(p.id,note.id);
+ await w.tick();
+ let project=store.get(p.id);
+ assert.equal(project.review.notes.find(item=>item.id==='N001').status,'待看');
+ const approved=w.setReviewShotStatus(p.id,'s2',{stage:'production',status:'通过'});
+ assert.equal(approved.shotStatus.s2.status,'通过');
+ project=store.get(p.id);
+ assert.equal(project.review.notes.find(item=>item.id==='N001').status,'通过');
+ assert.equal(project.review.versions.s2[0].status,'通过');
+ // Reopen with a supplement creates a new 再改 note and marks the shot 待改.
+ w.setReviewShotStatus(p.id,'s2',{stage:'production',status:'再改',text:'第二镜标题再大一点',timeSeconds:1.1,frame:33});
+ project=store.get(p.id);
+ assert.equal(project.review.shotStatus.s2.status,'待改');
+ const reopened=project.review.notes.find(item=>item.id==='N002');
+ assert.ok(reopened);
+ assert.equal(reopened.status,'再改');
+ assert.equal(reopened.text,'第二镜标题再大一点');
+ assert.equal(reopened.frame,33);
+ // Reopening a note keeps the user's supplement as a reply.
+ w.respondReviewNote(p.id,'N002','reopen','只改字大小');
+ project=store.get(p.id);
+ assert.equal(project.review.notes.find(item=>item.id==='N002').replies.at(-1).text,'只改字大小');
+ assert.equal(project.review.notes.find(item=>item.id==='N002').replies.at(-1).from,'user');
+});

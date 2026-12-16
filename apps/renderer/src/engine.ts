@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import {createHash} from 'node:crypto';
 import {createRequire} from 'node:module';
 import type {Timeline} from '../../../packages/shared/src/timeline.ts';
+import {chromiumOptions} from './chromium-options.ts';
 
 // One long-lived Remotion entry for every project. The bundle is built once and
 // reused; per-project data arrives as inputProps. Project folders therefore
@@ -130,14 +131,15 @@ export async function renderTimeline({projectDir,timeline,output,quality,frameRa
   const {selectComposition,renderMedia}=runtimeRequire('@remotion/renderer');
   const inputProps={timeline};
   const browserExecutable=browserPath();
-  const composition=await selectComposition({serveUrl:server.url,id:engineCompositionId,inputProps,browserExecutable});
+  const chromium=chromiumOptions(projectDir);
+  const composition=await selectComposition({serveUrl:server.url,id:engineCompositionId,inputProps,browserExecutable,chromiumOptions:chromium});
   const expectedFrames=timeline.scenes.reduce((n,scene)=>n+scene.durationFrames,0);
   if(composition.fps!==timeline.fps||composition.width!==timeline.width||composition.height!==timeline.height||composition.durationInFrames!==expectedFrames){
    throw new Error(`Composition 与时间轴的画幅、帧率或时长不一致（${composition.width}x${composition.height}@${composition.fps} ${composition.durationInFrames} 帧）`);
   }
   await fs.promises.mkdir(path.dirname(output),{recursive:true});
   await renderMedia({
-   composition,serveUrl:server.url,inputProps,browserExecutable,codec:'h264',outputLocation:output,
+   composition,serveUrl:server.url,inputProps,browserExecutable,chromiumOptions:chromium,codec:'h264',outputLocation:output,
    ...(frameRange?{frameRange}:{}),
    scale:quality==='final'?1:0.5,crf:quality==='final'?18:28,concurrency:1,
   });

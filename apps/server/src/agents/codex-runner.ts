@@ -1,4 +1,4 @@
-import {access,readFile,writeFile,realpath,copyFile,mkdir,symlink} from 'node:fs/promises';
+import {access,readFile,writeFile,realpath,copyFile,mkdir,symlink,lstat,readdir,unlink} from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import {run} from './process.ts';
@@ -8,13 +8,52 @@ import {sandboxProfile} from './sandbox.ts';
 export function codexSandboxProfile({cwd,codexHome,controllerPort=Number(process.env.PORT||5173)}:{cwd:string;codexHome:string;controllerPort?:number}){
  return sandboxProfile({cwd,writable:[codexHome],controllerPort});
 }
-async function prepareCodexHome(realHome:string,target:string){
+// The user's ~/.codex/config.toml can pull in dozens of plugins, marketplaces
+// and MCP servers; those tool/plugin instructions are re-sent to the model on
+// every turn and inflate the prompt by tens of thousands of tokens. Keep only
+// the model/provider/profile settings needed for a non-interactive task.
+export function minimalCodexConfig(source:string){
+ const keepTop=new Set(['model','model_provider','model_reasoning_effort','model_reasoning_summary','model_verbosity','approval_policy','sandbox_mode','profile','service_tier','disable_response_storage']);
+ const keepSection=/^\[\[?(model_providers|profiles)(\.|\]|\])/;
+ const out:string[]=[];
+ let section='';
+ for(const line of source.replace(/\r\n?/g,'\n').split('\n')){
+  const header=line.match(/^\s*(\[\[?[^\]]+\]\]?)\s*$/);
+  if(header){
+   section=header[1];
+   if(keepSection.test(section))out.push(line);
+   continue;
+  }
+  if(section===''){
+   const key=line.match(/^\s*([A-Za-z0-9_.-]+)\s*=/);
+   if(key&&keepTop.has(key[1]))out.push(line);
+   else if(!line.trim()&&out.length&&out.at(-1)!=='')out.push('');
+   continue;
+  }
+  if(keepSection.test(section))out.push(line);
+ }
+ return out.join('\n').trim()+'\n';
+}
+export async function prepareCodexHome(realHome:string,target:string){
  await mkdir(target,{recursive:true});
  await mkdir(path.join(target,'tmp'),{recursive:true});
- for(const name of ['auth.json','config.toml']){
-  try{await copyFile(path.join(realHome,name),path.join(target,name))}catch{}
- }
- try{await symlink(path.join(realHome,'skills'),path.join(target,'skills'),'dir')}catch{}
+ try{await copyFile(path.join(realHome,'auth.json'),path.join(target,'auth.json'))}catch{}
+ try{
+  const source=await readFile(path.join(realHome,'config.toml'),'utf8');
+  await writeFile(path.join(target,'config.toml'),minimalCodexConfig(source));
+ }catch{}
+ const skills=path.join(target,'skills');
+ // Older runtimes linked the entire directory. Codex replaces skills/.system
+ // during startup, so that link makes it write into the protected real home.
+ try{if((await lstat(skills)).isSymbolicLink())await unlink(skills)}catch(e:any){if(e.code!=='ENOENT')throw e}
+ await mkdir(skills,{recursive:true});
+ try{
+  for(const name of await readdir(path.join(realHome,'skills'))){
+   if(name==='.system')continue;
+   try{await symlink(path.join(realHome,'skills',name),path.join(skills,name))}
+   catch(e:any){if(e.code!=='EEXIST')throw e}
+  }
+ }catch(e:any){if(e.code!=='ENOENT')throw e}
  return target;
 }
 export class CodexAdapter {
@@ -34,16 +73,18 @@ export class CodexAdapter {
  // also preserves session continuity across scene jobs of the same project.
  const codexHome=await prepareCodexHome(path.join(os.homedir(),'.codex'),path.join(path.dirname(path.dirname(workDir)),'.runtime','codex'));
  // OS-level write isolation supplements Codex's workspace sandbox. Controller DB is never writable.
+ const taskTmp=path.join(workDir,'.studio-tmp'),taskHome=path.join(workDir,'.studio-home');
+ await mkdir(taskTmp,{recursive:true});await mkdir(taskHome,{recursive:true});
  const profile=codexSandboxProfile({cwd:workDir,codexHome,controllerPort});
  await writeFile(path.join(ctx.cwd,'isolation.sb'),profile);
  const output=path.join(ctx.cwd,'agent-final.txt');
  const resume=typeof task.sessionId==='string'&&/^[\w-]{8,100}$/.test(task.sessionId);
  const args=['-f',path.join(ctx.cwd,'isolation.sb'),'codex','exec',...(resume?['resume','--skip-git-repo-check',task.sessionId]:['--ignore-user-config','--skip-git-repo-check','--sandbox','workspace-write','--config','approvals_reviewer="auto_review"','-C',ctx.cwd]),'--json','-o',output];
- if(task.model)args.push('--model',task.model);args.push('-');
+ if(task.model)args.push('--model',task.model);for(const image of Array.isArray(task.images)?task.images:[])if(typeof image==='string'&&image)args.push('-i',image);args.push('-');
  let sessionId=task.sessionId,partial='',usage:any=null;
  const onLog=(chunk:string)=>{ctx.onLog(chunk);partial+=chunk;const lines=partial.split('\n');partial=lines.pop()||'';for(const line of lines){try{const event=JSON.parse(line);if(event.type==='thread.started')sessionId=event.thread_id||event.threadId;if(event.type==='turn.completed'&&event.usage)usage=event.usage}catch{}}};
  const instruction=`\n交互协议：若必须询问用户，请结束本轮并且最终只输出 JSON：{"interaction":{"type":"question|choice|approval|revision_request","interactionId":"新 UUID","question":"问题文本","options":[{"label":"显示文本","value":"值"}],"artifactRefs":[]},"summary":"进度摘要"}。无需询问时正常完成任务并输出摘要。不得自行回答用户问题或代替用户批准。`;
- await run('/usr/bin/sandbox-exec',args,{...ctx,onLog,env:{...process.env,CODEX_HOME:codexHome,TMPDIR:path.join(codexHome,'tmp')},input:ctx.prompt+instruction});
+ await run('/usr/bin/sandbox-exec',args,{...ctx,onLog,env:{...process.env,CODEX_HOME:codexHome,TMPDIR:taskTmp,TMP:taskTmp,TEMP:taskTmp,CFFIXED_USER_HOME:taskHome,XDG_CACHE_HOME:path.join(workDir,'.studio-cache'),XDG_CONFIG_HOME:path.join(taskHome,'.config')},input:ctx.prompt+instruction});
  const final=(await readFile(output,'utf8')).trim();
  const parsed=parseAgentFinalJson(final)
  return {workDir:ctx.cwd,summary:parsed?.summary||(!parsed?.interaction?final:undefined),interaction:parsed?.interaction,sessionId,usage};

@@ -287,6 +287,24 @@ test('重试沿用失败任务的工作目录和阶段',async t=>{
  assert.equal(attempts,2);
  assert.equal(store.jobs(p.id).filter(job=>job.stage==='analysis').length,1);
 });
+test('重试时旧分镜目录缺失也不会因复制旧产物失败',async t=>{
+ const {w,store,p,agent}=await setup(t);
+ await approvePlan(w,store,p);await w.tick();
+ const original=agent.execute;let fail=true;
+ agent.execute=async(task,ctx)=>{if(task.stage==='storyboard'&&fail){fail=false;throw Error('首镜模拟中断')}return original(task,ctx)};
+ await w.tick();
+ let x=store.get(p.id);assert.equal(x.status,'FAILED');
+ // 模拟上次中断留下的旧分镜记录指向已删除目录：恢复时跳过缺失文件而不是 lstat ENOENT
+ const project=store.get(p.id);
+ project.revisions.storyboard={cwd:path.join(w.root,p.id,'scenes','deleted-old-job'),artifactManifest:{artifacts:[{path:'agent-transcript.log'},{path:'approved-storyboard.json'},{path:'public/assets/old.png'}]},artifact:project.revisions.keyframes.artifact};
+ store.save(project);
+ w.retry(p.id);await w.tick();
+ x=store.get(p.id);
+ assert.equal(x.status,'PRODUCTION',x.error);
+ assert.ok(x.revisions.storyboard);
+ assert.notEqual(x.revisions.storyboard.cwd,path.join(w.root,p.id,'scenes','deleted-old-job'));
+});
+
 test('Agent 连续提问、重启等待、重复回答保护及继续制作',async t=>{
  const {w,store,p,agent}=await setup(t);
  let round=0;

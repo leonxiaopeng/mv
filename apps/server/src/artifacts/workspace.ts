@@ -85,23 +85,56 @@ export async function syncProjectWorkspace({projectDir,project}:{projectDir:stri
  if(plan){
   await copyLatest(path.join(projectDir,'creative-plan.json'),path.join(root,'视觉设计','creative-plan.json'));
   await writeFile(path.join(root,'分镜','分镜草案.json'),JSON.stringify({sourcePlanHash:planRevision.hash,generatedAt:planRevision.createdAt,scenes:plan.scenes||[]},null,2));
-  // Organized narration / subtitle script from the Skill.
-  if(plan.script){
-   await writeFile(path.join(root,'口播与字幕','script.json'),JSON.stringify(plan.script,null,2));
+  // Organized narration / subtitle script from the Skill or later stages.
+  // project.script is the live dynamic document; plan.script is the planning
+  // snapshot kept for older projects.
+  const script=project.script||plan.script;
+  if(script){
+   await writeFile(path.join(root,'口播与字幕','script.json'),JSON.stringify(script,null,2));
    const lines=[];
-   if(plan.script.source)lines.push('来源：'+plan.script.source);
-   if(plan.script.format)lines.push('格式：'+plan.script.format);
+   if(script.source)lines.push('来源：'+script.source);
+   if(script.format)lines.push('格式：'+script.format);
    if(lines.length)lines.push('');
-   if(plan.script.text)lines.push(plan.script.text,'');
-   if(plan.script.sentences?.length){
+   if(script.text)lines.push(script.text,'');
+   if(script.paragraphs?.length){
+    lines.push('## 语义段落','');
+    const list=value=>typeof value==='string'?value:(Array.isArray(value)?value.join('、'):'');
+    for(const [index,paragraph] of script.paragraphs.entries()){
+     const start=paragraph.startSeconds!==undefined?Number(paragraph.startSeconds).toFixed(1)+'s':'?';
+     const end=paragraph.endSeconds!==undefined?Number(paragraph.endSeconds).toFixed(1)+'s':'?';
+     lines.push(`### 段落 ${index+1} · ${start} – ${end}${paragraph.sceneId?` (${paragraph.sceneId})`:''}`,'');
+     lines.push('口播：'+(paragraph.narration||'（无口播）'),'');
+     if(paragraph.onScreen){
+      const prompts=list(paragraph.onScreen.prompts||paragraph.onScreen.text);
+      const keywords=list(paragraph.onScreen.keywords);
+      if(prompts)lines.push('画面提示词：'+prompts);
+      if(keywords)lines.push('关键词：'+keywords);
+      if(paragraph.onScreen.notes)lines.push('补充说明：'+paragraph.onScreen.notes);
+     }
+     if(paragraph.visualIntent)lines.push('创作意图与画面表达：'+paragraph.visualIntent);
+     if(paragraph.materials?.length){
+      lines.push('素材与片段：');
+      for(const material of paragraph.materials){
+       if(typeof material==='string'){lines.push(`- ${material}`);continue}
+       const clip=material.startSeconds!==undefined||material.endSeconds!==undefined?` [${material.startSeconds??'?'}s – ${material.endSeconds??'?'}s]`:'';
+       lines.push(`- ${material.path}${clip}${material.note?` · ${material.note}`:''}`);
+      }
+     }
+     if(paragraph.questions?.length){lines.push('待讨论问题：');for(const question of paragraph.questions)lines.push(`- ${question}`)}
+     if(paragraph.notes)lines.push('备注：'+paragraph.notes);
+     lines.push('');
+    }
+   }
+   if(script.sentences?.length){
     lines.push('## 逐句时间轴','');
-    for(const sentence of plan.script.sentences){
+    for(const sentence of script.sentences){
      const start=sentence.startSeconds!==undefined?Number(sentence.startSeconds).toFixed(1)+'s':'?';
      const end=sentence.endSeconds!==undefined?Number(sentence.endSeconds).toFixed(1)+'s':'?';
      lines.push(`- [${start} – ${end}]${sentence.sceneId?` (${sentence.sceneId})`:''} ${sentence.text}`);
     }
    }
-   if(plan.script.notes)lines.push('','## 备注','',plan.script.notes);
+   if(script.questions?.length){lines.push('','## 需要与用户讨论的问题','');for(const question of script.questions)lines.push(`- ${question}`)}
+   if(script.notes)lines.push('','## 备注','',script.notes);
    await writeFile(path.join(root,'口播与字幕','口播稿.md'),lines.join('\n'));
   }else{
    const fallback=(plan.scenes||[]).map((scene:any)=>`## ${scene.id} ${scene.purpose||''}\n${scene.narration||'（无口播）'}\n`).join('\n');

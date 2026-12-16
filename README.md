@@ -52,17 +52,20 @@ packages/themes/          字体、颜色、字幕风格（studio / paper / ink-
 packages/media-utils/     FFprobe 探测与 SRT → 帧解析
 apps/renderer/            唯一的共享 Remotion 工程（index.tsx + TimelineVideo）
   src/legacy/             Skill 原生 Remotion 工程的兜底渲染路径
-projects/<id>/
-  assets/          原始输入快照
+data/uploads/<上传目录名>/  用户上传目录（例如 video-001）：只保留用户原始素材与平台确认后的新增素材，不写入方案、脚本或 Agent 临时文件
+  found/               检索/补充并确认的外部素材（Agent、Openverse、网页、手动补充等按来源子目录保存）
+projects/<id>/         项目工作区与产物（AGENTS.md 约定）：Agent 各阶段共享同一工作目录，不建每任务 scenes 快照
   asset-manifest.json  素材清单（客观信息 + 标注过的 AI 推断）
   creative-plan.json   已批准的创作方案（含素材需求与缺口）
-  storyboard.json      已批准的分镜（镜头、时长、素材、设计说明）
+  creative-script.json 动态创作脚本（贯穿规划、对话、分镜与制作持续修订）
+  storyboard.json      分镜（镜头、时长、素材、设计说明，由 Agent/制作阶段产出）
   timeline.json        可选：分镜阶段产出的轻量时间轴 sidecar（图层数据，不是工程）
-  manifest.json        实际产物索引
-  scenes/<job>/        每阶段隔离工作目录，可保留 Skill 原生子目录结构
+  public/assets/       当前阶段素材副本（供 Agent/Remotion 读取）
   keyframes/           视频关键帧
   previews/            审核预览
   output/final.mp4     审批后的高清导出
+  workspace/<上传目录名>/ 可读工作区镜像（上传素材、视觉设计、分镜、预览、成片等）
+  .studio/             平台审核元数据与运行记录（不参与产物收集）
  data/studio.db         状态、审批与任务
  data/skill-registry.json  Skill 能力清单与来源版本
  data/uploads/<project>/_manual  用户手动补充素材
@@ -93,6 +96,8 @@ config/adapters.json
 
 **创作规划**（PLAN_REVIEW）：Skill 读素材与自己的规则，产出 `creative-plan.json`（schemaVersion 2）：素材理解、视觉方向、逐镜草案、每条素材需求的状态（`existing / to_retrieve / to_generate / to_animate / unavailable`）、动效建议（只允许真实存在的卡片 ID）。平台校验：镜头引用的文件必须在素材清单中；标为 `existing` 的需求必须指向真实资产 ID；动效卡必须在本地检测到的配方库里。分镜必须覆盖方案中批准的每个镜头，并使用已登记的素材。
 
+**创作脚本与对话协作**：规划阶段 Agent 按所选 Skill 的专业规范主动理解口播、字幕、录屏、图片、代码等素材并生成创作脚本（`script`），至少包含按语义段落整理的口播与时间范围、口播之外的画面提示词/关键词/补充说明、各段适合使用的素材路径与片段、创作意图与画面表达建议、需要与用户讨论的问题；Skills 可增加自己的字段，不套固定模板。脚本是贯穿整个流程的动态文档：`project.script` 与项目工作区中的 `creative-script.json` 是当前版本；规划待审时直接编辑或对话修改会刷新方案版本，已批准后后续关键帧、首镜与整片制作会读取最新脚本，并可把实际设计中的画面表达补充写回脚本保持各环节一致。已有录音/字幕的真实口播原文与时间范围被锁定，只允许持续优化画面文字、素材匹配与表达建议。用户可以在脚本页针对单个段落直接和 AI 对话修改（AI 只采纳目标段落，其他段落与全局脚本字段由平台锁定），也可以在「创作对话」里说明创作意图、调整画面文字、纠正素材匹配或优化表达；完整 JSON 编辑器保留在高级折叠项中作为兜底。对话阶段会加载所选 Skill 规则、素材清单和当前脚本，Agent 被要求直接把可落实的修改写入 `creative-script.json`，而不是只给建议。
+
 **素材需求**：在创作分析页可以直接对某条需求检索素材。来源包括项目内已有素材、用户手动补充目录、用户上传、公开网页/GitHub、真实浏览器页面截图（需 puppeteer/playwright）、Openverse 开放授权检索。每个来源实现 `search / preview / acquire / validate`；下载前校验 URL 与授权，HTML 页面按正文存为文档而不是「截图」，含非商业限制的授权直接拒绝，缺工具时明确报缺口。
 
 **审核与制作**：批准方案后才进入分镜与首镜；分镜确认后由一个制作任务一次完成整片所有镜头，不逐镜分批。若只需调整局部，可按镜头提交单镜返修，只重做该镜头以节约 token；成片审核后导出。返修任一阶段、更换素材、重新规划都会作废受影响审批与检查点，平台不会代用户批准。
@@ -113,7 +118,7 @@ Agent 在指定工作目录使用真实 Skill，可以保留其原生文件布�
 }
 ```
 
-所有路径必须指向工作区内真实文件。`preview`、`componentModule` 可省略；只提供 MP4 也可以审核。产物收集器扫描实际文件，验证索引并记录 SHA-256；不会为了匹配示例复制创作一套动画。每次制作/返修使用文件快照，保证已批准版本不被原地覆盖。
+所有路径必须指向工作区内真实文件。`preview`、`componentModule` 可省略；只提供 MP4 也可以审核。产物收集器扫描实际文件，验证索引并记录 SHA-256；不会为了匹配示例复制创作一套动画。各阶段复用 `projects/<id>` 作为共享工作目录，不创建逐任务快照；用户上传目录保持干净，检索/补充并确认的素材直接落在上传目录 `found/` 下。审批仍绑定产物哈希与检查点，最终导出前会校验已批准文件未被改动。
 
 有合规 MP4 就直接复用；有可识别的 Remotion 纯组件时生成真实 Player；无组件时使用视频播放器。最终导出优先从同一套 Remotion 源码渲染。仅有低清 MP4 而缺少高清工程时会明确阻止高清导出。
 

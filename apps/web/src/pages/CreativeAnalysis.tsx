@@ -3,6 +3,7 @@ import {api,uploadManual,uploadReferenceImages} from '../api/client';
 import {AssetNeeds} from '../components/AssetNeeds';
 import {CapabilityPanel} from '../components/CapabilityPanel';
 import {AgentActivity} from '../components/AgentActivity';
+import {CreativeScript} from '../components/CreativeScript';
 
 const statusGroups=[
  {key:'existing',title:'已有素材',hint:'已在项目中且已分析'},
@@ -21,7 +22,8 @@ function AssetCard({project,asset,onNote}:{project:any;asset:any;onNote:(id:stri
  return <div className="asset-card analysis-asset">
   {asset.type==='image'&&src?<img src={src} alt={asset.relativePath}/>:asset.type==='video'&&src?<video src={src} controls preload="metadata"/>:<div className="asset-icon">{asset.type==='audio'?'♫':asset.type==='code'?'{}':asset.type==='document'?'▤':'▣'}</div>}
   <div className="asset-card-body">
-   <strong title={asset.relativePath}>{asset.relativePath}</strong>
+   <strong title={assetLocation(project,asset)}>{asset.relativePath}</strong>
+   <small className="muted asset-location">位置：{assetLocation(project,asset)}</small>
    <small>{kindLabels[asset.type]||asset.type} · {analysisLabels[asset.analysisStatus]||asset.analysisStatus}{asset.duration?` · ${asset.duration.toFixed(1)}s`:''}</small>
    {asset.metadata?.subtitleCues?<small>{asset.metadata.subtitleCues} 条字幕</small>:null}
    {asset.metadata?.width?<small>{asset.metadata.width}×{asset.metadata.height}</small>:null}
@@ -36,6 +38,7 @@ function AssetCard({project,asset,onNote}:{project:any;asset:any;onNote:(id:stri
 }
 
 const normalizeAssetRef=(ref:string)=>String(ref||'').replace(/^public\/assets\//,'').replace(/^assets\//,'').replace(/^\/+/, '');
+const assetLocation=(project:any,asset:any)=>{const base=String(project?.uploadDir||'').replace(/\/+$/,'');if(!base)return asset?.relativePath||'';let rel=String(asset?.relativePath||'');const prefix=project?.sourceFolder?String(project.sourceFolder).replace(/\/+$/,'')+'/':'';if(prefix&&rel.startsWith(prefix))rel=rel.slice(prefix.length);return base+'/'+rel};
 const storyboardFolderName=(index:number,scene:any)=>{
  const raw=String(scene.purpose||scene.title||scene.id||'镜头').replace(/[，。！？：；、,.!?:;\s]+/g,' ').trim();
  return `D${String(index+1).padStart(2,'0')}_${raw.slice(0,16).trim()||scene.id}`;
@@ -55,7 +58,7 @@ function SceneAssetTile({project,asset}:{project:any;asset:any}){
  const src=asset.type==='image'?`/asset-input/${project.id}?path=${encodeURIComponent(asset.relativePath)}`:frame?`/api/projects/${project.id}/asset-frame/${encodeURIComponent(String(frame).split('/').at(-1)||'')}`:null;
  return <div className="scene-asset-tile">
   {src?<img src={src} alt={asset.relativePath}/>:<span className="tile-icon">{asset.type==='audio'?'♫':asset.type==='code'?'{}':asset.type==='document'||asset.type==='subtitle'?'▤':asset.type==='video'?'▶':'▣'}</span>}
-  <div><strong title={asset.relativePath}>{asset.relativePath}</strong><small>{kindLabels[asset.type]||asset.type||'文件'}{asset.duration?` · ${asset.duration.toFixed(1)}s`:''}</small></div>
+  <div><strong title={assetLocation(project,asset)}>{asset.relativePath}</strong><small>{kindLabels[asset.type]||asset.type||'文件'}{asset.duration?` · ${asset.duration.toFixed(1)}s`:''}</small></div>
  </div>;
 }
 
@@ -64,7 +67,7 @@ export function CreativeAnalysis({project,action,capabilities}:{project:any;acti
  const [styleConfirmed,setStyleConfirmed]=useState(false);
  const [referenceFiles,setReferenceFiles]=useState<File[]>([]);
  const refresh=()=>api('/api/projects/'+project.id+'/creative-plan').then(setPlan).catch(e=>setError(e.message));
- useEffect(()=>{refresh()},[project.id,project.revisions?.plan?.jobId,project.revisions?.plan?.hash,project.status]);
+ useEffect(()=>{refresh()},[project.id,project.revisions?.plan?.jobId,project.revisions?.plan?.hash,project.scriptUpdatedAt,project.status]);
  useEffect(()=>{setStyleConfirmed(false)},[plan?.revision?.hash,plan?.revision?.jobId]);
  const reviewing=project.status==='PLAN_REVIEW';
  const data=plan?.plan;
@@ -75,6 +78,7 @@ export function CreativeAnalysis({project,action,capabilities}:{project:any;acti
  const report=project.capabilityReport;
  const styleOptions=plan?.styleOptions||[];
  const selectedStyleId=data?.style?.selectedStyleId||plan?.selectedStyleId||null;
+ const script=plan?.script||data?.script||null;
  const allAssets=manifest?.assets||[];
  const sceneAssetGroups=(data?.scenes||[]).map((scene:any,index:number)=>({scene,index,assets:matchSceneAssets(scene,allAssets),folder:storyboardFolderName(index,scene)}));
  const groupedAssetIds=new Set(sceneAssetGroups.flatMap((group:any)=>group.assets.map((asset:any)=>asset.id)));
@@ -100,11 +104,6 @@ export function CreativeAnalysis({project,action,capabilities}:{project:any;acti
   <div className="analysis-grid">
    <aside className="analysis-side">
     <CapabilityPanel project={project} preset={preset} report={report}/>
-    <section className="panel">
-     <span className="eyebrow">SOURCE VERSION</span><h3>Skill 来源版本</h3>
-     {Object.entries(project.skillVersions||{}).length?Object.entries(project.skillVersions||{}).map(([id,value]:any)=><p key={id}><strong>{id}</strong><br/><small className="muted">{value.version} · 记录于 {new Date(value.at).toLocaleString()}</small></p>):<p className="muted">尚未记录（首次规划完成后写入）</p>}
-     {report?.manifest?.requiresRevalidation&&<p className="fail">检测到 Skill 升级，需要重新验证兼容性后再制作。</p>}
-    </section>
    </aside>
    <main className="analysis-main">
     <div className="analysis-tabs" role="tablist">
@@ -117,14 +116,11 @@ export function CreativeAnalysis({project,action,capabilities}:{project:any;acti
      <section className="panel">
       <span className="eyebrow">UNDERSTANDING</span><h3>素材理解</h3><p>{data.understanding.summary}</p>
       {data.understanding.narrationAsset&&<p><span className="badge">主口播</span> {data.understanding.narrationAsset}</p>}
-      {data.understanding.assetNotes?.length?<details><summary>逐件素材说明（{data.understanding.assetNotes.length}）</summary>{data.understanding.assetNotes.map((note:any)=><p key={note.path}><small>{note.path}</small><br/>{note.note}</p>)}</details>:null}
-     </section>
+      </section>
      <section className="panel">
       <span className="eyebrow">STYLE</span><h3>视觉方向建议</h3><p>{data.style.direction}</p>
       {data.style.selectedStyleName&&<p><span className="badge ok">当前选择风格</span> {data.style.selectedStyleName}</p>}
       {data.style.references?.length?<p className="muted">参考：{data.style.references.join('、')}</p>:null}
-      {data.style.notes?<p className="muted">{data.style.notes}</p>:null}
-      {data.capabilityUse?.length?<details><summary>本次用到的 Skill 能力</summary>{data.capabilityUse.map((use:any,i:number)=><p key={i}><strong>{use.capability}</strong> · {use.note||''}<br/><small className="muted">{use.sources.join('、')}</small></p>)}</details>:null}
      </section>
      {styleOptions.length>0&&<section className="panel style-options">
       <div className="style-review-header"><div><span className="eyebrow">STYLE IDEAS</span><h3>推荐风格 · 点选即可重新生成预览</h3></div><span className="badge">保留你的真实素材</span></div>
@@ -160,34 +156,13 @@ export function CreativeAnalysis({project,action,capabilities}:{project:any;acti
        <header><strong>{scene.id}</strong>{scene.durationSeconds?<span>{scene.durationSeconds}s</span>:null}<span className="muted">{scene.purpose}</span></header>
        <p>{scene.narration||'（无口播）'}</p>
        <p className="muted">{scene.visual}</p>
-       {scene.motion?.length?<div className="motion-suggestions">{scene.motion.map((motion:any,i:number)=><span key={i} className={'badge motion-'+motion.kind}>{motion.kind==='motion_recipe'?`动效卡 ${motion.skill||''} ${motion.id||''}`:motion.kind==='remotion_graphic'?'Remotion 图形':motion.kind==='native_editor'?'原生编辑器':'无动效'}{motion.note?` · ${motion.note}`:''}</span>)}</div>:null}
        <div className="scene-assets">{scene.assets?.length?scene.assets.map((asset:string)=><span key={asset} className="chip">{asset}</span>):<span className="muted">无现成文件</span>}{scene.assetRefs?.length?scene.assetRefs.map((ref:string)=>{const need=needs.find((item:any)=>item.id===ref);return <span key={ref} className={'chip need-'+need?.status}>{need?.description||ref}</span>}):null}</div>
       </article>)}
      </section>
-     <section className="panel">
-      <h3>采用的 Skill 依据</h3><p className="muted">{data.skillSources.join('、')}</p>
-      {plan?.revision?.evidence&&<p className="muted">{plan.revision.evidence.existence==='passed'?'文件存在核对通过':'文件存在核对未通过'} · 读取记录：{plan.revision.evidence.readEvidence}</p>}
-      {data.openQuestions?.length?<><h3>需要你决定</h3>{data.openQuestions.map((question:string)=><p key={question}>· {question}</p>)}</>:null}
-      <details><summary>运行记录原文</summary><pre>{plan?.revision?.transcript||'（未保存）'}</pre></details>
-     </section>
+     {data.openQuestions?.length?<section className="panel"><h3>需要你决定</h3>{data.openQuestions.map((question:string)=><p key={question}>· {question}</p>)}</section>:null}
     </>}
     {tab==='script'&&<>
-     <section className="panel">
-      <span className="eyebrow">SCRIPT</span><h3>口播稿 / 字幕整理</h3>
-      {data.script?<>
-       <p className="muted">来源：{data.script.source||'Skill 整理'}{data.script.format?` · ${data.script.format}`:''}</p>
-       {data.script.text&&<div className="script-text">{data.script.text}</div>}
-       {data.script.notes&&<p className="history-notice">{data.script.notes}</p>}
-       {data.script.sentences?.length?<div className="script-sentences">{data.script.sentences.map((sentence:any,index:number)=><div key={index} className="script-sentence">
-        <span className="script-time">{sentence.startSeconds!==undefined?`${Number(sentence.startSeconds).toFixed(1)}s`:'—'}{sentence.endSeconds!==undefined?` – ${Number(sentence.endSeconds).toFixed(1)}s`:''}</span>
-        {sentence.sceneId&&<span className="badge">{sentence.sceneId}</span>}
-        <span>{sentence.text}</span>
-       </div>)}</div>:null}
-      </>:<>
-       <p className="muted">当前 Skill 没有单独输出 script 字段；以下按分镜草案中的镜头口播汇总，用户可以补充要求或让 AI 重新规划以整理完整口播稿。</p>
-       {data.scenes.map((scene:any)=><p key={scene.id}><strong>{scene.id}</strong> · {scene.narration||'（无口播）'}</p>)}
-      </>}
-     </section>
+     <CreativeScript script={script} title="口播与脚本" hint="口播段落、时间与素材；需要调整可在创作对话中说明。"/>
      {(manifest?.assets||[]).some((asset:any)=>asset.type==='subtitle'||asset.type==='audio')&&<section className="panel">
       <span className="eyebrow">AUDIO &amp; SUBTITLES</span><h3>素材中的音频与字幕</h3>
       {(manifest?.assets||[]).filter((asset:any)=>asset.type==='subtitle'||asset.type==='audio').map((asset:any)=><p key={asset.id}><strong>{asset.relativePath}</strong><br/><small className="muted">{asset.type==='subtitle'?`字幕 ${asset.metadata?.subtitleCues||0} 条`:`${kindLabels[asset.type]||asset.type}${asset.duration?` · ${asset.duration.toFixed(1)}s`:''}`} · {analysisLabels[asset.analysisStatus]||asset.analysisStatus}</small></p>)}
@@ -195,6 +170,7 @@ export function CreativeAnalysis({project,action,capabilities}:{project:any;acti
     </>}
     {tab==='assets'&&<section className="panel storyboard-assets">
      <div className="style-review-header"><div><span className="eyebrow">STORYBOARD ASSETS</span><h3>按分镜整理的素材</h3></div><span className="badge">{sceneAssetGroups.length} 段 · {groupedAssetIds.size} 个文件已归类</span></div>
+     {project.uploadDir&&<p className="upload-dir-banner">用户上传目录：<code>{project.uploadDir}</code><small className="muted">原始素材以及后续检索/补充并确认的素材都保存在这里（新增素材位于 found/ 下）；方案、脚本、关键帧等平台生成文件在独立项目工作区，不会写进你的上传目录。</small></p>}
      <p className="muted">素材按当前分镜草案的 scenes[].assets 归类，目录结构参考「03_视觉设计」：每段列出本镜使用的真实素材与素材需求，未引用的文件放在下方折叠区。平台只展示 FFprobe/FFmpeg 客观信息，你可以手动补充说明。</p>
      {sceneAssetGroups.map(({scene,index,assets,folder})=><article key={scene.id} className="storyboard-folder">
       <header><div><span className="folder-icon">📁</span><strong>{folder}</strong><small>{scene.id}{scene.durationSeconds?` · ${scene.durationSeconds}s`:''} · {scene.purpose}</small></div><span className="badge">{assets.length} 个素材</span></header>
@@ -208,7 +184,7 @@ export function CreativeAnalysis({project,action,capabilities}:{project:any;acti
      </details>}
      {!allAssets.length&&<p className="muted">还没有素材。</p>}
     </section>}
-    {tab==='needs'&&<AssetNeeds project={project} plan={plan} needs={needs} onChanged={refresh} onError={setError}/>}
+    {tab==='needs'&&<AssetNeeds project={project} plan={plan} needs={needs} assets={allAssets} onChanged={refresh} onError={setError}/>}
    </main>
    <aside className="analysis-review">
     <section className="panel sticky">
@@ -248,6 +224,7 @@ function ManualSupplement({project,needs,onChanged,onError}:{project:any;needs:a
  };
  return <section className="panel"><span className="eyebrow">MANUAL</span><h3>手动补充素材</h3>
   <p className="muted">无法下载或生成的素材（私有页面截图、补拍照片）可以在这里上传；授权状态记为“自有素材”，由你负责使用权限。</p>
+  {project.uploadDir&&<p className="upload-dir-banner compact">保存位置：<code>{project.uploadDir}/found/manual/</code></p>}
   <label className="field-label">关联素材需求<select value={need} onChange={e=>setNeed(e.target.value)}><option value="">不关联</option>{needs.filter((item:any)=>['to_retrieve','to_generate','unavailable'].includes(item.status)).map((item:any)=><option key={item.id} value={item.id}>{item.id} · {item.description}</option>)}</select></label>
   <input type="file" multiple onChange={e=>setFiles(Array.from(e.target.files||[]))}/>
   {files.length>0&&<small className="muted">待上传：{files.map(file=>file.name).join('、')}</small>}

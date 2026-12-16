@@ -92,6 +92,21 @@ test('手动补充文件通过检查后成为已分析素材',async t=>{
  // The original manual staging file stays put; the analyzed copy lives under 补充/.
  assert.ok((await readFile(path.join(root,'p1','_manual','补充图.png'))).length>0);
 });
+test('补充素材确认后落在所选上传目录的 found/ 下，并保留素材相对路径前缀',async t=>{
+ const root=await temp(t);
+ const uploads=path.join(root,'uploads');
+ const manual=path.join(uploads,'video-001','_manual');
+ await mkdir(manual,{recursive:true});
+ await writeFile(path.join(manual,'架构图.png'),'png bytes');
+ const project={id:'p1',sourceFolder:'video-001'};
+ const provider=new ManualAssetProvider({uploadsRoot:uploads,getProject:id=>id==='p1'?project:null});
+ const candidates=await provider.search({q:'架构',projectId:'p1'});
+ const record=await provider.acquire(candidates[0],{projectId:'p1',project,needId:'n1',uploadsRoot:uploads});
+ assert.equal(record.relativePath,'video-001/found/manual/架构图.png');
+ assert.equal(record.path,path.join(uploads,'video-001','found','manual','架构图.png'));
+ assert.equal(await readFile(path.join(uploads,'video-001','found','manual','架构图.png'),'utf8'),'png bytes');
+});
+
 test('用户上传补充素材不会声称由平台截图',async t=>{
  const root=await temp(t);
  await mkdir(path.join(root,'p1','_manual'),{recursive:true});

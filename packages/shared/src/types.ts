@@ -23,12 +23,47 @@ export interface AssetNeed {
   acquiredAssetId?:string;
 }
 export interface PlanSentence {text:string;startSeconds?:number;endSeconds?:number;sceneId?:string}
+/** What should appear on screen besides the spoken narration. Skills may add
+ *  their own extra fields on paragraphs; these are the baseline content slots. */
+export interface ScriptOnScreen {
+  prompts?: string | string[];
+  keywords?: string | string[];
+  text?: string | string[];
+  notes?: string;
+  [key: string]: unknown;
+}
+/** A real material path with an optional source clip range. No asset IDs or
+ *  relational model: scripts only reference the existing manifest paths. */
+export interface ScriptMaterial {
+  path: string;
+  startSeconds?: number;
+  endSeconds?: number;
+  note?: string;
+  [key: string]: unknown;
+}
+/** A semantic paragraph of the creative script. */
+export interface ScriptParagraph {
+  id?: string;
+  narration: string;
+  startSeconds?: number;
+  endSeconds?: number;
+  sceneId?: string;
+  onScreen?: ScriptOnScreen;
+  visualIntent?: string;
+  materials?: (string | ScriptMaterial)[];
+  questions?: string[];
+  notes?: string;
+  [key: string]: unknown;
+}
 export interface PlanScript {
-  source?:string;
-  format?:string;
-  text?:string;
-  sentences?:PlanSentence[];
-  notes?:string;
+  source?: string;
+  format?: string;
+  text?: string;
+  sentences?: PlanSentence[];
+  paragraphs?: ScriptParagraph[];
+  questions?: string[];
+  notes?: string;
+  [key: string]: unknown;
 }
 export interface CreativePlan {
   schemaVersion:2;
@@ -53,7 +88,7 @@ export interface VideoPlan {
   openQuestions?:string[];
 }
 export type AnyPlan = VideoPlan | CreativePlan;
-export interface VideoTask {id:string;stage:Stage;sceneId?:string;targetSceneId?:string;focusScene?:VideoScene;skillId?:string;brief:string;assets:string[];approvedPlan?:AnyPlan;approvedStoryboard?:Storyboard;feedback:{stage:Stage;text:string;at:string;sceneId?:string|null;visualNotes?:string;assets?:string[]}[];model?:string;assetManifest?:AssetManifest;skillManifest?:SkillManifest;preset?:ProductionPreset;planTemplate?:string}
+export interface VideoTask {id:string;stage:Stage;sceneId?:string;targetSceneId?:string;focusScene?:VideoScene;skillId?:string;brief:string;assets:string[];approvedPlan?:AnyPlan;approvedStoryboard?:Storyboard;script?:PlanScript|null;feedback:{stage:Stage;text:string;at:string;sceneId?:string|null;visualNotes?:string;assets?:string[]}[];model?:string;assetManifest?:AssetManifest;skillManifest?:SkillManifest;preset?:ProductionPreset;planTemplate?:string}
 export interface AgentResult {workDir:string;summary?:string;interaction?:Partial<AgentInteraction>;sessionId?:string}
 export interface ExecutionContext {cwd:string;prompt:string;signal:AbortSignal;onLog:(text:string)=>void;readDirs?:string[]}
 export interface AgentAdapter {id:string;check():Promise<unknown>;execute(task:VideoTask,context:ExecutionContext):Promise<AgentResult>}

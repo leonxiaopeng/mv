@@ -22,3 +22,13 @@ test('工作目录内的符号链接镜像视为 Skill 工程内部结构，不�
  await symlink('/etc/hosts',path.join(root,'public/assets/outside.txt'));
  await assert.rejects(collector.collect(root,'storyboard'),/符号链接/);
 });
+
+test('平台注入文件和任务日志不进入产物清单与审批哈希',async t=>{
+ const {root,collector}=await fixture(t);
+ for(const name of ['approved-storyboard.json','approved-plan.json','creative-plan.json','creative-script.json','agent-transcript.log','asset-finder.mjs','.asset-finder.json','found-assets.json'])await writeFile(path.join(root,name),'{}');
+ const result=await collector.collect(root,'storyboard');
+ const paths=result.artifacts.map(item=>item.path);
+ for(const name of ['approved-storyboard.json','approved-plan.json','creative-plan.json','creative-script.json','agent-transcript.log','asset-finder.mjs','.asset-finder.json','found-assets.json'])assert.ok(!paths.includes(name),name);
+ await writeFile(path.join(root,'approved-storyboard.json'),'{"changed":true}');
+ await collector.verify(result);
+});

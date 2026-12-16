@@ -44,7 +44,8 @@ test('平台把 Agent 检索到的素材收录进当前项目独立的素材清�
  assert.equal(project.assets[0].relativePath,relative);
  assert.equal(project.assetNeeds[0].status,'existing');
  assert.equal(project.assetNeeds[0].matchedAssetId,record.id);
- await access(path.join(uploadsRoot,projectId,...relative.split('/')));
+ await access(path.join(uploadsRoot,...relative.split('/')));
+ assert.equal(record.path,path.join(uploadsRoot,...relative.split('/')));
  const again=await ingestFoundAssets({project,cwd,projectDir,uploadsRoot});
  assert.equal(again.length,0);
 });

@@ -8,7 +8,8 @@ const providerKinds:Record<string,string>={image:'image',video:'video',webpage:'
 // The gap list: every need the plan declared, with real provider search and
 // acquisition. A need stays "to_retrieve" until a real file was analyzed; the
 // UI never shows a candidate as if it were already in the project.
-export function AssetNeeds({project,plan,needs,onChanged,onError}:{project:any;plan:any;needs:any[];onChanged:()=>void;onError:(e:any)=>void}){
+const assetLocation=(project:any,asset:any)=>{const base=String(project?.uploadDir||'').replace(/\/+$/,'');if(!base)return asset?.relativePath||'';let rel=String(asset?.relativePath||'');const prefix=project?.sourceFolder?String(project.sourceFolder).replace(/\/+$/,'')+'/':'';if(prefix&&rel.startsWith(prefix))rel=rel.slice(prefix.length);return base+'/'+rel};
+export function AssetNeeds({project,plan,needs,assets=[],onChanged,onError}:{project:any;plan:any;needs:any[];assets?:any[];onChanged:()=>void;onError:(e:any)=>void}){
  const [active,setActive]=useState<string|null>(null);
  const [query,setQuery]=useState('');
  const [provider,setProvider]=useState('openverse');
@@ -35,16 +36,18 @@ export function AssetNeeds({project,plan,needs,onChanged,onError}:{project:any;p
  return <section className="panel">
   <h3>素材需求与缺口</h3>
   <p className="muted">每条需求都标了状态。“待检索/待生成/无法满足”在制作时会被明确说明，不会被当成已完成文件。</p>
+  {project.uploadDir&&<p className="upload-dir-banner">确认/检索到的素材会直接保存到用户上传目录：<code>{project.uploadDir}</code><small className="muted">新增素材按来源放入该目录的 found/ 子目录，并立即出现在素材清单与分镜素材中。</small></p>}
   <div className="need-list">
-   {needs.map((need:any)=><article key={need.id} className={'need-row status-'+need.status}>
+   {needs.map((need:any)=>{const asset=assets.find((item:any)=>item.id===need.acquiredAssetId||item.id===need.matchedAssetId);const src=asset?.type==='image'?`/asset-input/${project.id}?path=${encodeURIComponent(asset.relativePath)}`:null;return <article key={need.id} className={'need-row status-'+need.status}>
     <header><span className={'badge '+need.status}>{statusLabels[need.status]||need.status}</span><strong>{need.id}</strong><span>{kindLabels[need.kind]||need.kind}</span><small className="muted">镜头 {need.scenes.join('、')}</small></header>
     <p>{need.description}</p>
     <p className="muted">{need.purpose}</p>
+    {asset&&<div className="need-asset-preview">{src&&<img src={src} alt={asset.metadata?.title||asset.relativePath}/>}<div><strong>已出现在项目上传目录：{asset.relativePath}</strong><small className="muted">{assetLocation(project,asset)}</small></div></div>}
     {need.licenseNote&&<p className="muted">授权：{need.licenseNote}</p>}
     {need.providerHints?.length?<p className="muted">允许来源：{need.providerHints.join('、')}</p>:null}
     {need.gap&&<p className="fail">{need.gap}</p>}
     {need.status!=='existing'&&<button className="secondary" onClick={()=>select(need)}>为该需求检索素材</button>}
-   </article>)}
+   </article>})}
   </div>
   {active&&<section className="provider-search">
    <div className="asset-manager-head"><div><span className="eyebrow">ASSET PROVIDER</span><h3>检索素材 · {active}</h3></div><button className="link" onClick={()=>{setActive(null);setCandidates([])}}>关闭</button></div>

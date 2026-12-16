@@ -1,12 +1,13 @@
 import {randomUUID} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
-import {mkdir,cp,writeFile,readFile,rm} from 'node:fs/promises';
+import {mkdir,cp,writeFile,readFile,rm,lstat,readlink,symlink} from 'node:fs/promises';
 import path from 'node:path';
-import {existsSync,realpathSync,statSync} from 'node:fs';
+import {existsSync,realpathSync,statSync,readdirSync,readFileSync} from 'node:fs';
 import {fileHash,safeFile} from '../artifacts/collector.ts';
 import {run} from '../agents/process.ts';
 import {relativeAssetPath} from '../../../../packages/shared/src/assets.ts';
-import {assert,hash,validateCreativePlan,validatePlan,verifySkillSources} from '../../../../packages/shared/src/contracts.ts';
+import {assert,hash,validateCreativePlan,validatePlan,validateScript,mergeLockedNarration,scriptNarrationChanged,verifySkillSources} from '../../../../packages/shared/src/contracts.ts';
+import {hasRecordedNarration} from './script.ts';
 import {observedReads} from '../agents/reads.ts';
 import {assetCoverageWarnings,motionCoverage,planCoverageWarnings,sameOtherScenes,isApproved} from './guards.ts';
 import {setState,statusForStage} from './transitions.ts';
@@ -15,7 +16,7 @@ import {buildTimelineProject} from '../artifacts/timeline.ts';
 import {preparePlanStyleFrames,ensureStoryboardKeyframes} from '../artifacts/style-frames.ts';
 import {watchQaImages} from '../artifacts/qa-images.ts';
 import {findStyleOption,referenceStyleFromImage} from '../artifacts/style-options.ts';
-import {syncProjectWorkspace} from '../artifacts/workspace.ts';
+import {workspaceFolderName,syncProjectWorkspace} from '../artifacts/workspace.ts';
 import {writeMotionRegistry} from '../artifacts/motion-registry.ts';
 import {analyzeAssets,mergePlanInferences} from '../assets/analyzer.ts';
 import {planCapabilities} from '../skills/capability-planner.ts';
@@ -30,14 +31,77 @@ import {ingestFoundAssets} from './found-assets.ts';
 const creativeStages=['plan','keyframes','storyboard','production'];
 const qaHelperPath=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../../../../scripts/qa-image-thumb.mjs');
 const assetFinderPath=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../../../../scripts/asset-finder.mjs');
+const interactionAnswerLabels=(item:any,answer:any)=>{const values=Array.isArray(answer)?answer:[answer];return values.map((value:any)=>item?.options?.find((option:any)=>option.value===value)?.label||String(value))};
+const findParagraphIndex=(script:any,target:any)=>{
+ const paragraphs=Array.isArray(script?.paragraphs)?script.paragraphs:[];
+ let index=Number(target?.index);
+ if(Number.isInteger(index)&&index>=0&&index<paragraphs.length){
+  const current=paragraphs[index];
+  if((!target?.id||!current?.id||current.id===target.id)&&(!target?.sceneId||!current?.sceneId||current.sceneId===target.sceneId))return index;
+ }
+ index=paragraphs.findIndex((item:any,at:number)=>(target?.id&&item?.id===target.id)||(!target?.id&&target?.sceneId&&item?.sceneId===target.sceneId));
+ if(index<0&&Number.isInteger(Number(target?.index))&&Number(target.index)>=0&&Number(target.index)<paragraphs.length)return Number(target.index);
+ return -1;
+};
+const scopeScriptParagraph=(previous:any,incoming:any,target:any)=>{
+ assert(previous&&Array.isArray(previous.paragraphs)&&previous.paragraphs.length,'还没有可修改的创作脚本');
+ const index=findParagraphIndex(previous,target);
+ assert(index>=0,'目标段落不存在或已变化，请刷新页面后重试');
+ const before=previous.paragraphs[index];
+ const candidates=Array.isArray(incoming?.paragraphs)?incoming.paragraphs:[];
+ let after=candidates.find((item:any)=>item&&typeof item==='object'&&((before.id&&item.id===before.id)||(before.sceneId&&item.sceneId===before.sceneId)));
+ if(!after&&candidates[index]&&typeof candidates[index]==='object')after=candidates[index];
+ assert(after,'Agent 没有返回目标段落的修改');
+ const scoped=JSON.parse(JSON.stringify(previous));
+ scoped.paragraphs[index]={...before,...after};
+ return scoped;
+};
 const presetNeedsMotion=(presetId:string)=>{try{return Boolean(assertPreset(presetId).motionSkillId)}catch{return false}};
 const customReport=(skill:any)=>({presetId:'custom',skillId:skill?.id||'custom',available:true,checks:[{id:'custom-config',ok:true,detail:'项目使用自定义 Skill 配置，不套用内置制作预设'}],generatedAt:new Date().toISOString()});
+// Every tool call re-sends accumulated history to the model. Large terminal
+// dumps and base64 images dominate context, so keep them out of the session.
+const outputDiscipline=`\n【减少上下文膨胀】不要在终端打印或回显完整 asset-manifest.json、全量素材清单、完整 Skill 文档或大段 JSON；用脚本过滤后只输出当前决策需要的少量条目。不要读取或输出原始大图/base64；查看图片优先用已有缩略图/关键帧，并控制在必要数量。能合并的只读检查请一次完成，避免反复往返。`;
 
 export class Workflow {
  store:any;root:string;uploadsRoot:string;providers:any;agents:any;skills:any;editors:any;renderer:any;prepareWorkspace:any;defaults:any;artifacts:any;library:any;busy=false;current:any;abort:any;
  constructor({store,root,agents,skills,editors={},renderer,artifacts={},prepareWorkspace=async(cwd:string)=>{},defaults=null,uploadsRoot=path.resolve(root,'../data/uploads'),providers=null,library=null}){
   Object.assign(this,{store,root,uploadsRoot,agents,skills,editors,renderer,artifacts,prepareWorkspace,defaults,providers,library});
   this.busy=false;
+ }
+ // Project artifacts and the shared Agent workdir live under projects/<id>
+ // (as documented in AGENTS.md). The user's uploaded folder stays clean under
+ // data/uploads/<sourceFolder>: only user files and confirmed/accepted material
+ // are written there; plans, scripts, previews and Agent scratch files never
+ // pollute the upload directory.
+ projectDirFor(project:any){
+  return path.join(this.root,project.id);
+ }
+ // Expose the project's real assets under <workdir>/public/assets/... for the
+ // Agent and Remotion. The workdir is a separate project workspace, so files are
+ // copied once per stage (not per job snapshot) from the uploaded folder and
+ // from confirmed/found materials that the platform placed there.
+ async prepareAgentAssets(project:any,cwd:string){
+  const assetsDir=path.join(cwd,'public','assets');
+  await mkdir(assetsDir,{recursive:true});
+  for(const asset of project?.assets||[]){
+   if(!asset?.path)continue;
+   const relative=relativeAssetPath(asset);
+   const target=path.join(assetsDir,...relative.split('/'));
+   const source=path.resolve(asset.path);
+   if(path.resolve(target)===source)continue;
+   await rm(target,{recursive:true,force:true});
+   await mkdir(path.dirname(target),{recursive:true});
+   await cp(source,target);
+  }
+  for(const reference of project?.styleReferences||[]){
+   if(!reference?.path)continue;
+   const target=path.join(assetsDir,...reference.relativePath.split('/'));
+   const source=path.resolve(reference.path);
+   if(path.resolve(target)===source)continue;
+   await rm(target,{recursive:true,force:true});
+   await mkdir(path.dirname(target),{recursive:true});
+   await cp(source,target);
+  }
  }
  create(input){
   assert(typeof input.title==='string'&&input.title.trim(),'请填写项目名称');
@@ -93,6 +157,7 @@ export class Workflow {
    assets:(input.assets||[]).map(asset=>({...asset,origin:'user_initial'})),
    styleReferences,
    sourceFolder:input.sourceFolder||null,config,
+   script:null,scriptUpdatedAt:null,
    status:'CREATED',revisions:{},approvals:[],feedback:[],assetNeeds:[],checkpoints:{},
    createdAt:new Date().toISOString(),
   });
@@ -100,7 +165,7 @@ export class Workflow {
  enqueue(project,stage,extra:any={}){
   assert(!this.store.jobs(project.id).some((job:any)=>['queued','running'].includes(job.status)),'已有任务正在执行');
   const job=this.store.job({id:randomUUID(),project:project.id,stage,...extra,status:'queued',createdAt:new Date().toISOString()});
-  project.status=statusForStage[stage]||project.status;
+  if(stage!=='review-repair')project.status=statusForStage[stage]||project.status;
   project.error=null;
   this.store.save(project);
   return job;
@@ -198,7 +263,25 @@ export class Workflow {
  }
  retry(id){return this.store.transaction(()=>{const project=this.store.get(id);assert(project.status==='FAILED','只有失败任务可以重试');const failed=this.store.jobs(id).filter((job:any)=>job.status==='failed').at(-1);assert(this.store.jobs(id).filter((job:any)=>job.stage===project.failedStage&&job.resumeFromJobId).length<2,'同一阶段已达到重试上限');const extra={...(failed?.sceneId?{sceneId:failed.sceneId,repairOnly:failed.repairOnly}:failed?.targetSceneId?{targetSceneId:failed.targetSceneId}:{}),...(failed?.clarifyDone?{clarifyDone:true}:{})};return this.enqueue(project,project.failedStage,{...extra,...(failed?{resumeFromJobId:failed.id,resumeError:failed.error}:{})})})}
  postMessage(id,text){return this.store.transaction(()=>{const project=this.store.get(id);assert(typeof text==='string'&&text.trim(),'消息不能为空');const value=this.store.message({id:randomUUID(),projectId:id,taskId:this.current?.project===id?this.current.id:null,role:'user',text:text.trim(),status:'queued',createdAt:new Date().toISOString()});if(!this.store.jobs(id).some((job:any)=>['queued','running','waiting'].includes(job.status)))this.enqueue(project,'conversation',{previousStatus:project.status});return value})}
- answerInteraction(id,interactionId,version,answer){return this.store.transaction(()=>{const project=this.store.get(id),item=this.store.getInteraction(interactionId);assert(item&&item.projectId===id,'交互请求不存在');assert(item.status==='pending'&&item.version===version,'问题已回答或版本已变化，请刷新页面');const job=this.store.jobs(id).find((entry:any)=>entry.id===item.taskId);assert(job?.status==='waiting'&&project.status==='WAITING_INPUT','对应任务已失效，请刷新页面');assert(typeof answer==='string'||Array.isArray(answer),'回答格式无效');const values=Array.isArray(answer)?answer:[answer];assert(values.length>0&&values.every(v=>typeof v==='string'&&v.trim()),'回答不能为空');if(item.type==='choice')assert(values.every(v=>item.options?.some((option:any)=>option.value===v))&&(!item.multiple||values.length>0)&&(item.multiple||values.length===1),'选项无效');if(item.type==='approval')assert(values.length===1&&['approve','reject'].includes(values[0]),'审核回答必须为 approve 或 reject');item.status='answered';item.answer=answer;item.updatedAt=new Date().toISOString();this.store.interaction(item);const answerText=item.platform==='material-strategy'?values.map(value=>item.options?.find((option:any)=>option.value===value)?.label||value).join('；'):values.join('、');this.store.message({id:randomUUID(),projectId:id,taskId:job.id,interactionId,role:'user',text:answerText,createdAt:item.updatedAt});if(item.platform==='material-strategy'){const mode=values[0];project.materialStrategy={mode,label:item.options?.find((option:any)=>option.value===mode)?.label||mode,answer:mode,interactionId,at:item.updatedAt}}job.status='completed';this.store.job(job);project.status=job.previousStatus||project.status;this.store.save(project);return this.enqueue(project,job.stage,{sceneId:job.sceneId,targetSceneId:job.targetSceneId,repairOnly:job.repairOnly,clarifyDone:job.clarifyDone,previousStatus:job.previousStatus,resumeFromJobId:job.id,interactionAnswer:{interactionId,answer},sessionId:job.sessionId})})}
+ postScriptParagraph(id:string,{index,paragraphId,sceneId,instruction}:{index:number;paragraphId?:string;sceneId?:string;instruction:string}){
+  return this.store.transaction(()=>{
+   const project=this.store.get(id);
+   const script=this.scriptFor(project);
+   assert(script&&Array.isArray(script.paragraphs)&&script.paragraphs.length,'还没有可修改的创作脚本');
+   const idx=Number(index);
+   assert(Number.isInteger(idx)&&idx>=0&&idx<script.paragraphs.length,'要修改的段落不存在');
+   const paragraph:any=script.paragraphs[idx];
+   if(paragraphId&&paragraph.id&&paragraph.id!==paragraphId)throw new Error('段落内容已变化，请刷新后重试');
+   if(sceneId&&paragraph.sceneId&&paragraph.sceneId!==sceneId)throw new Error('段落关联镜头已变化，请刷新后重试');
+   const text=String(instruction||'').trim();
+   assert(text,'请输入这一段要如何修改');
+   const targetParagraph={index:idx,id:paragraph.id||null,sceneId:paragraph.sceneId||null,label:`段落 ${idx+1}${paragraph.sceneId?`（${paragraph.sceneId}）`:''}`};
+   const value=this.store.message({id:randomUUID(),projectId:id,taskId:this.current?.project===id?this.current.id:null,role:'user',text,targetParagraph,status:'queued',createdAt:new Date().toISOString()});
+   if(!this.store.jobs(id).some((job:any)=>['queued','running','waiting'].includes(job.status)))this.enqueue(project,'conversation',{previousStatus:project.status});
+   return value;
+  });
+ }
+ answerInteraction(id,interactionId,version,answer){return this.store.transaction(()=>{const project=this.store.get(id),item=this.store.getInteraction(interactionId);assert(item&&item.projectId===id,'交互请求不存在');assert(item.status==='pending'&&item.version===version,'问题已回答或版本已变化，请刷新页面');const job=this.store.jobs(id).find((entry:any)=>entry.id===item.taskId);assert(job?.status==='waiting'&&project.status==='WAITING_INPUT','对应任务已失效，请刷新页面');assert(typeof answer==='string'||Array.isArray(answer),'回答格式无效');const values=Array.isArray(answer)?answer:[answer];assert(values.length>0&&values.every(v=>typeof v==='string'&&v.trim()),'回答不能为空');if(item.type==='choice')assert(values.every(v=>item.options?.some((option:any)=>option.value===v))&&(!item.multiple||values.length>0)&&(item.multiple||values.length===1),'选项无效');if(item.type==='approval')assert(values.length===1&&['approve','reject'].includes(values[0]),'审核回答必须为 approve 或 reject');item.status='answered';item.answer=answer;item.updatedAt=new Date().toISOString();this.store.interaction(item);const answerLabels=interactionAnswerLabels(item,answer),answerText=answerLabels.join('；');this.store.message({id:randomUUID(),projectId:id,taskId:job.id,interactionId,role:'user',text:answerText,createdAt:item.updatedAt});if(item.platform==='material-strategy'){const mode=values[0];project.materialStrategy={mode,label:item.options?.find((option:any)=>option.value===mode)?.label||mode,answer:mode,interactionId,at:item.updatedAt}}job.status='completed';this.store.job(job);project.status=job.previousStatus||project.status;this.store.save(project);return this.enqueue(project,job.stage,{sceneId:job.sceneId,targetSceneId:job.targetSceneId,repairOnly:job.repairOnly,clarifyDone:job.clarifyDone,previousStatus:job.previousStatus,resumeFromJobId:job.id,interactionAnswer:{interactionId,answer,question:item.question,type:item.type,options:item.options||[],answerLabels,answerText},sessionId:job.sessionId})})}
  editorFor(project:any){return Object.values(this.editors).find((editor:any)=>editor.forSkills?.includes(project.config?.production?.skill)) as any}
  saveEditor(id:string,editor:any,token:string,project:any){
   return this.store.transaction(()=>{
@@ -230,18 +313,371 @@ export class Workflow {
   const editor=this.editorFor(project);
   if(editor?.close)await editor.close(id);
   this.store.delete(id);
-  const directory=path.resolve(this.root,id),root=path.resolve(this.root);
+  // Delete only the project's generated workspace under projects/<id>. The
+  // user's uploaded/source folder under data/uploads is never removed.
+  const directory=path.resolve(this.projectDirFor(project)),root=path.resolve(this.root);
   assert(directory.startsWith(root+path.sep),'项目目录越界');
   await rm(directory,{recursive:true,force:true});
   return {ok:true,id};
  }
+ // —— 动态创作脚本 ——
+ // The script is one live document shared by planning, dialogue and every
+ // later stage. It is not a separate approval gate: pending plans bind the
+ // latest script by hash, while approved plans keep their snapshot and later
+ // stages receive the live script through project.script / creative-script.json.
+ scriptFor(project:any){return project.script||project.revisions?.plan?.plan?.script||null}
+ scriptState(project:any){const script=this.scriptFor(project);return {script,narrationLocked:hasRecordedNarration(project,script),updatedAt:project.scriptUpdatedAt||null}}
+ async writePlanFiles(projectDir:string,cwd:string|null,plan:any){
+  const text=JSON.stringify(plan,null,2);
+  await writeFile(path.join(projectDir,'creative-plan.json'),text);
+  await writeFile(path.join(projectDir,'plan.json'),text);
+  if(cwd&&existsSync(cwd)){await writeFile(path.join(cwd,'creative-plan.json'),text);await writeFile(path.join(cwd,'plan.json'),text)}
+ }
+ async persistScript(project:any,projectDir:string,script:any){
+  project.script=script;project.scriptUpdatedAt=new Date().toISOString();
+  await writeFile(path.join(projectDir,'creative-script.json'),JSON.stringify(script,null,2));
+  const revision=project.revisions?.plan;
+  // While the plan is still awaiting review, the approval hash must bind the
+  // latest script. An already approved plan snapshot is never silently edited.
+  if(revision&&project.checkpoints?.plan?.status!=='approved'){
+   const plan={...revision.plan,script};
+   project.revisions.plan={...revision,plan,hash:hash(plan)};
+   await this.writePlanFiles(projectDir,revision.cwd||null,plan);
+  }
+ }
+ async editScript(id:string,incoming:any){
+  const project=this.store.get(id);
+  assert(!this.store.jobs(id).some((job:any)=>['queued','running'].includes(job.status)),'已有任务正在执行，请等待完成后再修改脚本');
+  const script=validateScript(JSON.parse(JSON.stringify(incoming??null)));
+  const previous=this.scriptFor(project);
+  if(previous&&hasRecordedNarration(project,previous)&&scriptNarrationChanged(previous,script)){
+   throw new Error('已有录音的真实口播内容需保留：不能修改口播原文与时间范围，可调整画面文字、关键词、素材匹配与表达建议');
+  }
+  const projectDir=this.projectDirFor(project);await mkdir(projectDir,{recursive:true});
+  await this.persistScript(project,projectDir,script);
+  this.store.save(project);
+  await this.syncWorkspace(projectDir,project,()=>{});
+  return {...this.scriptState(project),project};
+ }
+ async ingestStageScript(project:any,cwd:string,projectDir:string,onLog=(text:string)=>{},options:any={}){
+  const file=path.join(cwd,'creative-script.json');
+  if(!existsSync(file))return false;
+  let raw:any;
+  try{raw=JSON.parse(await readFile(file,'utf8'))}
+  catch(error:any){throw new Error('创作脚本 creative-script.json 不是有效 JSON：'+error.message)}
+  assert(raw&&typeof raw==='object'&&!Array.isArray(raw),'创作脚本必须是对象');
+  const previous=this.scriptFor(project);
+  let candidate=raw,preserved=false;
+  if(options.targetParagraph){
+   candidate=scopeScriptParagraph(previous,raw,options.targetParagraph);
+   onLog(`\n[创作脚本] 已按单段修改范围锁定其他段落：${options.targetParagraph.label||('段落 '+(Number(options.targetParagraph.index)+1))}\n`);
+  }
+  let next=candidate;
+  if(previous&&hasRecordedNarration(project,previous)){
+   const merged=mergeLockedNarration(previous,candidate);
+   next=merged.script;preserved=merged.changed;
+  }
+  validateScript(next);
+  if(hash(next)===hash(previous))return false;
+  await this.persistScript(project,projectDir,next);
+  this.store.save(project);
+  if(preserved)onLog('\n[创作脚本] 已保留已有录音的真实口播原文与时间范围，仅采纳视觉表达等修订。\n');
+  else onLog('\n[创作脚本] 已同步 Agent 更新后的创作脚本。\n');
+  return true;
+ }
  async syncWorkspace(projectDir:string,project:any,onLog=(text:string)=>{}){
   try{
    const info=await syncProjectWorkspace({projectDir,project});
-   project.workspace={folder:info.folder,path:info.relativePath,updatedAt:info.updatedAt};
+   const updatedAt=new Date().toISOString();
+   project.workspace={folder:info.folder,path:info.root,relativePath:info.relativePath,updatedAt};
    this.store.save(project);
-   return info;
-  }catch(error:any){onLog(`\n[工作区] 同步失败（不影响项目）：${error.message}\n`);return null}
+   return {...info,updatedAt};
+  }catch(error:any){
+   onLog(`\n[工作区] 同步失败（不影响项目）：${error.message}\n`);
+   const folder=workspaceFolderName(project),updatedAt=new Date().toISOString();
+   project.workspace={folder,path:projectDir,updatedAt};
+   this.store.save(project);
+   return {folder,root:projectDir,relativePath:projectDir,updatedAt};
+  }
+ }
+ // —— 审片台：圈注意见、交给本机 Codex 修复、单镜重渲与版本留存 ——
+ initReview(project:any){
+  project.review||={notes:[],versions:{},noteSeq:0};
+  project.review.notes||=[];
+  project.review.versions||={};
+  return project.review;
+ }
+ sanitizeReviewShapes(input:any){
+  const clamp01=(value:any)=>Math.max(0,Math.min(1,Number(value)));
+  if(!Array.isArray(input))return [];
+  return input.slice(0,200).flatMap((shape:any)=>{
+   const type=shape?.type==='free'?'pen':String(shape?.type||'');
+   if(!['ellipse','arrow','rect','pen'].includes(type))return [];
+   const points=Array.isArray(shape?.points)?shape.points.slice(0,4000).map((point:any)=>({x:clamp01(point?.x),y:clamp01(point?.y)})).filter((point:any)=>Number.isFinite(point.x)&&Number.isFinite(point.y)):[];
+   if(!points.length)return [];
+   return [{type,points}];
+  });
+ }
+ async createReviewNote(id:string,input:any={}){
+  const project=this.store.get(id),review=this.initReview(project);
+  const stage=input.stage||(project.revisions.production?'production':project.revisions.storyboard?'storyboard':'keyframes');
+  const revision=project.revisions[stage];
+  assert(revision?.artifact?.scenes,'当前阶段没有可审片产物');
+  const sceneId=String(input.sceneId||'');
+  const scene=revision.artifact.scenes.find((item:any)=>item.id===sceneId);
+  assert(scene,'所选镜头不存在');
+  const text=String(input.text||'').trim();
+  let imageData:Buffer|null=null,imageExt:string|null=null;
+  if(typeof input.markedImage==='string'&&input.markedImage){
+   const match=input.markedImage.match(/^data:image\/(png|jpeg|jpg);base64,([A-Za-z0-9+/=]+)$/);
+   assert(match,'审片标注图必须是 PNG 或 JPEG');
+   const buffer=Buffer.from(match[2],'base64');
+   assert(buffer.length>0&&buffer.length<=20*1024*1024,'审片标注图为空或超过 20MB');
+   const magic=buffer.subarray(0,8).toString('hex');
+   if(match[1]==='png'){assert(magic==='89504e470d0a1a0a','PNG 标注图格式无效');imageExt='png'}
+   else{assert(magic.startsWith('ffd8ff'),'JPEG 标注图格式无效');imageExt='jpg'}
+   imageData=buffer;
+  }
+  assert(text||imageData,'请填写审片意见或画圈注');
+  const fps=revision.artifact.fps||30;
+  const numericFrame=Number.isFinite(Number(input.frame))?Math.max(0,Math.round(Number(input.frame))):Number.isFinite(Number(input.timeSeconds))?Math.max(0,Math.round(Number(input.timeSeconds)*fps)):scene.startFrame;
+  const timeSeconds=Number.isFinite(Number(input.timeSeconds))?Math.max(0,Number(input.timeSeconds)):numericFrame/fps;
+  const noteId=`N${String((review.noteSeq||0)+1).padStart(3,'0')}`;
+  review.noteSeq=(review.noteSeq||0)+1;
+  let markedImage=null;
+  if(imageData){
+   markedImage=`review/notes/${noteId}/marked.${imageExt}`;
+   const file=path.join(this.projectDirFor(project),markedImage);
+   await mkdir(path.dirname(file),{recursive:true});await writeFile(file,imageData);
+  }
+  const now=new Date().toISOString();
+  const shapes=this.sanitizeReviewShapes(input.shapes);
+  const scope=input.scope==='global'?'global':'shot';
+  const status=input.status==='再改'?'再改':'待处理';
+  const note={id:noteId,sceneId,stage,text,frame:numericFrame,timeSeconds,markedImage,shapes,scope,status,owner:null,createdAt:now,updatedAt:now,versions:[],replies:[],log:[{at:now,stage:status==='再改'?'人工要求再改':'已创建审片意见',owner:'用户'}]};
+  review.notes.push(note);
+  this.store.save(project);
+  return note;
+ }
+ dispatchReviewNote(id:string,noteId:string){
+  return this.store.transaction(()=>{
+   const project=this.store.get(id),review=this.initReview(project);
+   const note=review.notes.find((item:any)=>item.id===noteId);
+   assert(note,'审片意见不存在');
+   assert(note.status!=='改中','这条意见正在由 Codex 修改');
+   assert(!this.store.jobs(id).some((job:any)=>['queued','running'].includes(job.status)),'已有任务正在执行，请等待完成后再交给 Codex');
+   const stage=note.stage,revision=project.revisions[stage];
+   assert(revision?.artifact?.scenes?.some((item:any)=>item.id===note.sceneId),'对应镜头产物已变化，请刷新页面');
+   const previousStatus=project.status;
+   delete project.outputJob;
+   if(stage==='storyboard'){
+    if(project.revisions.production){project.revisionHistory||=[];project.revisionHistory.push({stage:'production',revision:project.revisions.production});delete project.revisions.production}
+    this.invalidate(project,'storyboard');
+   }else this.invalidate(project,stage);
+   if(['COMPLETED','DELIVERY_REVIEW','PRODUCTION'].includes(project.status))project.status='REVISION_REQUIRED';
+   const job=this.enqueue(project,'review-repair',{noteId:note.id,sceneId:note.sceneId,reviewStage:stage,previousStatus});
+   const now=new Date().toISOString();
+   note.status='改中';note.owner='Codex';note.updatedAt=now;note.jobId=job.id;
+   note.log.push({at:now,stage:'交给本机 Codex，排队等待',owner:'Codex'});
+   this.store.save(project);
+   return note;
+  });
+ }
+ respondReviewNote(id:string,noteId:string,action:string,text=''){
+  return this.store.transaction(()=>{
+   const project=this.store.get(id),review=this.initReview(project),note=review.notes.find((item:any)=>item.id===noteId);
+   assert(note,'审片意见不存在');
+   assert(!this.store.jobs(id).some((job:any)=>['queued','running'].includes(job.status)),'有任务正在执行，请等待完成后再处理意见');
+   const now=new Date().toISOString();
+   const reply=String(text||'').trim();
+   if(reply)note.replies.push({from:'user',text:reply,at:now});
+   if(action==='approve'){
+    assert(['待看','待处理','再改'].includes(note.status),'当前意见状态不可通过');
+    note.status='通过';note.log.push({at:now,stage:'人工复核通过',owner:'用户'});
+    for(const version of review.versions[note.sceneId]||[])if(note.versions.includes(version.id)&&version.status==='待看')version.status='通过';
+   }else if(action==='reopen'){
+    assert(note.status!=='改中','正在修改中');
+    note.status='再改';note.log.push({at:now,stage:'人工要求再改',owner:'用户'});
+    review.shotStatus||={};review.shotStatus[note.sceneId]={status:'待改',at:now};
+   }else throw new Error('未知审片意见操作');
+   if(action==='approve'){
+    const unresolved=review.notes.some((item:any)=>item.sceneId===note.sceneId&&item.status!=='通过');
+    if(!unresolved){review.shotStatus||={};review.shotStatus[note.sceneId]={status:'通过',at:now}}
+   }
+   note.updatedAt=now;this.store.save(project);
+   return note;
+  });
+ }
+ setReviewShotStatus(id:string,sceneId:string,input:any={}){
+  return this.store.transaction(()=>{
+   const project=this.store.get(id),review=this.initReview(project);
+   assert(!this.store.jobs(id).some((job:any)=>['queued','running'].includes(job.status)),'有任务正在执行，请等待完成后再处理镜头状态');
+   const stage=input.stage||(project.revisions.production?'production':project.revisions.storyboard?'storyboard':'keyframes');
+   const revision=project.revisions[stage];
+   const scene=revision?.artifact?.scenes?.find((item:any)=>item.id===sceneId);
+   assert(scene,'所选镜头不存在');
+   const status=String(input.status||'');
+   assert(['通过','再改'].includes(status),'镜头审核状态只能为 通过 或 再改');
+   const now=new Date().toISOString();
+   review.shotStatus||={};
+   if(status==='通过'){
+    for(const note of review.notes){
+     if(note.sceneId!==sceneId||note.status==='改中')continue;
+     note.status='通过';note.updatedAt=now;note.log.push({at:now,stage:'镜头审核通过',owner:'用户'});
+    }
+    for(const version of review.versions[sceneId]||[])if(version.status==='待看')version.status='通过';
+    review.shotStatus[sceneId]={status:'通过',at:now};
+   }else{
+    const text=String(input.text||'').trim();
+    if(text){
+     const noteId=`N${String((review.noteSeq||0)+1).padStart(3,'0')}`;
+     review.noteSeq=(review.noteSeq||0)+1;
+     const fps=revision.artifact.fps||30;
+     const frame=Number.isFinite(Number(input.frame))?Math.max(0,Math.round(Number(input.frame))):scene.startFrame;
+     const timeSeconds=Number.isFinite(Number(input.timeSeconds))?Math.max(0,Number(input.timeSeconds)):frame/fps;
+     review.notes.push({id:noteId,sceneId,stage,text,frame,timeSeconds,markedImage:null,shapes:[],scope:'shot',status:'再改',owner:null,createdAt:now,updatedAt:now,versions:[],replies:[],log:[{at:now,stage:'人工要求再改',owner:'用户'}]});
+    }else{
+     for(const note of review.notes)if(note.sceneId===sceneId&&note.status==='待看')note.status='再改';
+    }
+    review.shotStatus[sceneId]={status:'待改',at:now};
+   }
+   this.store.save(project);
+   return {shotStatus:review.shotStatus,notes:review.notes};
+  });
+ }
+ reviewCodeFiles(cwd:string,sceneId:string){
+  const escaped=sceneId.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+  const re=new RegExp(`['"\`]${escaped}['"\`]|//\\s*${escaped}\\b|\\b${escaped}\\b`);
+  const skip=new Set(['node_modules','.git','public','previews','output','workspace','player','.studio','.studio-render','review','.runtime']);
+  const always=new Set(['storyboard.json','timeline.json','studio-artifacts.json']);
+  const out:any[]=[];
+  const walk=(relative:string)=>{
+   let entries:any[]=[];try{entries=readdirSync(path.join(cwd,relative),{withFileTypes:true})}catch{return}
+   for(const entry of entries){
+    if(skip.has(entry.name))continue;
+    const child=relative?path.join(relative,entry.name):entry.name;
+    if(entry.isDirectory()){walk(child);if(out.length>=40)return;continue}
+    if(!entry.isFile())continue;
+    const ext=path.extname(entry.name).toLowerCase();
+    if(!['.ts','.tsx','.js','.jsx','.cjs','.mjs','.json'].includes(ext))continue;
+    if(entry.name.includes('.bak-'))continue;
+    const full=path.join(cwd,child);
+    let text='';try{text=readFileSync(full,'utf8')}catch{continue}
+    if(always.has(entry.name)||re.test(text))out.push({path:child,absolute:full});
+    if(out.length>=40)return;
+   }
+  };
+  walk('');
+  return out;
+ }
+ async runReviewRepair(project:any,job:any,onLog:(text:string)=>void,projectDir:string){
+  const review=this.initReview(project);
+  const note=review.notes.find((item:any)=>item.id===job.noteId);
+  assert(note,'审片意见不存在');
+  const stage=job.reviewStage||note.stage;
+  const revision=project.revisions[stage];
+  assert(revision?.artifact?.scenes,'对应阶段产物已不存在');
+  const priorArtifact=revision.artifact;
+  const scene=priorArtifact.scenes.find((item:any)=>item.id===note.sceneId);
+  assert(scene,'审片镜头不存在');
+  const config=project.config[stage]||project.config.production||project.config.storyboard;
+  // This path is specifically the local, already-logged-in Codex CLI. If no
+  // codex adapter is configured we fail clearly instead of silently calling a
+  // different model API.
+  const reviewAgentId=config.reviewAgent||'codex';
+  const agent=this.agents[reviewAgentId];
+  assert(agent,reviewAgentId==='codex'?'未配置 Codex 执行器，无法把审片意见交给本机 Codex':'未配置审片返修执行器：'+reviewAgentId);
+  await agent.check();
+  const skill=this.skills[config.skill];
+  const cwd=projectDir;
+  const files=this.reviewCodeFiles(cwd,scene.id);
+  const images:string[]=[];
+  if(note.markedImage){const file=path.join(projectDir,note.markedImage);if(existsSync(file))images.push(file)}
+  const timing=`${(scene.startFrame/(priorArtifact.fps||30)).toFixed(2)}–${((scene.startFrame+scene.durationFrames)/(priorArtifact.fps||30)).toFixed(2)} 秒`;
+  const isTimeline=Boolean(priorArtifact.timeline);
+  const nowText=note.timeSeconds!==undefined?Number(note.timeSeconds).toFixed(2):'';
+  const replies=(note.replies||[]).map((reply:any)=>`- ${reply.from}: ${reply.text}`).join('\n');
+  const compactSceneDesign=(value:any)=>{const text=String(value||'').replace(/\s+/g,' ').trim();return text.length>140?text.slice(0,140)+'…':text};
+  const prompt=`你在修改一期视频中的一个镜头。用户在审片台提交了一条审片意见，你只按这条意见修改该镜头的工程代码/数据。
+## 审片意见
+- 编号 ${note.id}，镜头 ${scene.id}（${timing}），用户停在成片 ${nowText} 秒（第 ${note.frame??'?'} 帧）。
+- 意见原话：${note.text||'（用户只画了圈注，没有写字，请打开标注图判断哪里要改）'}
+${replies?`- 往返记录：\n${replies}\n`:''}- 这一镜的口播：${scene.narration||'（无口播）'}
+- 这一镜的画面设计：${compactSceneDesign(scene.design)||'（无）'}
+- 标注图：${images.length?images.join('、'):'（无）'}（图里的红圈/箭头是用户画的，不是画面内容）
+- 项目要求：${project.brief||''}
+- 当前渲染路径：${isTimeline?'共享时间轴引擎（数据来自 storyboard.json / timeline.json）':'Skill 原生 Remotion 工程'}
+## 相关工程文件
+- 项目工作目录：${cwd}
+- 检测到的相关文件：${files.length?files.map((file:any)=>file.path).join('、'):'（未自动找到，请只在这些数据文件中定位该镜：storyboard.json / timeline.json 或源码目录）'}
+## 要求
+1. 只修改镜头 ${scene.id} 相关的源码或数据；其他镜头的内容、顺序、时长与素材保持原样，不要改该镜的起止时间与时长。
+2. 禁止修改平台控制代码、数据库、审批记录、review/ 目录、预观看板与任务状态；只能写当前项目工作目录内的工程文件。
+3. 改之前把要动的文件复制一份成 <原文件名>.bak-${note.id}。
+4. 先看标注图（若有），按画面和意见定位问题；改完后不需要自己启动整片渲染，平台会自动只重渲这一镜交给用户复核。
+5. 如果工程是共享时间轴数据，保持 storyboard.json/timeline.json 的 schema 与镜头 id 一致；如果是 Remotion 源码，保持可构建。
+最后只回复一两句中文：改了什么（具体到文件或数值），有没有没做到的地方。`;
+  const task={id:job.id,stage:'review-repair',sceneId:scene.id,brief:project.brief,model:config.model,projectTitle:project.title,engine:isTimeline?'timeline':'native',note:{id:note.id,text:note.text,timeSeconds:note.timeSeconds,frame:note.frame},scene:{id:scene.id,narration:scene.narration,design:compactSceneDesign(scene.design)},images,script:this.scriptFor(project)};
+  note.log.push({at:new Date().toISOString(),stage:'Codex 改代码中',owner:'Codex'});
+  note.updatedAt=new Date().toISOString();
+  this.store.save(project);
+  onLog(`[审片返修] 交给本机审片执行器（${reviewAgentId}）：${note.id} · 镜头 ${scene.id} · ${note.text||'圈注'}\n`);
+  let agentResult;
+  try{agentResult=await agent.execute(task,{cwd,prompt,onLog,signal:this.abort.signal})}
+  catch(error:any){throw new Error('Codex 执行失败：'+error.message)}
+  const summary=String(agentResult?.summary||'').trim();
+  if(agentResult?.interaction)throw new Error('Codex 在单镜返修中请求用户交互，请把问题写成明确意见后重试');
+  if(summary){note.replies.push({from:'codex',text:summary,at:new Date().toISOString()});onLog(`[审片返修] Codex：${summary}\n`)}
+  const collector=this.artifacts[config.artifact];
+  const manifest=await collector.collect(cwd,stage).catch((error:any)=> {throw new Error('Codex 修改后产物无法读取：'+error.message)});
+  manifest.adapterId=config.artifact;
+  const artifact=manifest.storyboard;
+  if(!artifact.narrationAsset&&project.revisions.plan?.plan?.understanding?.narrationAsset)artifact.narrationAsset=project.revisions.plan.plan.understanding.narrationAsset;
+  if(manifest.engine==='timeline'){
+   const timelineProject=await buildTimelineProject({cwd,storyboard:artifact,assetManifest:project.assetManifest}).catch((error:any)=>{throw new Error('Codex 修改后的时间轴编译失败：'+error.message)});
+   artifact.timeline=timelineProject.timeline;artifact.renderEngine='timeline';artifact.timelineWarnings=timelineProject.warnings;artifact.placeholderScenes=timelineProject.placeholderScenes;
+  }else artifact.renderEngine='native';
+  if(typeof skill?.validateOutput==='function')skill.validateOutput(artifact,stage);
+  try{sameOtherScenes(artifact,priorArtifact,scene.id)}
+  catch(error:any){throw new Error(error.message+'。单镜返修只能修改指定镜头，其他已批准镜头必须保持原样')}
+  const afterScene=artifact.scenes.find((item:any)=>item.id===scene.id);
+  assert(afterScene,'单镜返修后镜头消失：'+scene.id);
+  assert(afterScene.startFrame===scene.startFrame&&afterScene.durationFrames===scene.durationFrames,'单镜返修不得修改该镜的起止时间与时长');
+  if(priorArtifact.timeline){
+   assert(artifact.timeline,'单镜返修后时间轴产物缺失');
+   const beforeScenes=priorArtifact.timeline.scenes,afterScenes=artifact.timeline.scenes;
+   assert(beforeScenes.length===afterScenes.length&&beforeScenes.every((item:any,index:number)=>item.id===afterScenes[index]?.id),'单镜返修不得新增、删除或重排时间轴镜头');
+   for(const item of beforeScenes)if(item.id!==scene.id){const changed=afterScenes.find((next:any)=>next.id===item.id);assert(changed&&hash(item)===hash(changed),'单镜返修意外修改了其他镜头的画面数据：'+item.id)}
+  }
+  const versions=review.versions[scene.id]||(review.versions[scene.id]=[]);
+  const versionNumber=versions.length+1;
+  const versionId=`V${String(versionNumber).padStart(3,'0')}`;
+  const safeScene=scene.id.replace(/[^a-zA-Z0-9._-]/g,'_');
+  const clipRelative=`review/versions/${safeScene}/${versionId}.mp4`;
+  const clipFile=path.join(projectDir,clipRelative);
+  await mkdir(path.dirname(clipFile),{recursive:true});
+  assert(typeof this.renderer.renderScene==='function','当前渲染器不支持单镜重渲');
+  onLog(`[审片返修] 只重渲镜头 ${scene.id} → ${clipRelative}\n`);
+  await this.renderer.renderScene(cwd,artifact,clipFile,{sceneId:scene.id,quality:'preview'});
+  if(this.abort.signal.aborted)throw new Error('用户取消');
+  const newJobId=`${revision.jobId}-${versionId}`;
+  const oldPreview=path.join(projectDir,'previews',revision.jobId+'.mp4');
+  await cp(oldPreview,path.join(projectDir,'previews',newJobId+'.mp4')).catch(()=>{});
+  const newRevision={...revision,artifactManifest:manifest,artifact,cwd,jobId:newJobId,hash:await this.fingerprint(cwd,artifact,manifest),createdAt:new Date().toISOString(),previewStale:true,reviewRepair:{noteId:note.id,sceneId:scene.id,versionId,clipFile:clipRelative,at:new Date().toISOString()}};
+  project.revisionHistory||=[];project.revisionHistory.push({stage,revision});
+  project.revisions[stage]=newRevision;
+  await writeFile(path.join(projectDir,'.studio',`review-repair-${note.id}-${versionId}.json`),JSON.stringify({note,versionId,clipFile:clipRelative,revisionHash:newRevision.hash},null,2));
+  const versionRecord={id:versionId,version:versionNumber,noteId:note.id,sceneId:scene.id,file:clipRelative,revisionJobId:newJobId,jobId:job.id,artifactHash:newRevision.hash,sceneHash:hash(afterScene),startFrame:afterScene.startFrame,durationFrames:afterScene.durationFrames,fps:artifact.fps,width:artifact.width,height:artifact.height,createdAt:new Date().toISOString(),status:'待看',noteText:note.text,timeSeconds:note.timeSeconds,frame:note.frame,markedImage:note.markedImage||null,summary};
+  versions.push(versionRecord);
+  const doneAt=new Date().toISOString();
+  note.status='待看';note.updatedAt=doneAt;note.versions.push(versionId);
+  note.log.push({at:doneAt,stage:`已只重渲该镜 ${versionId}，等待人工复核`,owner:'Codex'});
+  this.invalidate(project,stage);
+  delete project.outputJob;
+  if(stage==='storyboard'){this.openCheckpoint(project,'storyboard');setState(project,'PRODUCTION',x=>this.store.save(x))}
+  else{this.openCheckpoint(project,'delivery');setState(project,'DELIVERY_REVIEW',x=>this.store.save(x))}
+  await this.syncWorkspace(projectDir,project,onLog);
+  job.reviewResult={noteId:note.id,sceneId:scene.id,versionId,clipFile:clipRelative,revisionJobId:newJobId};
  }
  async tick(){
   if(this.busy)return;
@@ -251,11 +687,28 @@ export class Workflow {
   try{
    job.status='running';this.store.job(job);
    const project=this.store.get(job.project);
-   const projectDir=path.join(this.root,project.id);
-   for(const dir of ['assets','scenes','previews','output','keyframes'])await mkdir(path.join(projectDir,dir),{recursive:true});
-   const cwd=path.join(projectDir,'scenes',job.id);
-   await rm(cwd,{recursive:true,force:true});await mkdir(cwd,{recursive:true});
-   const resumeDir=job.resumeFromJobId?path.join(projectDir,'scenes',job.resumeFromJobId):null;
+   // One shared project workspace per project (projects/<id>), not a separate
+   // snapshot per job. The uploaded folder remains untouched under data/uploads.
+   const projectDir=this.projectDirFor(project);
+   const cwd=projectDir;
+   const metaDir=path.join(projectDir,'.studio');
+   await mkdir(cwd,{recursive:true});
+   for(const dir of ['previews','output','keyframes',path.join('.studio')])await mkdir(path.join(projectDir,dir),{recursive:true});
+   await this.prepareAgentAssets(project,cwd);
+   const resumeDir=null;
+   const copyPreviousArtifact=async(sourceRoot:string,item:any)=>{
+    const source=path.join(sourceRoot,item.path),target=path.join(cwd,item.path);
+    if(item.path.startsWith('public/assets/'))return;
+    if(path.resolve(source)===path.resolve(target))return;
+    if(!existsSync(source)){onLog(`\n[恢复] 跳过缺失的旧产物：${item.path}\n`);return}
+    await mkdir(path.dirname(target),{recursive:true});await cp(source,target);
+   };
+
+   if(job.stage==='review-repair'){
+    await this.runReviewRepair(project,job,onLog,projectDir);
+    this.store.save(project);job.status='completed';
+    return;
+   }
 
    if(job.stage==='analysis'){
     project.assetManifest=await this.refreshAssetManifest(project,projectDir);
@@ -307,12 +760,45 @@ export class Workflow {
    }
 
    if(job.stage==='conversation'){
-    const config=project.config.plan,agent=this.agents[config.agent];
+    const config=project.config.plan||project.config.storyboard||{};
+    const agent=this.agents[config.agent],skill=this.skills[config.skill];
+    assert(agent,'对话执行器不存在');
     const messages=this.store.messages(project.id);
-    const prompt=`你正在与视频项目用户对话。项目：${project.title}。当前状态：${project.status}。历史对话：${JSON.stringify(messages)}。请回复用户最新消息。需要用户进一步决定时，按统一交互协议输出请求。`;
-    if(resumeDir&&existsSync(resumeDir))await cp(resumeDir,cwd,{recursive:true,force:true});
-    const result=await agent.execute({id:job.id,stage:'conversation',brief:project.brief,model:config.model,sessionId:job.sessionId,interactionAnswer:job.interactionAnswer},{cwd,prompt,onLog,signal:this.abort.signal});
+    const queuedUser=messages.filter((entry:any)=>entry.role==='user'&&entry.status==='queued');
+    const targetMessage=queuedUser.filter((entry:any)=>entry.targetParagraph).at(-1)||null;
+    const targetParagraph=targetMessage?.targetParagraph||null;
+    const targetInstruction=targetMessage?.text||'';
+    const currentScript=this.scriptFor(project);
+    if(resumeDir&&path.resolve(resumeDir)!==path.resolve(cwd)&&existsSync(resumeDir))await cp(resumeDir,cwd,{recursive:true,force:true});
+    if(project.assetManifest)await this.writeAgentManifest(cwd,project.assetManifest);
+    if(project.revisions.plan){
+     await writeFile(path.join(cwd,'approved-plan.json'),JSON.stringify(project.revisions.plan.plan,null,2));
+     await writeFile(path.join(cwd,'creative-plan.json'),JSON.stringify(project.revisions.plan.plan,null,2));
+    }
+    const board=project.revisions.keyframes?.artifact||project.revisions.storyboard?.artifact;
+    if(board)await writeFile(path.join(cwd,'approved-storyboard.json'),JSON.stringify(board,null,2));
+    if(currentScript&&!existsSync(path.join(cwd,'creative-script.json')))await writeFile(path.join(cwd,'creative-script.json'),JSON.stringify(currentScript,null,2));
+    const task:any={id:job.id,stage:'conversation',skillId:config.skill,brief:project.brief,model:config.model,script:currentScript,projectStatus:project.status,targetParagraph,targetInstruction,assets:(project.assets||[]).map(relativeAssetPath),styleReferences:(project.styleReferences||[]).map((reference:any)=>({name:reference.name,path:'public/assets/'+reference.relativePath})),conversation:messages,interactionAnswer:job.interactionAnswer,sessionId:job.sessionId};
+    let skillPrompt='';
+    if(skill&&typeof skill.prepareTask==='function'){
+     try{skillPrompt=await skill.prepareTask(task)}
+     catch(error:any){onLog(`\n[对话] Skill 任务书生成失败（继续使用平台协作提示）：${error.message}\n`)}
+    }
+    const readDirs=typeof skill?.readDirs==='function'?await skill.readDirs():undefined;
+    const conversationGuidance=`\n【创作对话协作】你是视频项目的创作协作者。请结合所选 Skill「${config.skill||''}」的专业创作规范（必要时读取 Skill 自身文件与规则）和用户消息工作。
+工作目录包含 creative-script.json（当前动态创作脚本）、asset-manifest.json（平台真实素材分析，含视频关键帧路径），以及存在时的 approved-plan.json / creative-plan.json / approved-storyboard.json。用户不必逐项标注素材，你需要主动从素材清单理解并匹配。
+1. 用户可能补充创作意图、调整画面文字/关键词、纠正素材匹配、优化表达或提问。能落实的修改必须主动直接写入工作目录的 creative-script.json，而不是只给建议或只回复文字。
+2. 脚本只保留必要信息：按语义段落整理的口播与起止时间、对应镜头、各段使用的真实素材路径及片段（必要时加一句用途说明）。不要堆叠画面提示词、关键词、创作意图、待讨论问题等冗长分析字段；可按 Skill 规范保留必要字段，从简即可。
+3. 已有录音或字幕的真实口播内容必须保留：paragraphs[].narration 与起止时间、sentences、text 保持原文和原时间，只调整素材匹配或必要备注；仅在完全没有已有录音时才可改写整理口播表达。
+4. 素材只引用 asset-manifest.json 或 public/assets 中真实存在的相对路径，可附片段起止秒与用途说明；缺素材写入脚本说明或问题，不伪造文件或素材 ID。
+5. 修改后写出合法 JSON 的 creative-script.json 并简短回复修改了哪些段落/字段。需要用户进一步决定时按统一交互协议提出交互请求。不要修改平台审批记录、数据库或控制代码，不要启动 Skill 自带工作台。`;
+    const paragraphGuidance=targetParagraph?`\n【单段修改任务 · 只改这一段】用户要求只修改创作脚本 ${targetParagraph.label||('段落 '+targetParagraph.index+1)}${targetParagraph.sceneId?`（镜头 ${targetParagraph.sceneId}）`:''}：${JSON.stringify(targetInstruction)}。
+请先读取 creative-script.json 与 asset-manifest.json，只针对 paragraphs[${targetParagraph.index}] 调整用户要求的字段（画面提示词、关键词、补充说明、素材匹配、创作意图、本段待讨论问题等）；其他段落、sentences、text、全局 questions/notes、脚本来源与 Skill 扩展字段必须原样保留。已有录音或字幕时，该段 narration 与 startSeconds/endSeconds 不得改写，只优化视觉表达；确无录音时才可按指令调整该段口播表达。该段 materials 只能引用 asset-manifest.json 中真实存在的文件；如果要求更换素材，请从素材清单挑选最贴切的素材并在 note 写明用途；找不到合适素材时写入该段 questions，不要编造文件或素材 ID。你仍需写出合法的完整 creative-script.json（平台只会采纳目标段落，其他段落即使被你改动也会被还原），然后简短回复“已修改段落 ${targetParagraph.index+1}：……”说明具体改动。不要修改平台审批记录、数据库或控制代码。`:'';
+    const prompt=`${skillPrompt?skillPrompt+'\n':''}你正在与视频项目用户对话。项目：${project.title}。当前状态：${project.status}。创作要求：${project.brief}。历史对话：${JSON.stringify(messages)}。请回复用户最新消息并主动完成脚本修改。\n${conversationGuidance}${paragraphGuidance}${outputDiscipline}`;
+    const result=await agent.execute(task,{cwd,prompt,onLog,signal:this.abort.signal,readDirs});
     for(const message of messages.filter((entry:any)=>entry.status==='queued'))this.store.updateMessage({...message,status:'delivered',taskId:job.id});
+    const scriptChanged=await this.ingestStageScript(project,cwd,projectDir,onLog,{targetParagraph});
+    if(scriptChanged)await this.syncWorkspace(projectDir,project,onLog);
     if(result?.interaction){this.pauseForInteraction(project,job,result.interaction,result.sessionId);return}
     this.store.message({id:randomUUID(),projectId:project.id,taskId:job.id,role:'agent',text:result?.summary||log||'已收到消息',createdAt:new Date().toISOString()});
     project.status=job.previousStatus||project.status;this.store.save(project);
@@ -332,13 +818,17 @@ export class Workflow {
     assert(project.checkpoints.keyframes.status==='approved','关键帧与分镜尚未批准，不能开始首镜制作');
     assert(project.checkpoints.keyframes.approvedHash===project.revisions.keyframes?.hash,'关键帧与分镜已变化，必须重新审核');
    }
-   if(job.stage==='storyboard'&&project.revisions?.keyframes){
+   // Revisions share the uploaded workdir, so a later stage is expected to
+   // extend the same files. Fingerprint checks of an older revision only make
+   // sense for legacy isolated directories; the approval hash and per-scene
+   // integrity checks still guard the shared workspace.
+   if(job.stage==='storyboard'&&project.revisions?.keyframes&&path.resolve(project.revisions.keyframes.cwd)!==path.resolve(cwd)){
     assert(await this.fingerprint(project.revisions.keyframes.cwd,project.revisions.keyframes.artifact,project.revisions.keyframes.artifactManifest)===project.revisions.keyframes.hash,'关键帧与分镜已发生变化，请重新生成');
    }
    if(job.stage==='production'){
     assert(project.checkpoints?.storyboard?.status==='approved','首镜样片尚未批准，不能开始制作');
     assert(project.checkpoints.storyboard.approvedHash===project.revisions.storyboard?.hash,'首镜样片已变化，必须重新审核');
-    assert(await this.fingerprint(project.revisions.storyboard.cwd,project.revisions.storyboard.artifact,project.revisions.storyboard.artifactManifest)===project.revisions.storyboard.hash,'已批准首镜发生变化，必须重新审核');
+    if(path.resolve(project.revisions.storyboard.cwd)!==path.resolve(cwd))assert(await this.fingerprint(project.revisions.storyboard.cwd,project.revisions.storyboard.artifact,project.revisions.storyboard.artifactManifest)===project.revisions.storyboard.hash,'已批准首镜发生变化，必须重新审核');
    }
 
    const config=project.config[job.stage]||project.config.storyboard;
@@ -365,18 +855,19 @@ export class Workflow {
    const approvedBoard=project.revisions.keyframes?.artifact||project.revisions.storyboard?.artifact;
    const prior=project.revisions[job.stage]||(job.stage==='storyboard'?project.revisions.keyframes:job.stage==='production'?project.revisions.storyboard:null);
    if(job.stage!=='plan'&&job.stage!=='keyframes'&&project.revisions.keyframes?.artifactManifest){
-    for(const item of project.revisions.keyframes.artifactManifest.artifacts){const target=path.join(cwd,item.path);await mkdir(path.dirname(target),{recursive:true});await cp(path.join(project.revisions.keyframes.cwd,item.path),target)}
+    for(const item of project.revisions.keyframes.artifactManifest.artifacts)await copyPreviousArtifact(project.revisions.keyframes.cwd,item)
    }
    if(prior?.artifactManifest){
-    for(const item of prior.artifactManifest.artifacts){const target=path.join(cwd,item.path);await mkdir(path.dirname(target),{recursive:true});await cp(path.join(prior.cwd,item.path),target)}
+    for(const item of prior.artifactManifest.artifacts)await copyPreviousArtifact(prior.cwd,item)
    }
    if(approvedBoard&&job.stage!=='keyframes')await writeFile(path.join(cwd,'approved-storyboard.json'),JSON.stringify(approvedBoard,null,2));
-   if(resumeDir&&existsSync(resumeDir))await cp(resumeDir,cwd,{recursive:true,force:true});
+   const liveScript=this.scriptFor(project);
+   if(liveScript)await writeFile(path.join(cwd,'creative-script.json'),JSON.stringify(liveScript,null,2));
+   if(resumeDir&&path.resolve(resumeDir)!==path.resolve(cwd)&&existsSync(resumeDir))await cp(resumeDir,cwd,{recursive:true,force:true});
    if(project.revisions.plan){await writeFile(path.join(cwd,'approved-plan.json'),JSON.stringify(project.revisions.plan.plan,null,2));if(!resumeDir||!existsSync(path.join(cwd,'creative-plan.json')))await writeFile(path.join(cwd,'creative-plan.json'),JSON.stringify(project.revisions.plan.plan,null,2))}
-   await mkdir(path.join(cwd,'public/assets'),{recursive:true});
-   for(const asset of project.assets){const target=path.join(cwd,'public/assets',relativeAssetPath(asset));await mkdir(path.dirname(target),{recursive:true});await cp(asset.path,target)}
-   for(const reference of project.styleReferences||[]){const target=path.join(cwd,'public/assets',reference.relativePath);await mkdir(path.dirname(target),{recursive:true});await cp(reference.path,target)}
-   await this.prepareWorkspace(cwd);
+   // Only stages that actually build/run Remotion need the shared runtime link;
+   // it lives once in this shared workdir instead of in every task snapshot.
+   if(job.stage==='storyboard'||job.stage==='production')await this.prepareWorkspace(cwd);
    if(job.stage==='plan'||job.stage==='keyframes'){
     await cp(assetFinderPath,path.join(cwd,'asset-finder.mjs')).catch(()=>{});
     await writeFile(path.join(cwd,'.asset-finder.json'),JSON.stringify({prefix:project.sourceFolder||''},null,2));
@@ -389,6 +880,7 @@ export class Workflow {
    if(job.stage==='production'&&job.sceneId)assert(focus,'制作任务缺少有效镜头');
    const focusedPlan=focus&&project.revisions.plan?.plan?{...project.revisions.plan.plan,scenes:project.revisions.plan.plan.scenes.filter((scene:any)=>scene.id===focus.id)}:project.revisions.plan?.plan;
    const targetSceneId=(job.stage==='keyframes'||job.stage==='storyboard')?job.targetSceneId:null;
+   const answeredInteractions=this.store.interactions(project.id).filter((item:any)=>item.status==='answered').map((item:any)=>({stage:item.stage,type:item.type,question:item.question,options:item.options||[],answer:item.answer,answerLabels:interactionAnswerLabels(item,item.answer)}));
    const task={
     id:job.id,stage:job.stage,sceneId:focus?.id,targetSceneId,focusScene:focus,repairOnly:Boolean(job.repairOnly),skillId:config.skill,brief:project.brief,
     mode:project.mode,aspect:project.aspect,preset:project.preset,
@@ -399,34 +891,39 @@ export class Workflow {
     template:project.template||null,
     sourceFolder:project.sourceFolder,approvedPlan:focusedPlan,
     approvedStoryboard:focus?{...approvedBoard,scenes:[focus]}:approvedBoard,
+    script:liveScript,
     feedback:focus?project.feedback.filter((entry:any)=>entry.sceneId===focus.id):job.stage==='production'?project.feedback.filter((entry:any)=>entry.stage==='production'&&!entry.sceneId):project.feedback,
-    model:config.model,conversation:this.store.messages(project.id),interactionAnswer:job.interactionAnswer,materialStrategy:project.materialStrategy||null,sessionId:job.sessionId,
+    model:config.model,conversation:this.store.messages(project.id),interactionAnswer:job.interactionAnswer,answeredInteractions,materialStrategy:project.materialStrategy||null,sessionId:job.sessionId,
    };
    const strategy=project.materialStrategy;
    const materialStrategyNote=strategy?`\n【平台弹窗确认的素材策略 · 优先级高于方案的素材白名单】${strategy.mode==='search'?`用户已确认允许并要求主动检索外部真实素材：优先用工作目录提供的 asset-finder.mjs，按方案 assets.needs（to_retrieve/to_generate）和镜头缺口真实检索开放授权图片/视频/品牌图标/公开网页截图，或下载公开直链媒体，保存到项目上传目录下的 public/assets/<上传目录>/found/ 并写入 found-assets.json（工具返回的 relativePath 已包含上传目录前缀，例如 video-001/found/... 或 assets/found/...）；在方案/分镜中直接引用该 relativePath，平台会在本阶段结束后自动收录到当前项目独立的素材库与上传目录。检索无结果、来源受限或工具不可用时如实记录，再降级现有素材/动效，禁止伪造素材；若原方案是纯 MG/排除录屏，仍优先用真实图片、图标、静帧或网页长截图补齐，不要擅自使用 mp4 动态录屏。`:strategy.mode==='video'?`用户已确认允许并使用素材库中的视频录屏（包括方案原本因纯 MG 路线未采用的 mp4；原方案中禁止录屏的文字已被本次平台弹窗确认覆盖）：必须结合 asset-manifest.json 的视频关键帧，为适合的镜头安排真实录屏/视频画面，并在分镜与实现中体现；同时从完整素材库为每镜匹配专属素材，避免整套装饰复用。`:strategy.mode==='explore'?`用户选择充分探索素材库：本阶段必须从 asset-manifest.json 的全部真实素材中为每镜匹配专属素材，避免同一套背景/胶带/印章/贴纸/字体原样复用；若已批准方案为纯 MG 或明确排除录屏，继续不使用 mp4 动态录屏。`:`用户选择保持已批准方案素材：只使用方案列出的素材，不额外探索。`}（用户确认：${strategy.label||strategy.mode}）`:'';
    const canFindMaterials=job.stage==='plan'||job.stage==='keyframes';
    const assetToolNote=canFindMaterials?`\n素材检索工具：工作目录提供 asset-finder.mjs（先运行 node asset-finder.mjs --help 查看用法）。当方案存在 to_retrieve/to_generate 缺口、镜头缺少真实画面，或用户确认的素材策略要求主动检索时，必须先尝试用该工具真实检索并下载可用素材到 public/assets/found/，同时写入 found-assets.json（记录 provider/url/pageUrl/query/needId/license）。支持：openverse（开放授权图片/音频，免 key）、iconify（品牌图标/logo）、pexels/pixabay（配置 API key 时）、capture（本机有 Chrome/Chromium 时截公开网页）、fetch（下载公开直链媒体）。检索前把中文需求转成 2-3 个英文视觉概念词；每个缺口最多尝试 1-2 次检索。下载后在方案或 storyboard.json 中直接用工具返回的 relativePath（位于当前项目上传目录的 found/... 下，每个项目独立存放）引用，平台会在本阶段结束后自动收录到当前项目素材库并复制给后续阶段。没有结果、授权不合适或工具不可用时如实记录并降级现有素材/动效，禁止伪造截图或把占位图当真实素材。\n`:'';
    let planGuidance='';
-   if(job.stage==='plan')planGuidance=`\n预创作阶段要求（Skill 负责创作，平台只做规范化与治理）：由所选 Skill 按其自身规则完成素材整理、口播稿/字幕/文稿梳理、镜头草案、素材需求与视觉方向，输出 creative-plan.json（静态预览帧默认由平台自动合成，无需手工绘制）；用户输入仅作为补充约束，不替代 Skill 的创作规范。必须遵守 Skill 流程中的用户确认/选择节点：开工前先核对所选 Skill 与素材是否要求用户拍板；如规划过程中 Skill 提出需要用户确认、选择或补充的问题，或存在会改变方案的关键歧义，立刻结束本轮并按统一交互协议提问（优先 choice，一次 1-3 个最关键问题），等用户回答后再继续；不要自行替用户决定，也不要一股脑把方案跑到最后，更不要把必须由用户拍板的问题只写进 openQuestions 后继续产出。openQuestions 只记录不阻塞的备注。素材整理直接依据 asset-manifest.json 的客观信息按镜头用途归组，不需要逐文件写识别声明或 assetNotes；至少给出：口播/字幕整理（creative-plan.script；确无口播时说明原因，不得编造）、逐镜草案（scenes，含时长与真实素材引用）、静态预览帧（可选：默认由平台依据 creative-plan 的镜头素材与真实上传文件自动合成；不要把时间花在手工绘制、嵌入大字体/整图 base64 或用 rsvg-convert 转码静态帧上，优先尽快产出 creative-plan.json）。本阶段是快速草稿而非详细分镜：不写最终动画源码，只做口播稿、简短风格方向、粗粒度镜头与素材用途；详细的每镜设计、动效卡调研和关键帧设计移到确认后的 keyframes 阶段。效率要求：目标是让用户尽快看到并确认预演——优先用 grep/head/sed 只读必要段落，不要通读长文档或全量卡片库；不要逐个查看所有素材/关键帧图片（最多看 2-3 张关键参考图），不要运行渲染、测试、lint 或创建 Remotion 工程；不要手工生成/转码 style-frames 预览帧（平台会自动用真实素材合成）；每镜 visual 写 1 句话即可，常规读取/写入工具调用尽量不超过 5 次；如方案存在素材缺口需要调用 asset-finder.mjs，可额外使用最多 4 次检索/获取调用；写出 creative-plan.json 后立即结束。`;
-   else if(job.stage==='keyframes')planGuidance=`\n关键帧确认阶段效率要求：这是让用户最快确认关键帧的阶段。只产出 storyboard.json 与每镜 2–3 张 design-keyframes/<sceneId>/... 静态关键帧（轻量 SVG 或小尺寸 PNG 均可）；严禁触碰 Remotion：不要写任何 TSX/Remotion 动画源码，不要创建 Remotion 工程、package.json、studio-artifacts.json 或 timeline.json，不要运行渲染、Remotion CLI、tsc、lint、测试或安装依赖。使用 grep/head/sed 只读必要规则，不要通读卡片库；不需要逐个打开全部原始素材，但必须核对 asset-manifest.json 的未使用素材与视频关键帧，每镜最多打开 2–3 张候选素材确认；产物齐全（storyboard.json + 关键帧图片）后立即结束并回复摘要。`;
-   else if(job.stage==='storyboard')planGuidance=`\n首镜样片阶段效率要求：关键帧与分镜已确认，本轮只依据 approved-storyboard.json 实现首镜最小可渲染动画（Skill 原生 Remotion 或共享引擎）并输出产物索引；不修改已批准分镜结构、不重新生成关键帧、不为其余镜头写完整动画、不跑完整 Skill 质检循环或重复渲染；抽帧检查只 Read 平台自动生成的 *.thumb.jpg 缩略图，产物齐全立即结束。`;
-   else if(job.stage==='production')planGuidance=focus?`\n制作阶段要求：本轮只返修镜头 ${focus.id}，只修改这一镜所需的源码与素材引用，其他镜头的内容、实现、顺序、时长与素材保持原样，不要重做整片。输出仍保留完整分镜与产物索引。产物齐全后立即结束，由平台验证并渲染整片预览。`:`\n制作阶段要求：用户已确认分镜，本轮一次完成整片所有镜头的正式制作，不要逐镜分批、不要只处理首镜、不要把其余镜头留在待制作/占位状态。沿用已批准分镜的工程结构、首镜视觉语言、关键帧设计与素材，复用已有动效组件/配方，一次补齐所有镜头的真实可渲染实现；保留已批准分镜的镜头 id、时间轴、口播与叙事设计，不重新设计已批准结构。完成后立即结束，由平台统一验证并渲染整片预览；不要逐镜单独渲染或做全量 lint/抽帧检查。`;
+   if(job.stage==='plan')planGuidance=`\n预创作阶段要求（Skill 负责创作，平台只做规范化与治理）：由所选 Skill 按其自身规则完成素材整理、口播稿/字幕/文稿梳理、镜头草案、素材需求与视觉方向，输出 creative-plan.json（静态预览帧默认由平台自动合成，无需手工绘制）；用户输入仅作为补充约束，不替代 Skill 的创作规范。必须遵守 Skill 流程中的用户确认/选择节点：开工前先核对所选 Skill 与素材是否要求用户拍板；如规划过程中 Skill 提出需要用户确认、选择或补充的问题，或存在会改变方案的关键歧义，立刻结束本轮并按统一交互协议提问（优先 choice，一次 1-3 个最关键问题），等用户回答后再继续；不要自行替用户决定，也不要一股脑把方案跑到最后，更不要把必须由用户拍板的问题只写进 openQuestions 后继续产出。openQuestions 只记录不阻塞的备注。素材整理直接依据 asset-manifest.json 的客观信息按镜头用途归组，不需要逐文件写识别声明或 assetNotes；至少给出：创作脚本（creative-plan.script，包含按语义段落整理的口播及起止时间、对应镜头、各段适合使用的真实素材路径及片段；不需要堆叠画面提示词/关键词/创作意图/待讨论问题等分析字段，确无口播时说明原因，不得编造）、逐镜草案（scenes，含时长与真实素材引用，每镜 purpose 与 visual 各一句话）、静态预览帧（可选：默认由平台依据 creative-plan 的镜头素材与真实上传文件自动合成；不要把时间花在手工绘制、嵌入大字体/整图 base64 或用 rsvg-convert 转码静态帧上，优先尽快产出 creative-plan.json）。本阶段是快速草稿而非详细分镜：不写最终动画源码，只做口播稿、简短风格方向、粗粒度镜头与素材用途；详细的每镜设计、动效卡调研和关键帧设计移到确认后的 keyframes 阶段。效率要求：目标是让用户尽快看到并确认预演——优先用 grep/head/sed 只读必要段落，不要通读长文档或全量卡片库；不要逐个查看所有素材/关键帧图片（最多看 2-3 张关键参考图），不要运行渲染、测试、lint 或创建 Remotion 工程；不要手工生成/转码 style-frames 预览帧（平台会自动用真实素材合成）；每镜 visual 写 1 句话即可，常规读取/写入工具调用尽量不超过 5 次；如方案存在素材缺口需要调用 asset-finder.mjs，可额外使用最多 4 次检索/获取调用；写出 creative-plan.json 后立即结束。`;
+   else if(job.stage==='keyframes')planGuidance=`\n关键帧确认阶段效率要求：这是让用户最快确认关键帧的阶段。阅读工作目录的 creative-script.json，与分镜保持内容一致；如实际设计需要补充画面提示词、关键词、补充说明、素材片段或待讨论问题，可直接更新 creative-script.json（已有录音的真实口播原文与时间范围不得改写，只优化视觉表达），平台会自动同步为最新创作脚本。只产出 storyboard.json 与每镜 2–3 张 design-keyframes/<sceneId>/... 静态关键帧（轻量 SVG 或小尺寸 PNG 均可）；严禁触碰 Remotion：不要写任何 TSX/Remotion 动画源码，不要创建 Remotion 工程、package.json、studio-artifacts.json 或 timeline.json，不要运行渲染、Remotion CLI、tsc、lint、测试或安装依赖。使用 grep/head/sed 只读必要规则，不要通读卡片库；不需要逐个打开全部原始素材，但必须核对 asset-manifest.json 的未使用素材与视频关键帧，每镜最多打开 2–3 张候选素材确认；产物齐全（storyboard.json + 关键帧图片）后立即结束并回复摘要。简洁输出：storyboard.json 每镜 design 只写一句画面要点（不超过 80 字），不要写分析过程、自检清单、版式清单、音效候选或重复视觉规范；creative-script.json 只维护口播、时间与素材，不要堆叠提示词/关键词/讨论问题等分析字段；分镜字段之外不要输出长篇说明。`;
+   else if(job.stage==='storyboard')planGuidance=`\n首镜样片阶段效率要求：关键帧与分镜已确认，本轮只依据 approved-storyboard.json 实现首镜最小可渲染动画（Skill 原生 Remotion 或共享引擎）并输出产物索引；不修改已批准分镜结构、不重新生成关键帧、不为其余镜头写完整动画、不跑完整 Skill 质检循环。阅读 creative-script.json 并在首镜实现中发现脚本可补充时更新它（保留已有录音的真实口播原文与时间范围，只优化视觉表达），保持工程与脚本一致。按 Skill 规则做必要的首镜验证即可，避免重复渲染或导出完整成片；抽帧检查优先 Read 平台生成的 *.thumb.jpg 缩略图。平台也会在本轮结束后统一渲染首镜预览并生成 QA 缩略图。简洁输出：storyboard.json 每镜 design 只写一句画面要点（不超过 80 字），不要写分析过程、自检或版式清单；creative-script.json 只维护口播、时间与素材。产物齐全立即结束。`;
+   else if(job.stage==='production')planGuidance=focus?`\n制作阶段要求：本轮只返修镜头 ${focus.id}，只修改这一镜所需的源码与素材引用，其他镜头的内容、实现、顺序、时长与素材保持原样，不要重做整片。如实际实现发现剧情/画面说明需要同步到创作脚本，可更新 creative-script.json，但必须保留已有录音的真实口播原文与时间范围。输出仍保留完整分镜与产物索引。产物齐全后立即结束，由平台验证并渲染整片预览。`:`\n制作阶段要求：用户已确认分镜，本轮一次完成整片所有镜头的正式制作，不要逐镜分批、不要只处理首镜、不要把其余镜头留在待制作/占位状态。沿用已批准分镜的工程结构、首镜视觉语言、关键帧设计与素材，复用已有动效组件/配方，一次补齐所有镜头的真实可渲染实现；保留已批准分镜的镜头 id、时间轴、口播与叙事设计，不重新设计已批准结构。阅读 creative-script.json；如制作中发现素材片段或镜头对应关系变化，只更新对应段落的口播时间、镜头与素材（已有录音的真实口播原文与时间范围不得改写），不要新增分析字段。storyboard.json 每镜 design 保持一句简短画面要点，不要写实现过程或自检说明。完成后立即结束，由平台统一验证并渲染整片预览；不要逐镜单独渲染或做全量 lint/抽帧检查。`;
    const qaGuidance=`\nQA 图片：平台会自动压缩 out/qa、out/stills 下超过阈值的 QA 大图，并在同目录生成去掉原扩展名的同名 .thumb.jpg（例如 s01_f0.png → s01_f0.thumb.jpg，宽度≤360px）；查看抽帧时只 Read *.thumb.jpg，不要直接 Read 原始大图。需要立即生成缩略图时可运行 node ${qaHelperPath} <图片...>。`;
    const readDirs=typeof skill.readDirs==='function'?await skill.readDirs():undefined;
    const transcriptPath=path.join(cwd,'agent-transcript.log');let transcript='';
    const appendLog=(text:string)=>{transcript=(transcript+text).slice(-2_000_000);onLog(text)};
    const resumeNote=(job.resumeFromJobId?`\n这是当前任务的继续执行。工作目录保留了上次运行的文件，请在现有进度上完成当前阶段。${job.resumeError?'上次错误：'+job.resumeError+'。':''}`:'');
-   const conversationNote=`\n平台对话历史与用户回答：${JSON.stringify(task.conversation)}。若执行中 Skill 流程需要用户确认（如路线、风格、分段、素材取舍）或存在必须由用户拍板的歧义，请结束本轮并按统一交互协议提出交互请求（question/choice/approval/revision_request），平台会保存工作目录并暂停当前阶段，收到用户回答后再继续；不要自行替用户决定，也不要为平台已有的方案/分镜/成片审核重复请求批准。`;
+   const answeredNote=answeredInteractions.length?`\n已由用户回答的问题（含问题与选项原文，均视为已解决，不要原样或换个说法再次询问）：${JSON.stringify(answeredInteractions)}。如果用户选择的是“由你推荐/根据素材推荐/按 Skill 默认”等委派型选项，说明用户已授权你结合当前素材与 Skill 规则自行拍板：直接按推荐继续推进，不要再次弹出同一决策让用户确认；只有当当前项目的素材或口播确实暴露新的、互斥且 Skill 规则无法推导的取舍时，才提出与此前不同的问题。`:''; 
+   const conversationNote=`\n平台对话历史与用户回答：${JSON.stringify(task.conversation)}${answeredNote}。仅当 Skill 规则明确要求用户拍板、且当前创作要求/素材/模板/Skill 默认规则无法推导时，才结束本轮按统一交互协议提出交互请求（question/choice/approval/revision_request）；不要为弹窗硬造通用问题，不要自行替用户决定，也不要为平台已有的方案/分镜/成片审核重复请求批准。`;
    // Planning starts with a cheap Skill clarification turn. Skill-mandated
    // questions must reach the user as a popup before a full plan is generated;
    // a silent "openQuestions" note at the end is not collaboration.
    if(job.stage==='plan'&&!job.clarifyDone){
     const clarifyTask={...task,planPhase:'clarify'};
     const clarifyGuidance=`\n【规划前澄清 · 本轮唯一任务】当前只做“读取 Skill 要求并向用户澄清”，忽略前文规划阶段关于立刻产出 creative-plan.json / 静态帧的要求，不要写任何方案文件，不要开始完整规划、渲染或安装。
-先读取当前 Skill 的 SKILL.md 及入口/准备/规划相关规则，找出 Skill 明确要求用户确认、选择或补充的关键事项（路线/模式/风格方向/分段/受众与平台/时长/配音/素材取舍/缺失素材等）；再对照用户已填写的创作要求、模式、画幅、所选模板或参考图、素材清单、历史对话与已有回答。已经明确的内容不要重复问；平台已有的方案/分镜/成片审批由工作台按钮负责，不要重复请求。
+只读取确认所必需的最少章节（通常 1-2 次只读检查即可），不要遍历或打印全量素材清单，不要读取原始大图或输出 base64；确认所需信息后立即结束。
+先快速读取当前 Skill 的 SKILL.md 及入口/准备/规划相关规则，再对照用户已填写的创作要求、模式、画幅、所选模板或参考图、asset-manifest.json/实际素材清单、口播/字幕、历史对话与已回答的问题，只找 Skill 规则明确要求用户拍板、且现有信息无法由 Skill 默认规则推导的关键事项。
+提问必须来自这个项目的真实内容：问题文本和选项要体现当前项目的口播主题、真实素材文件名/类型/缺口或用户要求中的具体事实，不同素材应产生不同的问题与选项；不要套用跨项目固定的“创作方向/路线四选一”模板，不要每期都问同样的通用问题。若 Skill 已给出默认推导规则（例如按口播内容自动判定风格档或路线），或用户要求、模板、参考素材已经明确，直接按 Skill 规则推进，不要为了弹窗而硬造创作方向/风格选择题。
+已经明确或已回答的内容不要重复问；用户选“由你推荐/根据素材推荐/按 Skill 默认”等委派选项时，视为已授权你自行拍板，直接按推荐继续，不要把同一选择换个问法再确认。平台已有的方案/分镜/成片审批由工作台按钮负责，不要重复请求。
 如果存在尚未回答且会影响规划的问题：立即结束本轮，只输出统一交互协议 JSON（优先 choice，一次 1-3 个最关键问题，可合并问题文本；选项给 label/value），不要替用户决定，不要产出方案。用户回答后平台会再次调用你继续澄清或规划。
 如果没有必须由用户回答的问题：立即结束本轮，只输出 {"ready":true,"summary":"无待确认问题"}，不要产出其他文件。`;
-    const clarifyPrompt=(await skill.prepareTask(clarifyTask))+resumeNote+conversationNote+clarifyGuidance;
+    const clarifyPrompt=(await skill.prepareTask(clarifyTask))+resumeNote+conversationNote+clarifyGuidance+outputDiscipline;
     const clarifyResult=await agent.execute(clarifyTask,{cwd,prompt:clarifyPrompt,onLog:appendLog,signal:this.abort.signal,readDirs});
     job.usage=clarifyResult?.usage||job.usage;this.store.job(job);
     for(const message of task.conversation.filter((entry:any)=>entry.status==='queued'))this.store.updateMessage({...message,status:'delivered',taskId:job.id});
@@ -434,12 +931,14 @@ export class Workflow {
     await writeFile(transcriptPath,transcript);
     if(clarifyResult?.interaction){this.pauseForInteraction(project,job,clarifyResult.interaction,clarifyResult.sessionId);return}
     job.clarifyDone=true;
-    if(clarifyResult?.sessionId){job.sessionId=clarifyResult.sessionId;task.sessionId=job.sessionId}
+    // Full planning starts a fresh session: clarification history only repeats
+    // Skill/rule reads. User answers are already in task.conversation.
+    delete job.sessionId;task.sessionId=undefined;
     this.store.job(job);
     onLog('\n[规划前澄清] Skill 未提出必须由用户回答的问题，继续生成创作方案。\n');
    }
-   const runtimeNote=`\n依赖约定：平台已在工作目录根链接共享运行时 node_modules（Node 会向上解析到它）。不要在每个 remotion/ 子目录初始化或复制 node_modules，不要运行 link-runtime.sh / check-runtime.sh / npm install，也不要把 166 个包逐个软链；直接使用工作目录已提供的依赖。`;
-   const prompt=(await skill.prepareTask(task))+resumeNote+conversationNote+materialStrategyNote+assetToolNote+planGuidance+qaGuidance+runtimeNote;
+   const runtimeNote=job.stage==='storyboard'||job.stage==='production'?`\n依赖约定：平台已在工作目录根链接共享运行时 node_modules（Node 会向上解析到它）。不要在每个 remotion/ 子目录初始化或复制 node_modules，不要运行 link-runtime.sh / check-runtime.sh / npm install，也不要把 166 个包逐个软链；直接使用工作目录已提供的依赖。`:`\n依赖约定：当前阶段不需要运行 Remotion，也不要创建 node_modules、初始化工程或安装依赖。`;
+   const prompt=(await skill.prepareTask(task))+resumeNote+conversationNote+materialStrategyNote+assetToolNote+planGuidance+qaGuidance+runtimeNote+outputDiscipline;
    const qaWatcher=watchQaImages(cwd,{onLog:appendLog});
    let agentResult;
    try{agentResult=await agent.execute(task,{cwd,prompt,onLog:appendLog,signal:this.abort.signal,readDirs})}
@@ -454,8 +953,11 @@ export class Workflow {
     try{foundAssets=await ingestFoundAssets({project,cwd,projectDir,uploadsRoot:this.uploadsRoot,onLog});if(foundAssets.length)await this.refreshAssetManifestFile(project,projectDir)}catch(error:any){onLog(`\n[素材检索] 自动收录失败（不影响当前阶段）：${error.message}\n`)}
    }
 
+   if(job.stage!=='plan')await this.ingestStageScript(project,cwd,projectDir,onLog);
+
    if(job.stage==='plan'){
     const raw=await this.readPlanFile(cwd);
+    if(raw&&typeof raw==='object'&&!raw.script&&project.script)raw.script=project.script;
     if(foundAssets.length&&raw&&typeof raw==='object'&&raw.assets){
      const byNeed=new Map(foundAssets.filter((record:any)=>record.needId).map((record:any)=>[record.needId,record]));
      raw.assets.existing=Array.isArray(raw.assets.existing)?raw.assets.existing:[];
@@ -496,6 +998,7 @@ export class Workflow {
     await this.refreshAssetManifestFile(project,projectDir);
     const styleFrames=await preparePlanStyleFrames({cwd,plan,project,jobId:job.id,previewsDir:path.join(projectDir,'previews'),assetManifest:project.assetManifest,forcePlatform:true}).catch((error:any)=>{onLog(`\n[静态预览帧] 生成失败：${error.message}\n`);return []});
     project.revisions.plan={plan,evidence,styleFrames,transcript:transcript.slice(-40_000),cwd,jobId:job.id,hash:hash(plan),provenance:{agentId:agent.id,skillId:skill.id},assetManifestHash:hash(project.assetManifest),createdAt:new Date().toISOString()};
+    if(plan.script){project.script=plan.script;project.scriptUpdatedAt=new Date().toISOString();await writeFile(path.join(projectDir,'creative-script.json'),JSON.stringify(plan.script,null,2));await writeFile(path.join(cwd,'creative-script.json'),JSON.stringify(plan.script,null,2))}
     // Record which Skill version produced the plan; an upgrade later is
     // flagged for compatibility re-validation instead of silently assumed.
     project.skillVersions||={};
@@ -545,7 +1048,7 @@ export class Workflow {
     const keyframesHash=await this.fingerprint(cwd,artifact,artifactManifest);
     if(project.revisions.keyframes){project.revisionHistory||=[];project.revisionHistory.push({stage:'keyframes',revision:project.revisions.keyframes})}
     project.revisions.keyframes={artifactManifest,artifactAdapterId:config.artifact,artifact,cwd,jobId:job.id,hash:keyframesHash,provenance:{agentId:agent.id,skillId:skill.id},createdAt:new Date().toISOString()};
-    await writeFile(path.join(projectDir,'storyboard.json'),JSON.stringify(project.revisions.keyframes,null,2));
+    await writeFile(path.join(metaDir,'storyboard.json'),JSON.stringify(project.revisions.keyframes,null,2));
     await this.syncWorkspace(projectDir,project,onLog);
     // Keyframes are an internal fast stage: continue straight into the first-shot
     // pilot and let the user review keyframes + pilot together in one checkpoint.
@@ -559,7 +1062,7 @@ export class Workflow {
      // fault: keep the raw reason so the summary asks for a concrete fix.
      throw new Error(`Agent 没有产出可渲染的产物：${error.message}`);
     });
-    await writeFile(path.join(projectDir,'manifest.json'),JSON.stringify(artifactManifest,null,2));
+    await writeFile(path.join(metaDir,'manifest.json'),JSON.stringify(artifactManifest,null,2));
     artifactManifest.adapterId=config.artifact;
     const artifact=artifactManifest.storyboard;
     // A project that ships storyboard + timeline data is rendered by the one
@@ -628,7 +1131,7 @@ export class Workflow {
     const styleFrames=job.stage==='storyboard'&&this.renderer.styleFrames?await this.renderer.styleFrames(path.join(cwd,'.studio-render/preview.mp4'),artifact.scenes[0].durationFrames,artifact.fps,path.join(cwd,'.studio-render/style-frames')):[];
     if(project.revisions[job.stage]?.quality){project.revisionHistory||=[];project.revisionHistory.push({stage:job.stage,revision:project.revisions[job.stage]})}
     project.revisions[job.stage]={artifactManifest,artifactAdapterId:config.artifact,quality,pilot:job.stage==='storyboard',styleFrames:styleFrames.map((_,i)=>`style-${i+1}.jpg`),artifact,cwd,jobId:job.id,hash:await this.fingerprint(cwd,artifact,artifactManifest),provenance:{agentId:agent.id,skillId:skill.id},createdAt:new Date().toISOString()};
-    await writeFile(path.join(projectDir,job.stage==='storyboard'?'storyboard.json':'render-manifest.json'),JSON.stringify(project.revisions[job.stage],null,2));
+    await writeFile(path.join(metaDir,job.stage==='storyboard'?'storyboard.json':'render-manifest.json'),JSON.stringify(project.revisions[job.stage],null,2));
     await this.syncWorkspace(projectDir,project,onLog);
     if(this.library){
      try{
@@ -651,8 +1154,16 @@ export class Workflow {
    this.store.save(project);job.status='completed';
   }catch(e:any){
    const project=this.store.get(job.project);
-   project.status='FAILED';project.failedStage=job.stage;project.error=e.message;this.store.save(project);
-   job.status='failed';job.error=e.message;
+   if(job.stage==='review-repair'){
+    const note=project.review?.notes?.find((item:any)=>item.id===job.noteId);
+    if(note){const at=new Date().toISOString();note.status='失败';note.updatedAt=at;note.log.push({at,stage:'返修失败：'+e.message,owner:'Codex'})}
+    project.status=job.previousStatus==='COMPLETED'?'DELIVERY_REVIEW':(job.previousStatus||'PRODUCTION');
+    project.error=e.message;this.store.save(project);
+    job.status='failed';job.error=e.message;
+   }else{
+    project.status='FAILED';project.failedStage=job.stage;project.error=e.message;this.store.save(project);
+    job.status='failed';job.error=e.message;
+   }
   }finally{job.log=log;job.finishedAt=new Date().toISOString();this.store.job(job);this.current=null;this.busy=false;
    if(job.status!=='waiting'&&this.store.messages(job.project).some((message:any)=>message.role==='user'&&message.status==='queued')&&!this.store.jobs(job.project).some((entry:any)=>['queued','running','waiting'].includes(entry.status))){const current=this.store.get(job.project);this.enqueue(current,'conversation',{previousStatus:current.status})}
   }
@@ -697,7 +1208,7 @@ export class Workflow {
   const index=project.customStyles.findIndex((item:any)=>item.id===option.id);
   if(index>=0)project.customStyles[index]=option;else project.customStyles.push(option);
   this.store.save(project);
-  await this.syncWorkspace(path.join(this.root,project.id),project,()=>{});
+  await this.syncWorkspace(this.projectDirFor(project),project,()=>{});
   return project;
  }
  async applyPlanStyle(id:string,styleId:string){
@@ -710,7 +1221,7 @@ export class Workflow {
   const plan=JSON.parse(JSON.stringify(prior.plan));
   plan.style={...plan.style,selectedStyleId:option.id,selectedStyleName:option.name,tokens:{...(plan.style?.tokens||{}),theme:option.themeId,colors:option.colors}};
   if(plan.style.frames)delete plan.style.frames;
-  const projectDir=path.join(this.root,project.id);
+  const projectDir=this.projectDirFor(project);
   const styleJobId=`${prior.jobId}-style-${randomUUID().slice(0,8)}`;
   const styleFrames=await preparePlanStyleFrames({cwd:prior.cwd,plan,project,jobId:styleJobId,previewsDir:path.join(projectDir,'previews'),assetManifest:project.assetManifest,forcePlatform:true}).catch(()=>[]);
   await writeFile(path.join(projectDir,'creative-plan.json'),JSON.stringify(plan,null,2));
@@ -753,7 +1264,8 @@ export class Workflow {
   for(const asset of manifest.assets){
    const keyframes:string[]=[];
    for(const frame of asset.keyframes||[]){
-    const name=path.basename(frame);await cp(frame,path.join(cwd,'keyframes',name)).catch(()=>{});keyframes.push('keyframes/'+name);
+    const name=path.basename(frame),source=path.resolve(frame),target=path.resolve(cwd,'keyframes',name);
+    if(source!==target)await cp(source,target).catch(()=>{});keyframes.push('keyframes/'+name);
    }
    const {path:_controllerPath,...rest}=asset;
    copy.assets.push({...rest,keyframes});

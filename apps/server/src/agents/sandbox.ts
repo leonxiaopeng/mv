@@ -1,5 +1,6 @@
 import path from 'node:path';
 import os from 'node:os';
+import {realpathSync} from 'node:fs';
 const quote=(value:string)=>JSON.stringify(value);
 // Two details decide whether an agent CLI can run at all inside the outer
 // sandbox, and both are easy to miss:
@@ -15,7 +16,11 @@ const SHELL_LITERALS=['/dev/null','/dev/tty'];
 // proxy or routing helper to reach their model endpoint; denying all of
 // localhost makes them reconnect five times and fail.
 export function sandboxProfile({cwd,writable=[],literals=[],controllerPort=Number(process.env.PORT||5173)}:{cwd:string;writable?:string[];literals?:string[];controllerPort?:number}){
- const subpaths=[...new Set([cwd,...writable,...SHELL_SUBPATHS])];
+ // macOS /var and /tmp are symlinks to /private/var and /private/tmp; Seatbelt
+ // matches the resolved path, so include both the given and real paths.
+ const canonical=(value:string)=>{const resolved=path.resolve(value);try{return realpathSync(resolved)}catch{return resolved}};
+ const allWritable=[cwd,...writable].flatMap(value=>[path.resolve(value),canonical(value)]);
+ const subpaths=[...new Set([...allWritable,...SHELL_SUBPATHS])];
  const literalPaths=[...new Set([...literals,...SHELL_LITERALS])];
  const allow=[...subpaths.map(p=>`(subpath ${quote(p)})`),...literalPaths.map(p=>`(literal ${quote(p)})`)].join(' ');
  const network=Number.isInteger(controllerPort)&&controllerPort>0?`(deny network-outbound (remote ip "localhost:${controllerPort}"))`:'';

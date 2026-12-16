@@ -36,7 +36,7 @@ export async function providerRoutes({req,res,url,parts,store,workflow,json,body
   const candidate=input.candidate;
   assert(candidate&&candidate.provider===id,'候选素材来源不一致');
   const needId=input.needId||candidate.metadata?.needId;
-  const record=await providers.acquire({provider:id,candidate,projectId,needId,uploadsRoot});
+  const record=await providers.acquire({provider:id,candidate,projectId,project,needId,uploadsRoot});
   // Link the analyzed record into the project; the manifest is the single
   // source of truth for "what material this project actually has".
   if(project.assetManifest){
@@ -49,8 +49,10 @@ export async function providerRoutes({req,res,url,parts,store,workflow,json,body
    if(project.revisions.plan)project.revisions.plan={...project.revisions.plan,plan:{...project.revisions.plan.plan,assets:{...project.revisions.plan.plan.assets,needs:project.assetNeeds}}};
   }
   project.assetsDirty=false;
-  if(project.assetManifest)await workflow.refreshAssetManifestFile(project,path.join(workflow.root,projectId));
+  const projectDir=typeof workflow.projectDirFor==='function'?workflow.projectDirFor(project):path.join(workflow.root,projectId);
+  await workflow.refreshAssetManifestFile(project,projectDir);
   store.save(project);
+  if(typeof workflow.syncWorkspace==='function')await workflow.syncWorkspace(projectDir,project,()=>{});
   if(project.revisions.plan)workflow.replan(projectId,`新增素材 ${record.relativePath}，请重新核对素材分析、镜头需求与制作方案`);
   json(res,200,{asset:record,project:{assetNeeds:project.assetNeeds,checkpoint:project.checkpoints?.plan||null}});return true;
  }

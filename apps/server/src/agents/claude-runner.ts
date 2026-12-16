@@ -1,4 +1,4 @@
-import {access,readFile,realpath,writeFile,copyFile,mkdtemp,rm} from 'node:fs/promises';
+import {access,readFile,realpath,writeFile,copyFile,mkdtemp,mkdir,rm} from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import {run} from './process.ts';
@@ -83,7 +83,10 @@ export class ClaudeAdapter {
    try{await copyFile(path.join(source,name),path.join(configDir,name))}catch{}
   }
   try{
-   const profile=claudeSandboxProfile({cwd:await realpath(ctx.cwd),stateDirs:[...this.stateDirs,configDir]});
+   const realCwd=await realpath(ctx.cwd);
+   const taskTmp=path.join(realCwd,'.studio-tmp'),taskHome=path.join(realCwd,'.studio-home');
+   await mkdir(taskTmp,{recursive:true});await mkdir(taskHome,{recursive:true});
+   const profile=claudeSandboxProfile({cwd:realCwd,stateDirs:[...this.stateDirs,configDir]});
    await writeFile(path.join(ctx.cwd,'isolation.sb'),profile);
    const args=['-f',path.join(ctx.cwd,'isolation.sb'),this.command,'-p','--output-format','stream-json','--verbose','--permission-mode','bypassPermissions','--no-session-persistence','--disable-slash-commands','--strict-mcp-config','--no-chrome'];
    // Claude Code confines file tools to the working directory; the Skill lives
@@ -91,7 +94,7 @@ export class ClaudeAdapter {
    for(const dir of ctx.readDirs||[])args.push('--add-dir',dir);
    if(task.model)args.push('--model',task.model);
    const protocol='\n需要用户输入时，结束本轮并最终只输出 JSON：{"interaction":{"type":"question|choice|approval|revision_request","interactionId":"新 UUID","question":"问题","options":[],"artifactRefs":[]},"summary":"进度"}。不要自行回答或批准。';
-   const output=await run('/usr/bin/sandbox-exec',args,{...ctx,env:{...process.env,CLAUDE_CONFIG_DIR:configDir},input:ctx.prompt+protocol});
+   const output=await run('/usr/bin/sandbox-exec',args,{...ctx,env:{...process.env,CLAUDE_CONFIG_DIR:configDir,TMPDIR:taskTmp,TMP:taskTmp,TEMP:taskTmp,CFFIXED_USER_HOME:taskHome,XDG_CACHE_HOME:path.join(realCwd,'.studio-cache'),XDG_CONFIG_HOME:path.join(taskHome,'.config')},input:ctx.prompt+protocol});
    const result=assertClaudeResult(output);
    const final=String(result.result||'').trim();const parsed=parseAgentFinalJson(final)
    return {workDir:ctx.cwd,summary:parsed?.summary||(!parsed?.interaction?final:undefined),interaction:parsed?.interaction};

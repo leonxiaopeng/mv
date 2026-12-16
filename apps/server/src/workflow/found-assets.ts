@@ -1,6 +1,7 @@
 import {cp,mkdir,readFile,readdir,stat} from 'node:fs/promises';
 import path from 'node:path';
 import {analyzeAsset} from '../assets/analyzer.ts';
+import {projectAssetLocation,normalizeProjectRelativePath} from '../assets/location.ts';
 
 const mediaExt=/\.(png|jpe?g|webp|gif|svg|bmp|mp4|webm|mov|mp3|wav|m4a|aac|ogg|flac)$/i;
 const normalize=(value:any)=>String(value||'').replace(/\\/g,'/').replace(/^\.?\//,'').replace(/^public\/assets\//,'');
@@ -39,11 +40,14 @@ export async function ingestFoundAssets({project,cwd,projectDir,uploadsRoot,onLo
  for(const file of files){
   const resolved=path.resolve(file);
   if(!resolved.startsWith(assetsRoot+path.sep)||!resolved.split(path.sep).includes('found'))continue;
-  const rel=normalize(path.relative(assetsRoot,resolved));
-  if(!rel||existing.has(rel)||knownProject.has(rel))continue;
+  const rawRel=normalize(path.relative(assetsRoot,resolved));
+  if(!rawRel)continue;
+  const rel=normalizeProjectRelativePath(project,rawRel);
+  if(existing.has(rel)||knownProject.has(rel))continue;
   const info=await stat(resolved);if(!info.isFile()||!info.size)continue;
-  const meta=metaByRel.get(rel)||{};
-  const target=path.join(uploadsRoot,project.id,...rel.split('/'));
+  const meta=metaByRel.get(rel)||metaByRel.get(rawRel)||{};
+  const location=projectAssetLocation({project,uploadsRoot,relativePath:rel});
+  const target=location.path;
   await mkdir(path.dirname(target),{recursive:true});
   await cp(resolved,target);
   const provider=String(meta.provider||'agent-found');
@@ -55,7 +59,7 @@ export async function ingestFoundAssets({project,cwd,projectDir,uploadsRoot,onLo
    ?{status:meta.license.status||'pending_review',note:String(meta.license.note||'外部检索素材：需确认授权与署名')}
    :{status:'pending_review',note:typeof meta.license==='string'&&meta.license.trim()?meta.license:'Agent 检索/下载素材：需确认来源授权与署名要求'};
   const record=await analyzeAsset({
-   name:path.basename(rel),relativePath:rel,path:target,
+   name:path.basename(location.relativePath),relativePath:location.relativePath,path:target,
    needId:meta.needId?String(meta.needId):undefined,
    source,license,
   },{keyframeDir:path.join(projectDir,'keyframes')});
@@ -67,13 +71,13 @@ export async function ingestFoundAssets({project,cwd,projectDir,uploadsRoot,onLo
   manifest.assets=[...(manifest.assets||[]),record];
   manifest.generatedAt=new Date().toISOString();
   project.assetManifest=manifest;
-  project.assets=[...(project.assets||[]),{name:path.basename(rel),relativePath:rel,path:target,origin:'agent_found',...(meta.needId?{needId:String(meta.needId)}:{})}];
-  existing.add(rel);knownProject.add(rel);added.push(record);
+  project.assets=[...(project.assets||[]),{name:path.basename(location.relativePath),relativePath:location.relativePath,path:target,origin:'agent_found',...(meta.needId?{needId:String(meta.needId)}:{})}];
+  existing.add(location.relativePath);knownProject.add(location.relativePath);added.push(record);
   if(meta.needId){
    const needId=String(meta.needId);
    project.assetNeeds=(project.assetNeeds||[]).map((need:any)=>need.id===needId?{...need,status:'existing',matchedAssetId:record.id,acquiredAssetId:record.id}:need);
   }
-  onLog(`\n[素材检索] 已收录 ${rel}（${provider}，授权待确认）\n`);
+  onLog(`\n[素材检索] 已收录 ${location.relativePath}（${provider}，授权待确认）\n`);
  }
  return added;
 }

@@ -3,6 +3,7 @@ import {createRequire} from 'node:module';
 import path from 'node:path';
 import {assert} from '../../../../../packages/shared/src/contracts.ts';
 import {analyzeAsset} from '../analyzer.ts';
+import {projectAssetLocation} from '../location.ts';
 import type {AssetProvider,ProviderCandidate} from '../../../../../packages/shared/src/types.ts';
 import {extensionFor,isAllowedDownloadUrl,isPrivateHost,kindFromMime,sanitizeName} from './shared.ts';
 
@@ -69,7 +70,7 @@ export class WebAssetProvider implements AssetProvider{
   if(candidate.kind==='video'||candidate.kind==='audio')return {kind:'video' as const,url,mime:'video/*'};
   return {kind:'text' as const,text:`${candidate.title}\n${candidate.description||''}`};
  }
- async acquire(candidate,{projectId,needId,uploadsRoot}){
+ async acquire(candidate,{projectId,project:projectArg,needId,uploadsRoot}){
   const parsed=assertAllowed(candidate.url);
   const {response,url:finalUrl}=await fetchAllowed(parsed,{headers:{'User-Agent':userAgent,Accept:'*/*'},signal:AbortSignal.timeout(30000)});
   assert(response.ok,`下载失败：HTTP ${response.status}`);
@@ -84,8 +85,8 @@ export class WebAssetProvider implements AssetProvider{
   const kind=html?'document':kindFromMime(mime,candidate.url);
   const baseName=sanitizeName(path.basename(decodeURIComponent(finalUrl.pathname))||candidate.title||'asset');
   const ext=html?'.txt':(path.extname(baseName)||extensionFor(mime,'.bin'));
-  const relativePath=path.posix.join('web',kind,(path.basename(baseName,path.extname(baseName))||'asset')+ext);
-  const file=path.join(uploadsRoot,projectId,relativePath);
+  const location=projectAssetLocation({project:{...(projectArg||{}),id:projectId},uploadsRoot,relativePath:path.posix.join('found','web',kind,(path.basename(baseName,path.extname(baseName))||'asset')+ext)});
+  const relativePath=location.relativePath,file=location.path;
   const {mkdir,writeFile}=await import('node:fs/promises');
   await mkdir(path.dirname(file),{recursive:true});
   await writeFile(file,html?Buffer.from(stripHtml(buffer.toString('utf8'))):buffer);
@@ -127,13 +128,13 @@ export class WebpageCaptureProvider implements AssetProvider{
    return {ok:response.ok,detail:`页面 HTTP ${response.status}`};
   }catch(e:any){return {ok:false,detail:e.message}}
  }
- async acquire(candidate:ProviderCandidate,{projectId,needId,uploadsRoot}:{projectId:string;needId?:string;uploadsRoot:string}){
+ async acquire(candidate:ProviderCandidate,{projectId,project:projectArg,needId,uploadsRoot}:{projectId:string;project?:any;needId?:string;uploadsRoot:string}){
   const tool=await this.tool();
   assert(tool,'未安装 puppeteer/playwright，不能生成真实页面截图；不得用其他图片冒充');
   const parsed=assertAllowed(candidate.url);
   const {mkdir,writeFile}=await import('node:fs/promises');
-  const relativePath=path.posix.join('captures','page',sanitizeName(new URL(candidate.url).hostname+'-'+(candidate.metadata?.label||'page'))+'.png');
-  const file=path.join(uploadsRoot,projectId,relativePath);
+  const location=projectAssetLocation({project:{...(projectArg||{}),id:projectId},uploadsRoot,relativePath:path.posix.join('found','captures',sanitizeName(new URL(candidate.url).hostname+'-'+(candidate.metadata?.label||'page'))+'.png')});
+  const relativePath=location.relativePath,file=location.path;
   await mkdir(path.dirname(file),{recursive:true});
   // Both tools are optional. They are resolved through a computed specifier so
   // the studio compiles without them installed.
@@ -178,7 +179,7 @@ export class OpenverseAssetProvider implements AssetProvider{
   }));
  }
  async preview(candidate:ProviderCandidate){return {kind:candidate.kind==='audio'?'video' as any:candidate.kind,url:candidate.previewUrl||candidate.url}}
- async acquire(candidate,{projectId,needId,uploadsRoot}){
+ async acquire(candidate,{projectId,project:projectArg,needId,uploadsRoot}){
   const url=assertAllowed(candidate.url);
   const response=await fetch(url,{headers:{'User-Agent':userAgent},signal:AbortSignal.timeout(60000)});
   assert(response.ok,'下载失败：HTTP '+response.status);
@@ -186,8 +187,8 @@ export class OpenverseAssetProvider implements AssetProvider{
   const mime=(response.headers.get('content-type')||'').split(';')[0].trim();
   const kind=kindFromMime(mime||(candidate.kind==='audio'?'audio/mpeg':'image/jpeg'),candidate.url);
   const ext=path.extname(new URL(candidate.url).pathname)||extensionFor(mime,'.bin');
-  const relativePath=path.posix.join('external',kind,sanitizeName(String(candidate.id.split(':').pop()))+ext);
-  const file=path.join(uploadsRoot,projectId,relativePath);
+  const location=projectAssetLocation({project:{...(projectArg||{}),id:projectId},uploadsRoot,relativePath:path.posix.join('found','openverse',kind,sanitizeName(String(candidate.id.split(':').pop()))+ext)});
+  const relativePath=location.relativePath,file=location.path;
   const {mkdir,writeFile}=await import('node:fs/promises');
   await mkdir(path.dirname(file),{recursive:true});await writeFile(file,buffer);
   return analyzeAsset({name:path.basename(relativePath),relativePath,path:file,needId,source:{kind:'provider',provider:this.id,url:candidate.url,pageUrl:candidate.pageUrl,author:candidate.author,fetchedAt:new Date().toISOString()},license:candidate.license});

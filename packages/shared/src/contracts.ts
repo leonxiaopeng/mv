@@ -48,6 +48,131 @@ export function validatePlan(plan){
  if(plan.openQuestions!==undefined)assert(Array.isArray(plan.openQuestions)&&plan.openQuestions.every(q=>typeof q==='string'),'openQuestions 必须是字符串数组');
  return plan;
 }
+// The creative script is a dynamic document shared by planning, dialogue and
+// every later production stage. Only the baseline content slots are validated;
+// Skills may add their own fields without being forced into a fixed template.
+export function validateScript(script){
+ assert(script&&typeof script==='object'&&!Array.isArray(script),'创作脚本必须是对象');
+ if(script.source!==undefined)assert(typeof script.source==='string','script.source 必须是字符串');
+ if(script.format!==undefined)assert(typeof script.format==='string','script.format 必须是字符串');
+ if(script.text!==undefined)assert(typeof script.text==='string','script.text 必须是字符串');
+ if(script.notes!==undefined)assert(typeof script.notes==='string','script.notes 必须是字符串');
+ if(script.questions!==undefined)assert(Array.isArray(script.questions)&&script.questions.every(q=>typeof q==='string'),'script.questions 必须是字符串数组');
+ if(script.sentences!==undefined){
+  assert(Array.isArray(script.sentences),'script.sentences 必须是数组');
+  for(const sentence of script.sentences){
+   assert(sentence&&typeof sentence.text==='string'&&sentence.text.trim(),'script.sentences 缺少文本');
+   if(sentence.startSeconds!==undefined)assert(Number.isFinite(sentence.startSeconds)&&sentence.startSeconds>=0,'script 句子起始时间无效');
+   if(sentence.endSeconds!==undefined)assert(Number.isFinite(sentence.endSeconds)&&sentence.endSeconds>=0,'script 句子结束时间无效');
+   if(sentence.sceneId!==undefined)assert(typeof sentence.sceneId==='string','script 句子场景 ID 无效');
+  }
+ }
+ if(script.paragraphs!==undefined){
+  assert(Array.isArray(script.paragraphs),'script.paragraphs 必须是数组');
+  const textOrList=value=>typeof value==='string'||(Array.isArray(value)&&value.every(item=>typeof item==='string'));
+  for(const [index,paragraph] of script.paragraphs.entries()){
+   const at=`script.paragraphs[${index}]`;
+   assert(paragraph&&typeof paragraph==='object'&&!Array.isArray(paragraph),`${at} 必须是对象`);
+   assert(typeof paragraph.narration==='string',`${at}.narration 必须是字符串`);
+   for(const key of ['startSeconds','endSeconds'])if(paragraph[key]!==undefined)assert(Number.isFinite(paragraph[key])&&paragraph[key]>=0,`${at}.${key} 无效`);
+   if(paragraph.startSeconds!==undefined&&paragraph.endSeconds!==undefined)assert(paragraph.endSeconds>=paragraph.startSeconds,`${at} 时间范围无效`);
+   if(paragraph.sceneId!==undefined)assert(typeof paragraph.sceneId==='string',`${at}.sceneId 必须是字符串`);
+   if(paragraph.id!==undefined)assert(typeof paragraph.id==='string',`${at}.id 必须是字符串`);
+   if(paragraph.visualIntent!==undefined)assert(typeof paragraph.visualIntent==='string',`${at}.visualIntent 必须是字符串`);
+   if(paragraph.notes!==undefined)assert(typeof paragraph.notes==='string',`${at}.notes 必须是字符串`);
+   if(paragraph.questions!==undefined)assert(Array.isArray(paragraph.questions)&&paragraph.questions.every(q=>typeof q==='string'),`${at}.questions 必须是字符串数组`);
+   if(paragraph.onScreen!==undefined){
+    assert(paragraph.onScreen&&typeof paragraph.onScreen==='object'&&!Array.isArray(paragraph.onScreen),`${at}.onScreen 必须是对象`);
+    for(const key of ['prompts','keywords','text'])if(paragraph.onScreen[key]!==undefined)assert(textOrList(paragraph.onScreen[key]),`${at}.onScreen.${key} 必须是字符串或字符串数组`);
+    if(paragraph.onScreen.notes!==undefined)assert(typeof paragraph.onScreen.notes==='string',`${at}.onScreen.notes 必须是字符串`);
+   }
+   if(paragraph.materials!==undefined){
+    assert(Array.isArray(paragraph.materials),`${at}.materials 必须是数组`);
+    for(const material of paragraph.materials){
+     if(typeof material==='string'){assert(material.trim(),`${at}.materials 路径不能为空`);continue}
+     assert(material&&typeof material==='object'&&!Array.isArray(material)&&typeof material.path==='string'&&material.path.trim(),`${at}.materials 需要 path 或字符串路径`);
+     for(const key of ['startSeconds','endSeconds'])if(material[key]!==undefined)assert(Number.isFinite(material[key])&&material[key]>=0,`${at}.materials.${key} 无效`);
+     if(material.startSeconds!==undefined&&material.endSeconds!==undefined)assert(material.endSeconds>=material.startSeconds,`${at}.materials 片段范围无效`);
+     if(material.note!==undefined)assert(typeof material.note==='string',`${at}.materials.note 必须是字符串`);
+    }
+   }
+  }
+ }
+ return script;
+}
+// The recording's real spoken content is immutable once a script is derived
+// from real narration/subtitle material; visual expression fields stay open.
+export function mergeLockedNarration(previous,incoming){
+ const prev=previous&&typeof previous==='object'?previous:{};
+ const next=incoming&&typeof incoming==='object'&&!Array.isArray(incoming)?incoming:{};
+ let changed=false;
+ for(const key of ['source','format'])if(prev[key]!==undefined&&next[key]!==prev[key]){next[key]=prev[key];changed=true}
+ if(prev.text!==undefined&&next.text!==prev.text){next.text=prev.text;changed=true}
+ if(Array.isArray(prev.sentences)){
+  if(!Array.isArray(next.sentences)||next.sentences.length!==prev.sentences.length){
+   next.sentences=prev.sentences.map(sentence=>({...sentence}));changed=true;
+  }else{
+   next.sentences=prev.sentences.map((before,index)=>{
+    const after=next.sentences[index]&&typeof next.sentences[index]==='object'?next.sentences[index]:{};
+    const merged={...after,text:before.text};
+    if(after.text!==before.text)changed=true;
+    for(const key of ['startSeconds','endSeconds']){
+     if(before[key]!==undefined){if(after[key]!==before[key])changed=true;merged[key]=before[key]}
+    }
+    return merged;
+   });
+  }
+ }
+ if(Array.isArray(prev.paragraphs)){
+  const incomingParas=Array.isArray(next.paragraphs)?next.paragraphs:[];
+  const used=new Set();
+  if(!Array.isArray(next.paragraphs)||next.paragraphs.length!==prev.paragraphs.length)changed=true;
+  const merged=prev.paragraphs.map((before,index)=>{
+   let match=incomingParas.findIndex((item,at)=>!used.has(at)&&item&&typeof item==='object'&&((before.id&&item.id===before.id)||(before.sceneId&&item.sceneId===before.sceneId)));
+   if(match<0&&index<incomingParas.length&&!used.has(index)&&incomingParas[index]&&typeof incomingParas[index]==='object')match=index;
+   if(match<0)match=incomingParas.findIndex((item,at)=>!used.has(at));
+   const after=match>=0&&incomingParas[match]&&typeof incomingParas[match]==='object'?incomingParas[match]:{};
+   if(match>=0)used.add(match);
+   const out={...after,narration:before.narration};
+   if(after.narration!==before.narration)changed=true;
+   for(const key of ['startSeconds','endSeconds']){
+    if(before[key]!==undefined){if(after[key]!==before[key])changed=true;out[key]=before[key]}
+   }
+   return out;
+  });
+  // Extra narration written by an agent cannot invent spoken content for an
+  // existing recording; purely visual paragraphs (empty narration) may remain.
+  for(const [index,item] of incomingParas.entries()){
+   if(used.has(index))continue;
+   if(!item||typeof item!=='object'||!String(item.narration||'').trim())merged.push(item);
+   else changed=true;
+  }
+  next.paragraphs=merged;
+ }
+ return {script:next,changed};
+}
+export function scriptNarrationChanged(previous,incoming){
+ if(!previous)return false;
+ const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+ if(previous.text!==undefined&&previous.text!==incoming?.text)return true;
+ if(Array.isArray(previous.sentences)){
+  if(!Array.isArray(incoming?.sentences)||incoming.sentences.length!==previous.sentences.length)return true;
+  for(let i=0;i<previous.sentences.length;i++){
+   const before=previous.sentences[i],after=incoming.sentences[i]||{};
+   if(before.text!==after.text)return true;
+   for(const key of ['startSeconds','endSeconds'])if(before[key]!==undefined&&before[key]!==after[key])return true;
+  }
+ }
+ if(Array.isArray(previous.paragraphs)){
+  if(!Array.isArray(incoming?.paragraphs)||incoming.paragraphs.length!==previous.paragraphs.length)return true;
+  for(let i=0;i<previous.paragraphs.length;i++){
+   const before=previous.paragraphs[i],after=incoming.paragraphs[i]||{};
+   if(before.narration!==after.narration)return true;
+   for(const key of ['startSeconds','endSeconds'])if(before[key]!==undefined&&before[key]!==after[key])return true;
+  }
+ }
+ return false;
+}
 // schemaVersion 2 is the creative plan: on top of the outline it must say, for
 // every asset need, whether the material already exists, still has to be
 // retrieved, has to be made, or cannot be satisfied at all. Each planning
@@ -72,22 +197,7 @@ export function validateCreativePlan(plan){
   for(const ref of scene.assetRefs||[])assert(typeof ref==='string'&&ref.trim(),'镜头素材引用 ID 格式无效：'+scene.id);
   for(const asset of scene.assets||[])assert(typeof asset==='string'&&asset.trim(),'镜头素材路径格式无效：'+scene.id);
  }
- if(plan.script!==undefined){
-  assert(plan.script&&typeof plan.script==='object'&&!Array.isArray(plan.script),'创作方案 script 必须是对象');
-  if(plan.script.source!==undefined)assert(typeof plan.script.source==='string','script.source 必须是字符串');
-  if(plan.script.format!==undefined)assert(typeof plan.script.format==='string','script.format 必须是字符串');
-  if(plan.script.text!==undefined)assert(typeof plan.script.text==='string','script.text 必须是字符串');
-  if(plan.script.notes!==undefined)assert(typeof plan.script.notes==='string','script.notes 必须是字符串');
-  if(plan.script.sentences!==undefined){
-   assert(Array.isArray(plan.script.sentences),'script.sentences 必须是数组');
-   for(const sentence of plan.script.sentences){
-    assert(sentence&&typeof sentence.text==='string'&&sentence.text.trim(),'script.sentences 缺少文本');
-    if(sentence.startSeconds!==undefined)assert(Number.isFinite(sentence.startSeconds)&&sentence.startSeconds>=0,'script 句子起始时间无效');
-    if(sentence.endSeconds!==undefined)assert(Number.isFinite(sentence.endSeconds)&&sentence.endSeconds>=0,'script 句子结束时间无效');
-    if(sentence.sceneId!==undefined)assert(typeof sentence.sceneId==='string','script 句子场景 ID 无效');
-   }
-  }
- }
+ if(plan.script!==undefined)validateScript(plan.script);
  return plan;
 }
 // What the plan promised versus what actually exists on disk. This runs when

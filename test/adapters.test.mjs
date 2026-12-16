@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,mkdir,writeFile,rm} from 'node:fs/promises';
+import {mkdtemp,mkdir,writeFile,rm,symlink,lstat,realpath,readFile} from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import {NativeSkillAdapter} from '../apps/server/src/skills/native.ts';
@@ -8,7 +8,7 @@ import {ShotcraftAdapter} from '../apps/server/src/skills/shotcraft.ts';
 import {TableVideoAdapter} from '../apps/server/src/skills/table-video.ts';
 import {loadRegistry} from '../apps/server/src/config/registry.ts';
 import {claudeSandboxProfile,assertClaudeResult,resolveClaudeModel} from '../apps/server/src/agents/claude-runner.ts';
-import {codexSandboxProfile} from '../apps/server/src/agents/codex-runner.ts';
+import {codexSandboxProfile,prepareCodexHome,minimalCodexConfig} from '../apps/server/src/agents/codex-runner.ts';
 import {sandboxProfile} from '../apps/server/src/agents/sandbox.ts';
 const spec={id:'fixture-skill',env:'FIXTURE_SKILL_PATH',candidates:['/nonexistent/skill'],required:['SKILL.md','references/rules.md'],intro:'测试 Skill'};
 async function fixture(t){const root=await mkdtemp(path.join(os.tmpdir(),'skill-'));t.after(()=>rm(root,{recursive:true,force:true}));await mkdir(path.join(root,'references'),{recursive:true});await writeFile(path.join(root,'SKILL.md'),'# skill');await writeFile(path.join(root,'references/rules.md'),'# rules');return root}
@@ -77,6 +77,31 @@ test('Claude 沙箱只允许任务目录、临时目录和任务隔离状态目�
  assert.match(codex,/subpath "\/tmp\/project\/\.runtime\/codex"/);
  assert.doesNotMatch(codex,/\.codex"/);
 });
+test('Codex 隔离目录迁移旧 skills 链接并保留独立系统技能目录',async t=>{
+ const root=await mkdtemp(path.join(os.tmpdir(),'codex-home-'));t.after(()=>rm(root,{recursive:true,force:true}));
+ const realHome=path.join(root,'real'),target=path.join(root,'runtime');
+ await mkdir(path.join(realHome,'skills','.system'),{recursive:true});
+ await mkdir(path.join(realHome,'skills','custom'),{recursive:true});
+ await writeFile(path.join(realHome,'skills','.system','marker'),'real');
+ await mkdir(target);await symlink(path.join(realHome,'skills'),path.join(target,'skills'));
+ await prepareCodexHome(realHome,target);
+ assert.equal((await lstat(path.join(target,'skills'))).isSymbolicLink(),false);
+ assert.equal(await realpath(path.join(target,'skills','custom')),await realpath(path.join(realHome,'skills','custom')));
+ await mkdir(path.join(target,'skills','.system'),{recursive:true});
+ await writeFile(path.join(target,'skills','.system','marker'),'isolated');
+ assert.equal(await readFile(path.join(realHome,'skills','.system','marker'),'utf8'),'real');
+ await prepareCodexHome(realHome,target);
+});
+test('临时 Codex config 只保留模型配置，移除插件/MCP/推荐工具以减小上下文',()=>{
+ const source=`notify = [\n  "hook",\n]\nmodel = "gpt-6-sol"\nmodel_reasoning_effort = "medium"\n\n[plugins."browser@openai-bundled"]\nenabled = true\n\n[mcp_servers.node_repl]\ncommand = "node"\n\n[profiles.fast]\nmodel = "gpt-fast"\n\n[model_providers.custom]\nbase_url = "https://example.com"\n`;
+ const filtered=minimalCodexConfig(source);
+ assert.match(filtered,/model = "gpt-6-sol"/);
+ assert.match(filtered,/model_reasoning_effort = "medium"/);
+ assert.match(filtered,/\[profiles\.fast\]/);
+ assert.match(filtered,/\[model_providers\.custom\]/);
+ assert.doesNotMatch(filtered,/plugins|mcp_servers|notify|browser/);
+});
+
 test('两个 Agent 的沙箱都放行 zsh heredoc 与 /dev/null，只拦工作台端口',()=>{const quoteTest=profile=>{assert.match(profile,/\(literal "\/dev\/null"\)/);assert.match(profile,/\(literal "\/dev\/tty"\)/);assert.match(profile,/\(subpath "\/private\/tmp"\)/);assert.doesNotMatch(profile,/localhost:\*/);assert.doesNotMatch(profile,/deny file-write\*\)\s*\(allow file-write\*\)/)};quoteTest(claudeSandboxProfile({cwd:'/tmp/work',tmp:'/private/var/folders/x/T',stateDirs:['/tmp/isolated-state'],controllerPort:4000}));const codex=sandboxProfile({cwd:'/tmp/work',writable:['/private/var/folders/x/T','/Users/someone/.codex'],controllerPort:4000});quoteTest(codex);assert.match(codex,/\(deny network-outbound \(remote ip "localhost:4000"\)\)/)});
 test('Claude 退出码为 0 但结果事件报错时必须失败',()=>{const ok=JSON.stringify({type:'result',subtype:'success',is_error:false,result:'done'});assert.equal(assertClaudeResult('{"type":"system"}\n'+ok).result,'done');const error=JSON.stringify({type:'result',subtype:'success',is_error:true,api_error_status:503,result:'API Error: 503'});assert.throws(()=>assertClaudeResult(error),/Claude 执行失败.*503/);assert.throws(()=>assertClaudeResult('{"type":"system"}'),/没有返回结果事件/)});
 test('Claude 默认模型按 CLI 设置解析别名映射',()=>{

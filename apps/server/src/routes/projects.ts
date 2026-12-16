@@ -6,12 +6,16 @@ import {assertPreset} from '../skills/presets.ts';
 import {analyzeAsset} from '../assets/analyzer.ts';
 import {assetPath} from '../../../../packages/shared/src/assets.ts';
 import {publicStyleOptions} from '../artifacts/style-options.ts';
+import {hasRecordedNarration} from '../workflow/script.ts';
 
-const publicProject=(project:any,{jobs=[]}={})=>{
+const publicProject=(project:any,{jobs=[],uploadsRoot=null}:any={})=>{
  // The provider-only path of a material record is a controller detail; the UI
- // only needs the project-relative path and analysis result.
+ // only needs the project-relative path and analysis result. Expose the upload
+ // folder itself so users can see where confirmed material is stored.
  const manifest=project.assetManifest?{...project.assetManifest,assets:project.assetManifest.assets.map(({path:_path,...asset}:any)=>asset)}:null;
- return {...project,assetManifest:manifest,jobs};
+ const script=project.script||project.revisions?.plan?.plan?.script||null;
+ const uploadDir=project.sourceFolder&&uploadsRoot?path.join(String(uploadsRoot),...String(project.sourceFolder).split('/')):null;
+ return {...project,script,narrationLocked:hasRecordedNarration(project,script),assetManifest:manifest,uploadDir,jobs};
 };
 
 // Project-scoped API. Everything user-visible about plans, assets and
@@ -20,6 +24,7 @@ const publicProject=(project:any,{jobs=[]}={})=>{
 export async function projectRoutes({req,res,url,parts,store,workflow,json,body,base,skills,editors,providers,registry}:any){
  if(parts[0]!=='api'||parts[1]!=='projects'||!parts[2])return false;
  const id=parts[2],operation=parts.slice(3).join('/');
+ const projectDir=(project:any)=>typeof workflow.projectDirFor==='function'?workflow.projectDirFor(project):path.join(base,'projects',project.id);
  if(req.method==='DELETE'&&!operation){await workflow.remove(id);json(res,200,{ok:true});return true}
  if(req.method==='GET'&&operation==='events'){
   store.get(id);
@@ -40,18 +45,35 @@ export async function projectRoutes({req,res,url,parts,store,workflow,json,body,
    json(res,200,editor&&revision?{supported:true,...await editor.checkCompatibility(path.resolve(revision.cwd,revision.artifact?.source?.root||'.'))}:{supported:false,compatible:false,manifestHasEditor,report:manifestHasEditor===false?'当前 Skill 没有原生编辑器；使用通用 Remotion 预览与审核':editor?'当前项目还没有可检查的工程':'当前项目没有可检查的 Talkcraft 工程'});
    return true;
   }
-  if(operation==='creative-plan'){json(res,200,project.revisions.plan?{plan:project.revisions.plan.plan,revision:{hash:project.revisions.plan.hash,jobId:project.revisions.plan.jobId,evidence:project.revisions.plan.evidence,styleFrames:project.revisions.plan.styleFrames||[],styleApplied:project.revisions.plan.styleApplied||null,createdAt:project.revisions.plan.createdAt},manifest:publicProject(project).assetManifest,needs:project.assetNeeds||[],checkpoint:project.checkpoints?.plan||null,styleOptions:publicStyleOptions(project),selectedStyleId:project.revisions.plan.plan?.style?.selectedStyleId||null}:{plan:null,manifest:publicProject(project).assetManifest,styleOptions:publicStyleOptions(project)});return true}
+  if(operation==='creative-plan'){const scriptState=workflow.scriptState?workflow.scriptState(project):{script:project.script||project.revisions.plan?.plan?.script||null,narrationLocked:false,updatedAt:project.scriptUpdatedAt||null};json(res,200,project.revisions.plan?{plan:project.revisions.plan.plan,revision:{hash:project.revisions.plan.hash,jobId:project.revisions.plan.jobId,evidence:project.revisions.plan.evidence,styleFrames:project.revisions.plan.styleFrames||[],styleApplied:project.revisions.plan.styleApplied||null,createdAt:project.revisions.plan.createdAt},script:scriptState.script,narrationLocked:scriptState.narrationLocked,scriptUpdatedAt:scriptState.updatedAt,manifest:publicProject(project,{uploadsRoot:workflow.uploadsRoot}).assetManifest,needs:project.assetNeeds||[],checkpoint:project.checkpoints?.plan||null,styleOptions:publicStyleOptions(project),selectedStyleId:project.revisions.plan.plan?.style?.selectedStyleId||null}:{plan:null,script:scriptState.script,narrationLocked:scriptState.narrationLocked,scriptUpdatedAt:scriptState.updatedAt,manifest:publicProject(project,{uploadsRoot:workflow.uploadsRoot}).assetManifest,styleOptions:publicStyleOptions(project)});return true}
+  if(operation==='script'){json(res,200,workflow.scriptState?workflow.scriptState(project):{script:project.script||project.revisions.plan?.plan?.script||null,narrationLocked:false,updatedAt:project.scriptUpdatedAt||null});return true}
   if(operation==='conversation'){json(res,200,{messages:store.messages(id),interactions:store.interactions(id)});return true}
-  if(operation==='assets'){json(res,200,publicProject(project).assetManifest);return true}
+  if(operation==='assets'){json(res,200,publicProject(project,{uploadsRoot:workflow.uploadsRoot}).assetManifest);return true}
   if(operation==='capabilities'){const presetId=project.preset&&project.preset!=='custom'?project.preset:null;if(!presetId)json(res,200,project.capabilityReport||null);else json(res,200,await planCapabilities({presetId,skills,editors}));return true}
-  if(operation.startsWith('asset-frame/')){const filename=operation.slice('asset-frame/'.length);const manifest=project.assetManifest;const allowed=(manifest?.assets||[]).flatMap((asset:any)=>asset.keyframes||[]).some((file:string)=>path.basename(file)===filename);if(!allowed)throw new Error('关键帧不属于当前项目');const file=path.join(base,'projects',id,'keyframes',filename);res.writeHead(200,{'Content-Type':'image/jpeg','Cache-Control':'private, max-age=600'});res.end(await readFile(file));return true}
-  json(res,200,operation==='artifacts'?Object.values(project.revisions).map((revision:any)=>revision.artifactManifest):operation==='storyboard'?project.revisions.storyboard:operation==='keyframes'?project.revisions.keyframes:operation==='plan'?project.revisions.plan:operation==='jobs'?store.jobs(id):publicProject(project,{jobs:store.jobs(id)}));
+  if(operation.startsWith('asset-frame/')){const filename=operation.slice('asset-frame/'.length);const manifest=project.assetManifest;const allowed=(manifest?.assets||[]).flatMap((asset:any)=>asset.keyframes||[]).some((file:string)=>path.basename(file)===filename);if(!allowed)throw new Error('关键帧不属于当前项目');const file=path.join(projectDir(project),'keyframes',filename);res.writeHead(200,{'Content-Type':'image/jpeg','Cache-Control':'private, max-age=600'});res.end(await readFile(file));return true}
+  json(res,200,operation==='artifacts'?Object.values(project.revisions).map((revision:any)=>revision.artifactManifest):operation==='storyboard'?project.revisions.storyboard:operation==='keyframes'?project.revisions.keyframes:operation==='plan'?project.revisions.plan:operation==='jobs'?store.jobs(id):publicProject(project,{jobs:store.jobs(id),uploadsRoot:workflow.uploadsRoot}));
   return true;
  }
  const limit=operation==='editor/save'?20*1024*1024:operation==='assets/add'?1024*1024:1024*1024;
  const input=JSON.parse((await body(req,limit)).toString()||'{}');
  let result:any;
+ if(operation.startsWith('review/notes/')){
+  const segments=operation.split('/');
+  const noteId=segments[2],noteAction=segments[3];
+  if(noteAction==='dispatch')result=workflow.dispatchReviewNote(id,noteId);
+  else if(noteAction==='respond')result=workflow.respondReviewNote(id,noteId,String(input.action||''),String(input.text||''));
+  else throw new Error('未知审片操作');
+  json(res,200,result);return true;
+ }
+ if(operation.startsWith('review/shots/')){
+  const segments=operation.split('/');
+  const sceneId=segments[2],shotAction=segments[3];
+  if(shotAction==='status')result=workflow.setReviewShotStatus(id,sceneId,input);
+  else throw new Error('未知镜头审片操作');
+  json(res,200,result);return true;
+ }
  switch(operation){
+  case 'review/notes':{const note=await workflow.createReviewNote(id,input);result=input.dispatch?workflow.dispatchReviewNote(id,note.id):note;break}
   case 'editor/open':{
    const project=store.get(id),editor=workflow.editorFor(project),revision=project.revisions.production||project.revisions.storyboard;
    if(!editor||!revision)throw new Error('当前项目没有可用编辑器工程');
@@ -74,6 +96,8 @@ export async function projectRoutes({req,res,url,parts,store,workflow,json,body,
   case 'final/approve':result=workflow.approve(id,'production',input.hash);break;
   case 'approve':result=workflow.approve(id,input.stage,input.hash);break;
   case 'revisions':case 'revise':result=workflow.revise(id,input.stage,input.feedback,{sceneId:input.sceneId,visualNotes:input.visualNotes,assets:input.assets});break;
+  case 'script':case 'script/save':case 'script/edit':result=await workflow.editScript(id,input.script??input);break;
+  case 'script/paragraph':result=workflow.postScriptParagraph(id,input);break;
   case 'plan/replan':case 'replan':result=workflow.replan(id,input.feedback);break;
   case 'retry':result=workflow.retry(id);break;
   case 'conversation/message':result=workflow.postMessage(id,input.text);break;
@@ -96,7 +120,7 @@ export async function projectRoutes({req,res,url,parts,store,workflow,json,body,
    project.assetsDirty=false;
    project.assets=project.assets;
    project.assetsDirty=false;
-   await workflow.refreshAssetManifestFile(project,path.join(base,'projects',id));
+   await workflow.refreshAssetManifestFile(project,projectDir(project));
    store.save(project);
    if(project.revisions.plan)workflow.replan(id,`新增素材 ${record.relativePath}，请重新核对制作方案`);
    result=record;break;
@@ -113,7 +137,7 @@ export async function projectRoutes({req,res,url,parts,store,workflow,json,body,
    if(text&&record.analysisStatus==='probed')record.analysisStatus='described';
    if(!text&&record.analysisStatus==='described')record.analysisStatus='probed';
    if(input.licenseStatus){record.license={...record.license,status:input.licenseStatus,note:input.licenseNote||record.license?.note}}
-   await workflow.refreshAssetManifestFile(project,path.join(base,'projects',id));
+   await workflow.refreshAssetManifestFile(project,projectDir(project));
    store.save(project);
    if(project.revisions.plan)workflow.replan(id,`素材 ${record.relativePath} 的说明或授权已修改，请重新核对制作方案`);
    result=record;break;

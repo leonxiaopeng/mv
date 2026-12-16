@@ -23,3 +23,13 @@ test('任务工作目录预链接共享 runtime，避免每个 remotion 子目�
  await prepareTaskWorkspace(cwd,runtime);
  assert.equal((await lstat(path.join(cwd,'remotion','node_modules'))).isSymbolicLink(),false);
 });
+
+test('渲染器禁止 Chrome Crashpad 写用户 Library，并把崩溃目录限制在任务目录',async t=>{
+ const {chromiumOptions}=await import('../apps/renderer/src/chromium-options.ts');
+ const dir=await mkdtemp(path.join(os.tmpdir(),'chromium-options-'));t.after(()=>rm(dir,{recursive:true,force:true}));
+ const options=chromiumOptions(dir);
+ assert.equal(options.flags['disable-crash-reporter'],true);
+ assert.equal(options.flags['disable-breakpad'],true);
+ assert.equal(options.flags['crash-dumps-dir'],path.join(dir,'.studio-render','crashpad'));
+ await access(path.join(dir,'.studio-render','crashpad'));
+});

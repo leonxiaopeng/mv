@@ -38,7 +38,7 @@ export function AgentConversation({project}:{project:any}){
    </div>
   </div>}
   <section className="panel agent-conversation"><div className="conversation-head"><h3>创作对话</h3>{pending.length>0&&<span className="badge conversation-waiting">等待你确认 {pending.length}</span>}</div>
-   <p className="muted conversation-hint">执行 Skill 时，Agent 可以按 Skill 流程在这里提问或让你选择；需要你确认时会弹出窗口，任务暂停在当前阶段，回答后自动继续。</p>
+   <p className="muted conversation-hint">执行 Skill 时，Agent 可以按 Skill 流程在这里提问或让你选择；需要你确认时会弹出窗口，任务暂停在当前阶段，回答后自动继续。你也可以直接在这里补充创作意图、调整画面文字、纠正素材匹配或优化表达——Agent 会结合所选 Skill 规则直接修改创作脚本，而不是只给建议。</p>
    {pending.length>0&&<div className="conversation-alert" role="alert"><strong>{pending.some((item:any)=>item.source==='platform')?'平台正在等待你的确认':'Agent 正在等待你的回答'}</strong><span>{pending.map((item:any)=>`${stageNames[item.stage]||item.stage}：${item.question||'请确认'}`).join('；')}</span>{!activeModal&&<button className="secondary" onClick={()=>setDismissed(current=>current.filter(id=>!pending.some((item:any)=>item.interactionId===id)))}>打开确认窗口</button>}</div>}
    <div aria-live="polite" className="conversation-history">{(data.messages||[]).map((message:any)=><div key={message.id} className={`conversation-message ${message.role}`}><strong>{message.role==='user'?'你':'Agent'}</strong><p>{message.text}</p><small>{new Date(message.createdAt).toLocaleString()}{message.status==='queued'?' · 已排队':''}</small></div>)}</div>
    {pending.map((item:any)=><div key={item.interactionId} className="conversation-request"><strong>{stageNames[item.stage]||item.stage} · {requestLabel(item.type)}</strong><p>{item.question}</p>

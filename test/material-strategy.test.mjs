@@ -125,5 +125,5 @@ test('批准方案后流程停在平台弹窗，回答策略才继续关键帧�
  assert.ok(found);
  assert.equal(found.source.provider,'openverse');
  assert.ok(x.assets.some(asset=>asset.relativePath==='video-001/found/openverse/cover.png'&&asset.origin==='agent_found'));
- await readFile(path.join(w.root,'uploads',created.id,'video-001/found/openverse/cover.png'));
+ await readFile(path.join(w.root,'uploads','video-001/found/openverse/cover.png'));
 });

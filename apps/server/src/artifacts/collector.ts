@@ -3,10 +3,10 @@ import {createReadStream} from 'node:fs';
 import {createHash} from 'node:crypto';
 import path from 'node:path';
 import {assert,validateArtifact,hash} from '../../../../packages/shared/src/contracts.ts';
-const excluded=new Set(['node_modules','.git','player','.studio-render']);
+const excluded=new Set(['node_modules','.git','player','.studio-render','previews','output','editor','workspace','scenes','.studio','review']);
 // Paths the platform writes into every task directory; they are not the agent's
 // output and must not enter the artifact hash.
-const injected=new Set(['motion-registry.json','asset-manifest.json','keyframes','isolation.sb']);
+const injected=new Set(['motion-registry.json','asset-manifest.json','keyframes','isolation.sb','agent-transcript.log','approved-plan.json','creative-plan.json','plan.json','approved-storyboard.json','creative-script.json','asset-finder.mjs','.asset-finder.json','found-assets.json','manifest.json','render-manifest.json']);
 export async function fileHash(filename:string){const sum=createHash('sha256');for await(const chunk of createReadStream(filename))sum.update(chunk);return sum.digest('hex')}
 export async function safeFile(root:string,relative:string){assert(typeof relative==='string'&&relative.length&&!path.isAbsolute(relative),'产物路径必须为相对路径');const file=path.resolve(root,relative);assert(file.startsWith(path.resolve(root)+path.sep),'产物路径越界');const resolved=await realpath(file);assert(resolved.startsWith(await realpath(root)+path.sep),'产物符号链接越界');assert((await lstat(file)).isFile(),'产物必须是普通文件');return file}
 export class IndexedArtifactAdapter {
@@ -50,6 +50,14 @@ export class IndexedArtifactAdapter {
  const storyboard=validateArtifact(JSON.parse(await readFile(await safeFile(workDir,index.storyboard),'utf8')),engine==='timeline'?'storyboard':stage);
  let source:any=null;if(index.remotion){const root=path.resolve(workDir,index.remotion.root||'.');assert(root===path.resolve(workDir)||root.startsWith(path.resolve(workDir)+path.sep),'Remotion 根目录越界');await safeFile(root,index.remotion.entry);if(index.remotion.componentModule)await safeFile(root,index.remotion.componentModule);source={...index.remotion,root:path.relative(workDir,root)||'.'};storyboard.entry=source.entry;storyboard.compositionId=source.compositionId}
  if(index.preview)await safeFile(workDir,index.preview);
+ // Keep storyboard scene descriptions to one concise line: agents sometimes
+ // append long analysis/self-check essays that pollute review UI and prompts.
+ for(const scene of storyboard.scenes||[]){
+  if(typeof scene.design!=='string')continue;
+  const text=scene.design.replace(/\s+/g,' ').trim();
+  if(text.length>160){const first=text.split(/[。；;\n]/).map(part=>part.trim()).filter(Boolean)[0]||text;scene.design=first.length>160?first.slice(0,160).trimEnd()+'…':first}
+  else scene.design=text;
+ }
  assert(index.preview||source||engine==='timeline','没有可播放预览、可构建的 Remotion 工程或时间轴');
  return {schemaVersion:1,artifacts,storyboard,source,preview:index.preview||null,timeline:timelineIndex,engine,workDir,stage};
  }

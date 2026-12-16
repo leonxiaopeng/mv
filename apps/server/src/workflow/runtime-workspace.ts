@@ -14,9 +14,10 @@ async function ensureRuntimeLink(directory:string,runtimeModules:string){
  try{await symlink(runtimeModules,target,'dir')}catch(error:any){if(error.code!=='EEXIST')throw error}
 }
 
-/** Every task gets a fresh snapshot directory for isolation. Link the shared
- *  Remotion runtime there once instead of making each Agent initialise its own
- *  node_modules (and webpack cache) inside every remotion/ subfolder. */
+/** Link the shared Remotion runtime once in the project's working directory
+ *  instead of making each Agent initialise its own node_modules (and webpack
+ *  cache) inside every task snapshot or remotion/ subfolder. Idempotent: the
+ *  same working directory is reused across stages. */
 export async function prepareTaskWorkspace(cwd:string,runtimeModules:string){
  await ensureRuntimeLink(cwd,runtimeModules);
  // Prior storyboard/production snapshots may already contain a remotion
