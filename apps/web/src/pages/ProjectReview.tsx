@@ -61,14 +61,23 @@ export function ProjectReview({project:p,action,onDelete,capabilities}:{project:
   <div className="project-heading"><div><span className="eyebrow">PROJECT WORKSPACE</span><h2>{p.title}</h2><p className="muted">{p.brief}</p>
    {p.workspace?.path&&<p className="workspace-path muted">项目工作区：<code>{p.workspace.path}</code></p>}
    {(p.template?.card||p.template?.theme||p.styleReferences?.length>0)&&<p className="muted">Skill 风格参考：{p.template?.theme?.name||p.template?.card?.name||'未指定'}{p.template?.theme&&p.template?.card?' + '+p.template.card.name:''}{p.styleReferences?.length?` · 参考图片 ${p.styleReferences.length} 张`:''}</p>}
-  </div><span className={`badge status-badge status-${String(p.status||'').toLowerCase()}`}>{projectStatusLabel(p)}</span></div>
+  </div>
+   <div className="project-heading-side">
+    <span className={`badge status-badge status-${String(p.status||'').toLowerCase()}`}>{projectStatusLabel(p)}</span>
+    <div className="project-actions">
+     {p.status==='FAILED'&&<button onClick={()=>action('retry')}>从当前进度重试</button>}
+     {generating&&<button className="secondary" onClick={()=>action('cancel')}>取消任务</button>}
+     {p.outputJob&&<a className="project-download" href={`/media/${p.id}/final`} download="final.mp4">下载高清 MP4</a>}
+     <button className="danger-ghost" title="删除项目及任务记录，不可恢复" onClick={()=>onDelete(p.id)}>删除项目</button>
+    </div>
+   </div>
+  </div>
   {p.error&&<div className="error">{p.error}</div>}
   <ProjectProgress project={p}/>
   {showProduction&&<ProductionReview p={p} action={action}/>}
   <AgentConversation project={p}/>
   {planApproved&&<CreativeScript script={p.script||p.revisions?.plan?.plan?.script||null} title="创作脚本" hint="口播、时间与素材安排；需要调整可在创作对话中告诉 Agent。"/>}
   {(!planApproved||planPending||p.status==='PLANNING'||p.status==='ANALYZING'||p.status==='CREATED')&&<CreativeAnalysis project={p} action={action} capabilities={capabilities}/>}
-  <div className="actions">{p.status==='FAILED'&&<button onClick={()=>action('retry')}>从当前进度重试</button>}{generating&&<button onClick={()=>action('cancel')}>取消任务</button>}{p.outputJob&&<a href={`/media/${p.id}/final`} download="final.mp4">下载高清 MP4</a>}<button className="secondary" onClick={()=>onDelete(p.id)}>删除项目</button></div>
   <Assets project={p}/>
   <details className="panel"><summary>素材清单与分析结果</summary><pre>{JSON.stringify(p.assetManifest||p.analysis,null,2)}</pre></details>
   <details className="panel logs-panel"><summary>实时任务日志</summary>{(p.jobs||[]).map((job:any)=><div key={job.id} className={`job-log ${job.status}`}><h3><span className={`job-pill ${job.status}`}>{job.status}</span> {job.stage}</h3>{job.status==='running'&&<div className="indeterminate-bar" aria-hidden="true"><span/></div>}<pre>{job.log}{job.error}</pre></div>)}</details>

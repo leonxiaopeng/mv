@@ -10,6 +10,7 @@ import {assert,hash,validateCreativePlan,validatePlan,validateScript,mergeLocked
 import {hasRecordedNarration} from './script.ts';
 import {observedReads} from '../agents/reads.ts';
 import {assetCoverageWarnings,motionCoverage,planCoverageWarnings,sameOtherScenes,isApproved} from './guards.ts';
+import {motionLibraryFor,resolveReviewMotionCard} from './motion-cards.ts';
 import {setState,statusForStage} from './transitions.ts';
 import {validateMediaPlan} from '../media/quality.ts';
 import {buildTimelineProject} from '../artifacts/timeline.ts';
@@ -438,7 +439,28 @@ export class Workflow {
    else{assert(magic.startsWith('ffd8ff'),'JPEG 标注图格式无效');imageExt='jpg'}
    imageData=buffer;
   }
-  assert(text||imageData,'请填写审片意见或画圈注');
+  const resolvedCard=await resolveReviewMotionCard(project,this.skills,input.motionCard);
+  const motionCard=resolvedCard?{skill:resolvedCard.skill,id:resolvedCard.id,name:resolvedCard.name,category:resolvedCard.category,description:resolvedCard.description,source:resolvedCard.source}:null;
+  const requestedAssets=Array.isArray(input.assets)?input.assets:[];
+  assert(requestedAssets.length<=30,'单条意见最多选择 30 个素材');
+  const knownAssets=new Map((project.assets||[]).map((asset:any)=>[relativeAssetPath(asset),asset]));
+  const noteAssets:any[]=[];
+  for(const item of requestedAssets){
+   const raw=typeof item==='string'?item:String(item?.relativePath||item?.path||'');
+   if(!raw)continue;
+   let relativePath:string;
+   try{relativePath=relativeAssetPath({relativePath:raw})}catch{throw new Error('所选素材路径无效：'+raw)}
+   assert(knownAssets.has(relativePath),'所选素材不存在于当前项目：'+relativePath);
+   if(noteAssets.some(asset=>asset.relativePath===relativePath))continue;
+   const source:any=knownAssets.get(relativePath);
+   const manifestAsset=(project.assetManifest?.assets||[]).find((asset:any)=>relativeAssetPath(asset)===relativePath);
+   noteAssets.push({relativePath,name:source?.name||manifestAsset?.name||path.basename(relativePath),type:manifestAsset?.type||'',duration:manifestAsset?.duration??null});
+  }
+  const fallbackParts=[];
+  if(motionCard)fallbackParts.push(`套用动效卡「${motionCard.name}」`);
+  if(noteAssets.length)fallbackParts.push(`使用素材：${noteAssets.map(asset=>asset.name||asset.relativePath).join('、')}`);
+  const noteText=text||fallbackParts.join('；');
+  assert(noteText||imageData,'请填写审片意见、画圈注、选择动效卡或素材');
   const fps=revision.artifact.fps||30;
   const numericFrame=Number.isFinite(Number(input.frame))?Math.max(0,Math.round(Number(input.frame))):Number.isFinite(Number(input.timeSeconds))?Math.max(0,Math.round(Number(input.timeSeconds)*fps)):scene.startFrame;
   const timeSeconds=Number.isFinite(Number(input.timeSeconds))?Math.max(0,Number(input.timeSeconds)):numericFrame/fps;
@@ -454,7 +476,7 @@ export class Workflow {
   const shapes=this.sanitizeReviewShapes(input.shapes);
   const scope=input.scope==='global'?'global':'shot';
   const status=input.status==='再改'?'再改':'待处理';
-  const note={id:noteId,sceneId,stage,text,frame:numericFrame,timeSeconds,markedImage,shapes,scope,status,owner:null,createdAt:now,updatedAt:now,versions:[],replies:[],log:[{at:now,stage:status==='再改'?'人工要求再改':'已创建审片意见',owner:'用户'}]};
+  const note={id:noteId,sceneId,stage,text:noteText,motionCard,assets:noteAssets,frame:numericFrame,timeSeconds,markedImage,shapes,scope,status,owner:null,createdAt:now,updatedAt:now,versions:[],replies:[],log:[{at:now,stage:status==='再改'?'人工要求再改':'已创建审片意见',owner:'用户'}]};
   review.notes.push(note);
   this.store.save(project);
   return note;
@@ -598,6 +620,35 @@ export class Workflow {
   const nowText=note.timeSeconds!==undefined?Number(note.timeSeconds).toFixed(2):'';
   const replies=(note.replies||[]).map((reply:any)=>`- ${reply.from}: ${reply.text}`).join('\n');
   const compactSceneDesign=(value:any)=>{const text=String(value||'').replace(/\s+/g,' ').trim();return text.length>140?text.slice(0,140)+'…':text};
+  const compact=(value:any,max:number)=>{const text=String(value||'').replace(/\s+/g,' ').trim();return text.length>max?text.slice(0,max)+'…':text};
+  const motionCard=note.motionCard||null;
+  const noteAssets=Array.isArray(note.assets)?note.assets:[];
+  let assetSection='';
+  if(noteAssets.length){
+   const workspacePathFor=(relative:string)=>{
+    const candidates=[path.posix.join('public/assets',relative),relative.startsWith('assets/')?path.posix.join('public',relative):null].filter(Boolean) as string[];
+    for(const candidate of candidates){if(existsSync(path.join(cwd,...candidate.split('/'))))return candidate}
+    return candidates[0]||path.posix.join('public/assets',relative);
+   };
+   assetSection=`\n## 指定使用素材
+- 用户要求这一镜必须使用以下真实项目素材（工作目录内实际位置 / 原始相对路径）：
+${noteAssets.map((asset:any)=>`- ${workspacePathFor(asset.relativePath)}（${asset.relativePath}${asset.type?`，${asset.type}${asset.duration?`，${Number(asset.duration).toFixed(1)}s`:''}`:''}）${asset.name&&asset.name!==path.basename(asset.relativePath)?` · ${asset.name}`:''}`).join('\n')}
+- 必须在本镜实际画面中引用/展示这些素材：先核对素材与其真实元数据/关键帧，按镜头内容选择画面或片段；禁止只在 design 里写素材名、用占位图替代或忽略其中任何一项。视频/音频可按镜头时长截取真实片段；文件引用保持可构建/可渲染，并在回复中说明每个素材用在了哪里。其他镜头保持原样。\n`;
+  }
+  let motionCardSection='';
+  if(motionCard){
+   const motionSkill=this.skills?.[motionCard.skill];
+   let cardRoot='';
+   if(typeof motionSkill?.locate==='function'){try{cardRoot=await motionSkill.locate()}catch{}}
+   else if(typeof motionSkill?.root==='string')cardRoot=motionSkill.root;
+   const cardSource=motionCard.source?(cardRoot?path.resolve(cardRoot,motionCard.source):motionCard.source):'';
+   motionCardSection=`\n## 指定套用动效卡
+- 用户要求这一镜套用 Skill 动效卡：${motionCard.name||motionCard.id}（${motionCard.skill} / ${motionCard.id}）
+- 分类：${motionCard.category||'未分类'}
+- 卡片说明：${compact(motionCard.description,240)||'（无）'}
+- 卡片源码：${cardSource||'（Skill 未提供源码路径，请按 Skill 文档查找该卡）'}（只读参考，禁止修改 Skill 目录）
+- 必须真实套用这张卡：先读卡片源码/说明，理解其动效结构与可用参数，再修改本镜工程代码，把卡片效果落到镜头 ${scene.id} 的实际画面中（用本镜口播、画面与素材填充参数）。禁止只在 design 里写卡名或口头声称已复用；如果当前渲染路径不能直接引用该卡片源码，就在工程内按卡片源码等价实现其效果，并在回复里说明套用位置。其他镜头保持原样。\n`;
+  }
   const prompt=`你在修改一期视频中的一个镜头。用户在审片台提交了一条审片意见，你只按这条意见修改该镜头的工程代码/数据。
 ## 审片意见
 - 编号 ${note.id}，镜头 ${scene.id}（${timing}），用户停在成片 ${nowText} 秒（第 ${note.frame??'?'} 帧）。
@@ -607,7 +658,7 @@ ${replies?`- 往返记录：\n${replies}\n`:''}- 这一镜的口播：${scene.na
 - 标注图：${images.length?images.join('、'):'（无）'}（图里的红圈/箭头是用户画的，不是画面内容）
 - 项目要求：${project.brief||''}
 - 当前渲染路径：${isTimeline?'共享时间轴引擎（数据来自 storyboard.json / timeline.json）':'Skill 原生 Remotion 工程'}
-## 相关工程文件
+${motionCardSection}${assetSection}## 相关工程文件
 - 项目工作目录：${cwd}
 - 检测到的相关文件：${files.length?files.map((file:any)=>file.path).join('、'):'（未自动找到，请只在这些数据文件中定位该镜：storyboard.json / timeline.json 或源码目录）'}
 ## 要求
@@ -617,13 +668,18 @@ ${replies?`- 往返记录：\n${replies}\n`:''}- 这一镜的口播：${scene.na
 4. 先看标注图（若有），按画面和意见定位问题；改完后不需要自己启动整片渲染，平台会自动只重渲这一镜交给用户复核。
 5. 如果工程是共享时间轴数据，保持 storyboard.json/timeline.json 的 schema 与镜头 id 一致；如果是 Remotion 源码，保持可构建。
 最后只回复一两句中文：改了什么（具体到文件或数值），有没有没做到的地方。`;
-  const task={id:job.id,stage:'review-repair',sceneId:scene.id,brief:project.brief,model:config.model,projectTitle:project.title,engine:isTimeline?'timeline':'native',note:{id:note.id,text:note.text,timeSeconds:note.timeSeconds,frame:note.frame},scene:{id:scene.id,narration:scene.narration,design:compactSceneDesign(scene.design)},images,script:this.scriptFor(project)};
+  const task={id:job.id,stage:'review-repair',sceneId:scene.id,brief:project.brief,model:config.model,projectTitle:project.title,engine:isTimeline?'timeline':'native',note:{id:note.id,text:note.text,timeSeconds:note.timeSeconds,frame:note.frame,assets:noteAssets},motionCard,scene:{id:scene.id,narration:scene.narration,design:compactSceneDesign(scene.design)},images,script:this.scriptFor(project)};
   note.log.push({at:new Date().toISOString(),stage:'Codex 改代码中',owner:'Codex'});
   note.updatedAt=new Date().toISOString();
   this.store.save(project);
-  onLog(`[审片返修] 交给本机审片执行器（${reviewAgentId}）：${note.id} · 镜头 ${scene.id} · ${note.text||'圈注'}\n`);
+  onLog(`[审片返修] 交给本机审片执行器（${reviewAgentId}）：${note.id} · 镜头 ${scene.id} · ${note.text||'圈注'}${motionCard?` · 动效卡 ${motionCard.name||motionCard.id}`:''}${noteAssets.length?` · 素材 ${noteAssets.map((asset:any)=>asset.name||asset.relativePath).join('、')}`:''}\n`);
+  const reviewReadDirs:string[]=[];
+  for(const skillId of new Set([config.skill,motionCard?.skill].filter(Boolean))){
+   const adapter=this.skills?.[skillId as string];
+   if(typeof adapter?.readDirs==='function'){try{reviewReadDirs.push(...await adapter.readDirs())}catch{}}
+  }
   let agentResult;
-  try{agentResult=await agent.execute(task,{cwd,prompt,onLog,signal:this.abort.signal})}
+  try{agentResult=await agent.execute(task,{cwd,prompt,onLog,signal:this.abort.signal,readDirs:reviewReadDirs.length?reviewReadDirs:undefined})}
   catch(error:any){throw new Error('Codex 执行失败：'+error.message)}
   const summary=String(agentResult?.summary||'').trim();
   if(agentResult?.interaction)throw new Error('Codex 在单镜返修中请求用户交互，请把问题写成明确意见后重试');
@@ -667,7 +723,7 @@ ${replies?`- 往返记录：\n${replies}\n`:''}- 这一镜的口播：${scene.na
   project.revisionHistory||=[];project.revisionHistory.push({stage,revision});
   project.revisions[stage]=newRevision;
   await writeFile(path.join(projectDir,'.studio',`review-repair-${note.id}-${versionId}.json`),JSON.stringify({note,versionId,clipFile:clipRelative,revisionHash:newRevision.hash},null,2));
-  const versionRecord={id:versionId,version:versionNumber,noteId:note.id,sceneId:scene.id,file:clipRelative,revisionJobId:newJobId,jobId:job.id,artifactHash:newRevision.hash,sceneHash:hash(afterScene),startFrame:afterScene.startFrame,durationFrames:afterScene.durationFrames,fps:artifact.fps,width:artifact.width,height:artifact.height,createdAt:new Date().toISOString(),status:'待看',noteText:note.text,timeSeconds:note.timeSeconds,frame:note.frame,markedImage:note.markedImage||null,summary};
+  const versionRecord={id:versionId,version:versionNumber,noteId:note.id,sceneId:scene.id,file:clipRelative,revisionJobId:newJobId,jobId:job.id,artifactHash:newRevision.hash,sceneHash:hash(afterScene),startFrame:afterScene.startFrame,durationFrames:afterScene.durationFrames,fps:artifact.fps,width:artifact.width,height:artifact.height,createdAt:new Date().toISOString(),status:'待看',noteText:note.text,motionCard:note.motionCard||null,assets:note.assets||[],timeSeconds:note.timeSeconds,frame:note.frame,markedImage:note.markedImage||null,summary};
   versions.push(versionRecord);
   const doneAt=new Date().toISOString();
   note.status='待看';note.updatedAt=doneAt;note.versions.push(versionId);

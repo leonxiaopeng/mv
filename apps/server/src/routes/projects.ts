@@ -7,6 +7,7 @@ import {analyzeAsset} from '../assets/analyzer.ts';
 import {assetPath} from '../../../../packages/shared/src/assets.ts';
 import {publicStyleOptions} from '../artifacts/style-options.ts';
 import {hasRecordedNarration} from '../workflow/script.ts';
+import {motionLibraryFor} from '../workflow/motion-cards.ts';
 
 const publicProject=(project:any,{jobs=[],uploadsRoot=null}:any={})=>{
  // The provider-only path of a material record is a controller detail; the UI
@@ -47,6 +48,7 @@ export async function projectRoutes({req,res,url,parts,store,workflow,json,body,
   }
   if(operation==='creative-plan'){const scriptState=workflow.scriptState?workflow.scriptState(project):{script:project.script||project.revisions.plan?.plan?.script||null,narrationLocked:false,updatedAt:project.scriptUpdatedAt||null};json(res,200,project.revisions.plan?{plan:project.revisions.plan.plan,revision:{hash:project.revisions.plan.hash,jobId:project.revisions.plan.jobId,evidence:project.revisions.plan.evidence,styleFrames:project.revisions.plan.styleFrames||[],styleApplied:project.revisions.plan.styleApplied||null,createdAt:project.revisions.plan.createdAt},script:scriptState.script,narrationLocked:scriptState.narrationLocked,scriptUpdatedAt:scriptState.updatedAt,manifest:publicProject(project,{uploadsRoot:workflow.uploadsRoot}).assetManifest,needs:project.assetNeeds||[],checkpoint:project.checkpoints?.plan||null,styleOptions:publicStyleOptions(project),selectedStyleId:project.revisions.plan.plan?.style?.selectedStyleId||null}:{plan:null,script:scriptState.script,narrationLocked:scriptState.narrationLocked,scriptUpdatedAt:scriptState.updatedAt,manifest:publicProject(project,{uploadsRoot:workflow.uploadsRoot}).assetManifest,styleOptions:publicStyleOptions(project)});return true}
   if(operation==='script'){json(res,200,workflow.scriptState?workflow.scriptState(project):{script:project.script||project.revisions.plan?.plan?.script||null,narrationLocked:false,updatedAt:project.scriptUpdatedAt||null});return true}
+  if(operation==='motion-library'){json(res,200,await motionLibraryFor(project,skills||{}));return true}
   if(operation==='conversation'){json(res,200,{messages:store.messages(id),interactions:store.interactions(id)});return true}
   if(operation==='assets'){json(res,200,publicProject(project,{uploadsRoot:workflow.uploadsRoot}).assetManifest);return true}
   if(operation==='capabilities'){const presetId=project.preset&&project.preset!=='custom'?project.preset:null;if(!presetId)json(res,200,project.capabilityReport||null);else json(res,200,await planCapabilities({presetId,skills,editors}));return true}

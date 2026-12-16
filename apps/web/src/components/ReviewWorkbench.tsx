@@ -1,4 +1,5 @@
 import React,{useEffect,useRef,useState} from 'react';
+import {api} from '../api/client';
 
 type Tool='ellipse'|'arrow'|'rect'|'pen';
 type Shape={type:Tool;points:{x:number;y:number}[]};
@@ -59,6 +60,8 @@ export function ReviewWorkbench({project,revision,stage,action,history=[],viewJo
  const [noteText,setNoteText]=useState(''),[globalScope,setGlobalScope]=useState(false),[assignee,setAssignee]=useState(()=>{try{return localStorage.getItem('studio-review-assignee')||'manual'}catch{return 'manual'}});
  const [filter,setFilter]=useState('all'),[reopenTarget,setReopenTarget]=useState<{kind:'shot'|'note';id:string}|null>(null),[reopenText,setReopenText]=useState('');
  const [busy,setBusy]=useState(false),[toastText,setToastText]=useState(''),[banner,setBanner]=useState(''),[mediaError,setMediaError]=useState(false),[hoverNoteId,setHoverNoteId]=useState<string|null>(null),[masterReady,setMasterReady]=useState(false);
+ const [motionLibrary,setMotionLibrary]=useState<{skill:string;cards:any[];labels:Record<string,string>}|null>(null);
+ const [pickerOpen,setPickerOpen]=useState(false),[pickerCard,setPickerCard]=useState<any>(null),[noteCard,setNoteCard]=useState<any>(null),[cardQuery,setCardQuery]=useState(''),[cardCategory,setCardCategory]=useState('');
  const screenRef=useRef<HTMLDivElement>(null),mainPaneRef=useRef<HTMLDivElement>(null),canvasRef=useRef<HTMLCanvasElement>(null);
  const masterRef=useRef<HTMLVideoElement>(null),videoRef=useRef<HTMLVideoElement>(null),sideVideoRef=useRef<HTMLVideoElement>(null);
  const noteInputRef=useRef<HTMLTextAreaElement>(null),reopenInputRef=useRef<HTMLTextAreaElement>(null);
@@ -114,7 +117,42 @@ export function ReviewWorkbench({project,revision,stage,action,history=[],viewJo
 
  useEffect(()=>{
   setStrokes([]);setDrawing(null);setHoverNoteId(null);setReopenTarget(null);setMediaError(false);setCompareOld(false);
+  setNoteCard(null);setPickerOpen(false);setPickerCard(null);setCardQuery('');setCardCategory('');
  },[scene.id]);
+
+ useEffect(()=>{
+  let live=true;
+  setMotionLibrary(null);
+  api('/api/projects/'+project.id+'/motion-library').then((value:any)=>{
+   if(!live)return;
+   if(value?.skill&&value?.cards?.length)setMotionLibrary({skill:value.skill,cards:value.cards,labels:value.labels||{}});
+  }).catch(()=>{});
+  return()=>{live=false};
+ },[project.id]);
+
+ const motionCards=motionLibrary?.cards||[];
+ const cardCategories=Array.from(new Set(motionCards.map((card:any)=>card.category).filter(Boolean))) as string[];
+ const filteredCards=motionCards.filter((card:any)=>{
+  if(cardCategory&&card.category!==cardCategory)return false;
+  const query=cardQuery.trim().toLowerCase();
+  if(!query)return true;
+  return `${card.name||''} ${card.id||''} ${card.category||''} ${card.description||''}`.toLowerCase().includes(query);
+ });
+ const motionBase=motionLibrary?`/api/motions/${encodeURIComponent(motionLibrary.skill)}/`:'';
+ const cardThumb=(card:any)=>card?.thumb?`${motionBase}${encodeURIComponent(card.id)}/thumb`:'';
+ const cardPreview=(card:any)=>card?.preview?`${motionBase}${encodeURIComponent(card.id)}/preview`:'';
+ const sceneMotionRefs=(scene?.motionRefs||[]).map((ref:any)=>typeof ref==='string'?ref:ref?.id).filter(Boolean);
+ const motionCardName=(id:string)=>motionCards.find((card:any)=>card.id===id)?.name||id;
+ const openPicker=()=>{
+  if(!motionLibrary||locked||viewingOld)return;
+  setPickerCard(noteCard||motionCards.find((card:any)=>sceneMotionRefs.includes(card.id))||motionCards[0]||null);
+  setCardQuery('');setCardCategory('');setPickerOpen(true);
+ };
+ const applyCard=(card:any)=>{
+  if(!card||locked||viewingOld)return;
+  setNoteCard(card);setPickerOpen(false);setPickerCard(null);
+  requestAnimationFrame(()=>noteInputRef.current?.focus());
+ };
 
  const syncVideo=(video:HTMLVideoElement|null,entry:any,time:number,shouldPlay:boolean)=>{
   if(!video||!entry||isKeyframeEntry(entry))return;
@@ -259,8 +297,9 @@ export function ReviewWorkbench({project,revision,stage,action,history=[],viewJo
  };
  const sendNote=async()=>{
   if(busy||locked||viewingOld)return;
-  if(!noteText.trim()&&!strokes.length){toast('请写下意见或画圈注');return}
+  if(!noteText.trim()&&!strokes.length&&!noteCard){toast('请写下意见、画圈注，或选择动效卡');return}
   pause();setBusy(true);
+  const card=noteCard;
   try{
    let markedImage:any=null;const video=videoRef.current;
    if(video&&!mainIsKeyframe&&video.readyState>=2&&video.videoWidth){
@@ -269,10 +308,11 @@ export function ReviewWorkbench({project,revision,stage,action,history=[],viewJo
     if(context){context.drawImage(video,0,0,out.width,out.height);for(const shape of strokes)paintShape(context,shape);markedImage=out.toDataURL('image/png')}
    }
    const time=currentTime;
-   const ok=await action('review/notes',{stage,sceneId:scene.id,text:noteText,timeSeconds:time,frame:Math.round(time*fps),markedImage,shapes:strokes,scope:globalScope?'global':'shot',dispatch:assignee==='codex'});
+   const text=noteText.trim()||(card?`套用动效卡「${card.name||card.id}」`:'');
+   const ok=await action('review/notes',{stage,sceneId:scene.id,text,timeSeconds:time,frame:Math.round(time*fps),markedImage,shapes:strokes,scope:globalScope?'global':'shot',dispatch:assignee==='codex',motionCard:card?{skill:motionLibrary?.skill||card.skill||'',id:card.id,name:card.name}:null});
    if(!ok)throw Error('发送审片意见失败');
-   setNoteText('');setStrokes([]);setDrawing(null);
-   toast('已发送审片意见'+(assignee==='codex'?' · 交给 Codex':''));
+   setNoteText('');setStrokes([]);setDrawing(null);setNoteCard(null);setPickerOpen(false);setPickerCard(null);
+   toast(card?`已发送动效卡「${card.name||card.id}」${assignee==='codex'?' · 交给 Codex':''}`:'已发送审片意见'+(assignee==='codex'?' · 交给 Codex':''));
   }catch(e:any){toast(e.message)}finally{setBusy(false)}
  };
  const respondNote=async(note:any,actionName:'approve'|'reopen',text='')=>{
@@ -302,7 +342,7 @@ export function ReviewWorkbench({project,revision,stage,action,history=[],viewJo
   if(locked)return;
   const target=event.target as HTMLElement|null;
   const isInput=Boolean(target?.matches?.('input,textarea,select,[contenteditable=true]'));
-  if(event.key==='Escape'){clear();(document.activeElement as HTMLElement|null)?.blur?.();screenRef.current?.focus();return}
+  if(event.key==='Escape'){if(pickerOpen){setPickerOpen(false);return}clear();(document.activeElement as HTMLElement|null)?.blur?.();screenRef.current?.focus();return}
   if(isInput||event.ctrlKey||event.metaKey||event.altKey)return;
   const key=event.key.toLowerCase();
   if([' ','arrowleft','arrowright','arrowup','arrowdown','l','c','1','2','3','4','z'].includes(key))event.preventDefault();
@@ -389,14 +429,53 @@ export function ReviewWorkbench({project,revision,stage,action,history=[],viewJo
      {TOOLS.map(([value,label])=><button key={value} data-tool={value} className={tool===value?'selected':''} onClick={()=>setTool(value)}>{label}</button>)}
      <button onClick={undo}>Z 撤销</button>
      <button onClick={clear}>清空</button>
-     <label className="nmt-global"><input type="checkbox" checked={globalScope} onChange={event=>setGlobalScope(event.target.checked)}/>全片同类都改</label>
-     <label className="nmt-assignee">交给 <select value={assignee} onChange={event=>{setAssignee(event.target.value);try{localStorage.setItem('studio-review-assignee',event.target.value)}catch{}}}><option value="manual">手动</option><option value="codex">Codex</option></select></label>
+     <span className="nmt-tools-right">
+      {motionLibrary&&motionCards.length>0&&<button type="button" className={`nmt-motion-toggle ${noteCard?'selected':''}`} disabled={lockedNow} aria-expanded={pickerOpen} title={motionLibrary.labels?.cardTitle||'从当前 Skill 选择动效卡'} onClick={()=>{if(pickerOpen)setPickerOpen(false);else openPicker()}}>✦ 动效卡<em>{noteCard?'已选':motionCards.length}</em></button>}
+      <label className="nmt-global"><input type="checkbox" checked={globalScope} onChange={event=>setGlobalScope(event.target.checked)}/>全片同类都改</label>
+      <label className="nmt-assignee">交给 <select value={assignee} onChange={event=>{setAssignee(event.target.value);try{localStorage.setItem('studio-review-assignee',event.target.value)}catch{}}}><option value="manual">手动</option><option value="codex">Codex</option></select></label>
+     </span>
     </div>
+    {pickerOpen&&motionLibrary&&<div className="nmt-card-picker">
+     <div className="nmt-card-picker-head">
+      <div className="nmt-card-picker-title"><strong>{motionLibrary.labels?.cardTitle||'套用动效卡'}</strong><small>{motionLibrary.skill} · {motionCards.length} 张</small></div>
+      <input className="nmt-card-search" value={cardQuery} onChange={event=>setCardQuery(event.target.value)} placeholder="搜索名称、分类或效果" aria-label="搜索动效卡"/>
+      <select aria-label="动效卡分类" value={cardCategory} onChange={event=>setCardCategory(event.target.value)}><option value="">全部分类</option>{cardCategories.map(category=><option key={category} value={category}>{category}</option>)}</select>
+      <button type="button" onClick={()=>setPickerOpen(false)}>收起</button>
+     </div>
+     <div className="nmt-card-picker-body">
+      <div className="nmt-card-grid">
+       {filteredCards.length===0&&<p className="nmt-hint-line">没有匹配的动效卡</p>}
+       {filteredCards.map((card:any)=>{
+        const applied=sceneMotionRefs.includes(card.id);
+        return <button type="button" key={card.id} className={`nmt-card ${pickerCard?.id===card.id?'selected':''}`} title={card.description||card.name} onClick={()=>setPickerCard(card)} onDoubleClick={()=>applyCard(card)}>
+         <span className="nmt-card-thumb">{card.thumb?<img loading="lazy" src={cardThumb(card)} alt={card.name||card.id}/>:<span>{card.category||'动效'}</span>}{applied&&<i>已用</i>}</span>
+         <strong>{card.name||card.id}</strong>
+         <small>{card.category||card.id}</small>
+        </button>;
+       })}
+      </div>
+      <div className="nmt-card-detail">
+       {pickerCard?<>
+        <div className="nmt-card-preview">{pickerCard.preview?(pickerCard.previewKind==='html'?<iframe sandbox="allow-scripts" loading="lazy" title={`${pickerCard.name||pickerCard.id} 演示`} src={cardPreview(pickerCard)}/>:<img loading="lazy" src={cardPreview(pickerCard)} alt={`${pickerCard.name||pickerCard.id} 预览`}/>):<div className="nmt-card-no-preview">暂无演示预览</div>}</div>
+        <strong className="nmt-card-detail-name">{pickerCard.name||pickerCard.id}</strong>
+        <p className="nmt-card-detail-desc">{pickerCard.description||'暂无说明'}</p>
+        <div className="nmt-card-tags">{[...(pickerCard.category?[pickerCard.category]:[]),...(pickerCard.inputs||[])].slice(0,6).map((tag:any,index:number)=><span key={index}>{String(tag)}</span>)}</div>
+        <button type="button" className="nmt-card-apply" disabled={lockedNow} onClick={()=>applyCard(pickerCard)}>{sceneMotionRefs.includes(pickerCard.id)?'重新套用此卡':'套用到当前镜'}</button>
+       </>:<p className="nmt-hint-line">选择一张卡片查看演示与说明</p>}
+      </div>
+     </div>
+    </div>}
+    {noteCard&&<div className="nmt-card-attachment">
+     <span className="nmt-card-attachment-thumb">{noteCard.thumb?<img src={cardThumb(noteCard)} alt=""/>:'✦'}</span>
+     <div><small>将套用动效卡</small><strong>{noteCard.name||noteCard.id}{noteCard.category?` · ${noteCard.category}`:''}</strong></div>
+     <button type="button" disabled={lockedNow} onClick={()=>openPicker()}>更换</button>
+     <button type="button" disabled={lockedNow} onClick={()=>setNoteCard(null)}>移除</button>
+    </div>}
     <form className="nmt-note-form" onSubmit={event=>{event.preventDefault();void sendNote()}}>
-     <textarea ref={noteInputRef} rows={3} value={noteText} onChange={event=>setNoteText(event.target.value)} placeholder="写下修改要求，回车发送，Shift+回车换行" aria-label="修改意见" disabled={lockedNow} onKeyDown={event=>{if(event.key==='Enter'&&!event.shiftKey&&!(event.nativeEvent as any).isComposing){event.preventDefault();void sendNote()}}}/>
-     <button type="submit" disabled={busy||lockedNow}>{busy?'发送中…':'发送意见 ↵'}</button>
+     <textarea ref={noteInputRef} rows={3} value={noteText} onChange={event=>setNoteText(event.target.value)} placeholder={noteCard?'补充要求（可选）：例：只保留标题动效、改成主色…':'写下修改要求，回车发送，Shift+回车换行'} aria-label="修改意见" disabled={lockedNow} onKeyDown={event=>{if(event.key==='Enter'&&!event.shiftKey&&!(event.nativeEvent as any).isComposing){event.preventDefault();void sendNote()}}}/>
+     <button type="submit" disabled={busy||lockedNow}>{busy?'发送中…':noteCard?'套用并发送 ↵':'发送意见 ↵'}</button>
     </form>
-    <p className="nmt-hint-line">在画面上按下即可暂停圈注。意见发送后保持暂停，按空格继续。{lockedNow?' 当前任务进行中或正在查看历史版本，暂不可提交。':''}</p>
+    <p className="nmt-hint-line">在画面上按下即可暂停圈注；可附加一张动效卡让 Codex 套用到当前镜。意见发送后保持暂停，按空格继续。{lockedNow?' 当前任务进行中或正在查看历史版本，暂不可提交。':''}</p>
    </section>
    <div className="nmt-side">
     <section className="nmt-shot-info">
@@ -404,6 +483,8 @@ export function ReviewWorkbench({project,revision,stage,action,history=[],viewJo
      <div className="nmt-shot-heading"><span className="nmt-shot-id">{scene.id}</span><span className="nmt-shot-status" data-status={shotStatus}>{statusLabel}</span></div>
      <p className="nmt-shot-time">{fmt(sceneStart)} ~ {fmt(sceneEnd)} · {scene.durationFrames} 帧</p>
      <p className="nmt-shot-vo">{scene.narration||'（本镜无口播）'}</p>
+     {sceneMotionRefs.length>0&&<div className="nmt-shot-motion"><span>当前动效卡</span>{sceneMotionRefs.map((id:string)=><em key={id} title={id}>{motionCardName(id)}</em>)}</div>}
+     {scene.motionNote&&<p className="nmt-shot-motion-note">{scene.motionNote}</p>}
      <div className="nmt-versions">{entries.map((entry:any)=><button key={entry.id} className={selectedVersion===entry.id?'selected':''} title={entry.source} onClick={()=>{setSelectedVersion(entry.id);requestAnimationFrame(()=>{syncVisible();resizeCanvas()})}}>{entry.id==='base'?'原始':entry.label}</button>)}</div>
      {shotStatus==='待看'&&!lockedNow&&<div className="nmt-review-actions"><button className="nmt-approve" disabled={busy} onClick={()=>void approveShot()}>通过</button><button className="nmt-revise" disabled={busy} onClick={()=>startReopen({kind:'shot',id:scene.id})}>再改</button></div>}
     </section>
@@ -416,6 +497,7 @@ export function ReviewWorkbench({project,revision,stage,action,history=[],viewJo
        const displayStatus=noteDisplayStatus(note),lastLog=note.log?.at(-1);
        return <article key={note.id} className="nmt-note" data-status={displayStatus} tabIndex={0} onClick={()=>jumpToNote(note)} onKeyDown={event=>{if(event.key==='Enter'){event.preventDefault();jumpToNote(note)}}}>
         <div className="nmt-note-head"><i className="nmt-status-dot"/><span>{note.id} · {note.sceneId} · {fmt(note.timeSeconds||0)} · {displayStatus}{note.scope==='global'?' · 全片同类':''}</span></div>
+        {note.motionCard&&<div className="nmt-note-card"><span>✦ 动效卡</span><strong>{note.motionCard.name||note.motionCard.id}</strong>{note.motionCard.category&&<small>{note.motionCard.category}</small>}</div>}
         {note.status==='改中'&&lastLog&&<div className="nmt-progress">{lastLog.owner?`${lastLog.owner} · `:''}{lastLog.stage}</div>}
         <p>{note.text||'（圈注）'}</p>
         {(note.replies||[]).map((reply:any,index:number)=><p className="nmt-reply" key={index}>{reply.from==='codex'?'Codex：':reply.from==='user'?'补充：':'回复：'}{reply.text}</p>)}

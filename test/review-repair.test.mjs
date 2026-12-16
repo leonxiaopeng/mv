@@ -18,7 +18,7 @@ const plan=()=>({schemaVersion:2,understanding:{summary:'两镜口播'},style:{d
 ],skillSources:['SKILL.md']});
 const markedImage=()=>'data:image/png;base64,'+Buffer.from([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a,0,0,0,0]).toString('base64');
 
-async function setup(t,{codexBehavior,withCodex=true}={}){
+async function setup(t,{codexBehavior,withCodex=true,motionCards=null}={}){
  const dir=await mkdtemp(path.join(os.tmpdir(),'studio-review-'));t.after(()=>rm(dir,{recursive:true,force:true}));
  const store=new Store(dir);t.after(()=>store.db.close());
  const renderCalls=[],sceneRenderCalls=[],codexCalls=[];
@@ -42,6 +42,13 @@ async function setup(t,{codexBehavior,withCodex=true}={}){
  }};
  const skillRoot=path.join(dir,'fixture-skill');await mkdir(skillRoot,{recursive:true});await writeFile(path.join(skillRoot,'SKILL.md'),'# skill');
  const skill={id:'alternative',check:async()=>{},prepareTask:async()=>'',validateOutput:validateArtifact,validatePlan,readDirs:async()=>[skillRoot]};
+ if(motionCards){
+  await mkdir(path.join(skillRoot,'template/cards'),{recursive:true});
+  await writeFile(path.join(skillRoot,'template/cards/alt-block-lines.tsx'),'export const AltBlockLines=()=>null;');
+  skill.motionLibrary=async()=>motionCards;
+  skill.templateLabels=async()=>({cardTitle:'官方动效卡 / 风格示例'});
+  skill.locate=async()=>skillRoot;
+ }
  const renderer={check:async()=>{},
   render:async(cwd,a,output,quality)=>{renderCalls.push({quality,scenes:a.scenes.map(s=>s.id)});await mkdir(path.dirname(output),{recursive:true});await writeFile(output,'full-preview')},
   renderScene:async(cwd,a,output,{sceneId})=>{sceneRenderCalls.push({sceneId,scenes:a.scenes.map(s=>s.id)});await mkdir(path.dirname(output),{recursive:true});await writeFile(output,'scene-clip:'+sceneId)},
@@ -247,4 +254,29 @@ test('审片台：保存归一化圈注形状，镜头通过/再改更新意见�
  project=store.get(p.id);
  assert.equal(project.review.notes.find(item=>item.id==='N002').replies.at(-1).text,'只改字大小');
  assert.equal(project.review.notes.find(item=>item.id==='N002').replies.at(-1).from,'user');
+});
+
+
+test('审片台：可选择 Skill 动效卡并校验真实卡片，交给 Codex 时带入卡片源码与套用要求',async t=>{
+ const cards=[{id:'alt-block-lines',name:'双色块对句',category:'字幕花字',description:'两行对句错峰出现',source:'template/cards/alt-block-lines.tsx',preview:true,previewKind:'html',thumb:true}];
+ const {w,store,p,codexCalls,dir}=await setup(t,{motionCards:cards});
+ await complete(w,store,p);
+ await assert.rejects(()=>w.createReviewNote(p.id,{stage:'production',sceneId:'s2',motionCard:{skill:'alternative',id:'not-a-card'}}),/动效卡不存在/);
+ await assert.rejects(()=>w.createReviewNote(p.id,{stage:'production',sceneId:'s2',motionCard:{skill:'other-skill',id:'alt-block-lines'}}),/只能套用当前 Skill 的动效卡/);
+ const note=await w.createReviewNote(p.id,{stage:'production',sceneId:'s2',motionCard:{skill:'alternative',id:'alt-block-lines'}});
+ assert.equal(note.text,'套用动效卡「双色块对句」');
+ assert.deepEqual({skill:note.motionCard.skill,id:note.motionCard.id,name:note.motionCard.name},{skill:'alternative',id:'alt-block-lines',name:'双色块对句'});
+ assert.equal(note.motionCard.source,'template/cards/alt-block-lines.tsx');
+ w.dispatchReviewNote(p.id,note.id);
+ await w.tick();
+ const project=store.get(p.id);
+ assert.equal(project.review.notes[0].status,'待看');
+ assert.equal(project.review.versions.s2[0].motionCard.id,'alt-block-lines');
+ assert.equal(codexCalls.length,1);
+ assert.equal(codexCalls[0].task.motionCard.id,'alt-block-lines');
+ assert.match(codexCalls[0].ctx.prompt,/指定套用动效卡/);
+ assert.match(codexCalls[0].ctx.prompt,/双色块对句/);
+ assert.match(codexCalls[0].ctx.prompt,/必须真实套用这张卡/);
+ assert.match(codexCalls[0].ctx.prompt,/template\/cards\/alt-block-lines\.tsx/);
+ assert.ok(codexCalls[0].ctx.readDirs.some(item=>item.endsWith('fixture-skill')));
 });
