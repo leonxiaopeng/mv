@@ -177,7 +177,7 @@ export class NativeSkillAdapter {
     const manifest=await this.describe();
     const rules=task.stage==='conversation'?conversationRules:task.stage==='plan'?planRules:task.stage==='keyframes'?keyframesRules:task.stage==='storyboard'?storyboardRules:task.sceneId?productionRepairRules:productionRules;
     let recipes='';
-    if(this.spec.motionRecipes){
+    if(this.spec.motionRecipes&&['keyframes','storyboard','production'].includes(task.stage)){
       try{const library=await this.motionLibrary();recipes=`可用配方（真实检测，motionRefs 只能引用这些 ID）：${JSON.stringify(library.map(recipe=>recipe.id))}\n`}catch{}
     }
     return `${this.spec.intro}\n${sharedRules({...task,approvedPlan:undefined,approvedStoryboard:undefined,assetManifest:undefined,skillManifest:undefined},root)}${recipes}\n技能能力（本地检测）：${JSON.stringify(Object.fromEntries(Object.entries(manifest.capabilities).map(([key,value]:any)=>[key,{available:value.available,count:value.count}])))}\n${rules}\n请按需读取工作目录中的 approved-plan.json、approved-storyboard.json 和 asset-manifest.json。\n${closing}`;

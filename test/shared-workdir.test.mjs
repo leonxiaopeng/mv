@@ -46,7 +46,7 @@ test('项目产物写入独立工作区 projects/<id>，用户上传目录只保
  w.start(p.id);await w.tick();await w.tick();
  let project=store.get(p.id);
  assert.equal(project.status,'PLAN_REVIEW',project.error);
- assert.deepEqual(assetCalls.map(call=>call.cwd),[projectDir,projectDir]);
+ assert.deepEqual(assetCalls.map(call=>call.cwd),[projectDir]);
  assert.equal(w.projectDirFor(project),projectDir);
  assert.equal(project.revisions.plan.cwd,projectDir);
  assert.equal(project.workspace.path,path.join(projectDir,'workspace','video-001'));

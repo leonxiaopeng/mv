@@ -1,4 +1,5 @@
-import React,{useState} from 'react';
+import React,{useEffect,useState} from 'react';
+import {api} from '../api/client';
 import {Assets} from './Assets';
 import {CreativeAnalysis} from './CreativeAnalysis';
 import {AgentConversation} from '../components/AgentConversation';
@@ -16,6 +17,7 @@ function hasPlanApproval(project:any){return project.checkpoints?.plan?.status==
 
 function ProductionReview({p,action}:{p:any,action:(name:string,data?:any)=>Promise<boolean>}){
  const [viewJobId,setViewJobId]=useState('');
+ const [refreshingPreview,setRefreshingPreview]=useState(false);
  const keyframesRevision=p.revisions?.keyframes;
  const storyboardRevision=p.revisions?.storyboard;
  const productionRevision=p.revisions?.production;
@@ -44,7 +46,9 @@ function ProductionReview({p,action}:{p:any,action:(name:string,data?:any)=>Prom
  }
  const approveAction=stage==='storyboard'?'storyboard/approve':'final/approve';
  const approveLabel=stage==='storyboard'?'确认这版 · 开始整片制作':'通过这版 · 高清导出';
+ const refreshPreview=async()=>{if(refreshingPreview)return;setRefreshingPreview(true);try{await action('preview/refresh',{stage})}finally{setRefreshingPreview(false)}};
  return <div className="review-workbench-shell">
+  {revision.previewStale&&<div className="review-stale-notice"><span>单镜返修后的整片预览尚未重新合成；当前显示的是返修前整片画面 + 该镜的新版本片段，审核和导出前需要重新合成整片预览。</span><button className="secondary" disabled={locked||viewingOld||refreshingPreview} onClick={()=>void refreshPreview()}>{refreshingPreview?'正在提交…':'重新合成整片预览'}</button></div>}
   <ReviewWorkbench project={p} revision={revision} stage={stage==='production'?'production':'storyboard'} action={action} history={history} viewJobId={viewJobId} onSelectRevision={id=>setViewJobId(id)} viewingOld={viewingOld} approveLabel={approveLabel} canApprove={canReview} onApprove={()=>{void action(approveAction,{hash:currentRevision.hash})}} locked={locked} warnings={revision.artifact.reviewWarnings||[]}/>
   {revision.artifact.placeholderScenes?.length>0&&<p className="history-notice">镜头 {revision.artifact.placeholderScenes.join('、')} 目前只有结构占位（按分镜素材排布，没有真实画面设计），请要求返修后再批准。</p>}
   {stage==='storyboard'&&!canReview&&p.checkpoints?.storyboard?.status==='approved'&&<p className="history-notice">分镜与首镜已确认，正在整片制作；完成后会回到这个审片台复核。</p>}
@@ -57,6 +61,33 @@ export function ProjectReview({project:p,action,onDelete,capabilities}:{project:
  const generating=['ANALYZING','PLANNING','PRODUCTION','REVISION_REQUIRED'].includes(p.status);
  const revision=p.revisions.production||p.revisions.storyboard||p.revisions.keyframes;
  const showProduction=planApproved||Boolean(p.revisions?.keyframes||p.revisions?.storyboard&&(p.checkpoints?.storyboard||p.checkpoints?.delivery));
+ const [workbench,setWorkbench]=useState<any>(null),[workbenchBusy,setWorkbenchBusy]=useState(false),[workbenchSyncing,setWorkbenchSyncing]=useState(false),[workbenchError,setWorkbenchError]=useState('');
+ const workbenchRevision=p.revisions?.production||p.revisions?.storyboard;
+ const workbenchSkill=p.config?.production?.skill||p.config?.storyboard?.skill||p.config?.plan?.skill||'';
+ useEffect(()=>{
+  let live=true;
+  if(!workbenchSkill){setWorkbench(null);return}
+  api('/api/projects/'+p.id+'/workbench').then((value:any)=>{if(live)setWorkbench(value)}).catch(()=>{if(live)setWorkbench(null)});
+  return()=>{live=false};
+ },[p.id,workbenchRevision?.jobId,workbenchSkill]);
+ const workbenchAvailable=Boolean(workbench&&(workbench.supported||workbench.manifestHasEditor||workbench.label));
+ const workbenchDisabledReason=!workbench?.supported?(workbench?.report||'当前项目还没有可检查的原生工程'):!workbench.compatible?(workbench.report||'当前工程不满足原生工作台兼容要求'):p.status!=='DELIVERY_REVIEW'?'进入成片审核阶段后可打开原生工作台；保存后会重新渲染预览并回到审片台复核':'';
+ const openNativeWorkbench=async()=>{
+  if(!workbench?.supported||!workbench?.compatible||workbenchBusy||p.status!=='DELIVERY_REVIEW')return;
+  const tab=window.open('about:blank','_blank');
+  if(!tab){setWorkbenchError('浏览器阻止了新标签页，请允许本站打开弹窗');return}
+  setWorkbenchBusy(true);setWorkbenchError('');
+  try{const opened=await api('/api/projects/'+p.id+'/editor/open',{});tab.location.href=opened.url}
+  catch(e:any){tab.close();setWorkbenchError(e.message||'打开原生工作台失败')}
+  finally{setWorkbenchBusy(false)}
+ };
+ const syncNativeWorkbench=async()=>{
+  if(workbenchSyncing||p.status!=='DELIVERY_REVIEW')return;
+  setWorkbenchSyncing(true);setWorkbenchError('');
+  try{const ok=await action('editor/preview',{});if(!ok)throw Error('提交同步失败')}
+  catch(e:any){setWorkbenchError(e.message||'同步工作台修改失败')}
+  finally{setWorkbenchSyncing(false)}
+ };
  return <>
   <div className="project-heading"><div><span className="eyebrow">PROJECT WORKSPACE</span><h2>{p.title}</h2><p className="muted">{p.brief}</p>
    {p.workspace?.path&&<p className="workspace-path muted">项目工作区：<code>{p.workspace.path}</code></p>}
@@ -67,18 +98,21 @@ export function ProjectReview({project:p,action,onDelete,capabilities}:{project:
     <div className="project-actions">
      {p.status==='FAILED'&&<button onClick={()=>action('retry')}>从当前进度重试</button>}
      {generating&&<button className="secondary" onClick={()=>action('cancel')}>取消任务</button>}
+     {workbenchAvailable&&<button className="secondary project-workbench" disabled={workbenchBusy||Boolean(workbenchDisabledReason)} title={workbenchDisabledReason||'打开原生编辑台做精细调整；修改会自动写入 override，请返回点击“同步工作台修改”重新渲染预览'} onClick={()=>void openNativeWorkbench()}>{workbenchBusy?'正在打开…':`${workbench.label||'原生工作台'} ↗`}</button>}
+     {workbenchAvailable&&workbench.supported&&workbench.compatible&&<button className="secondary project-workbench" disabled={workbenchSyncing||p.status!=='DELIVERY_REVIEW'||generating} title="原生工作台修改会写入工程 overrides.json；点击后平台重新收集产物、渲染整片预览并失效当前审批" onClick={()=>void syncNativeWorkbench()}>{workbenchSyncing?'正在提交…':'同步工作台修改并重渲'}</button>}
      {p.outputJob&&<a className="project-download" href={`/media/${p.id}/final`} download="final.mp4">下载高清 MP4</a>}
      <button className="danger-ghost" title="删除项目及任务记录，不可恢复" onClick={()=>onDelete(p.id)}>删除项目</button>
     </div>
    </div>
   </div>
   {p.error&&<div className="error">{p.error}</div>}
+  {workbenchError&&<div className="error" role="alert">{workbenchError}</div>}
   <ProjectProgress project={p}/>
   {showProduction&&<ProductionReview p={p} action={action}/>}
   <AgentConversation project={p}/>
   {planApproved&&<CreativeScript script={p.script||p.revisions?.plan?.plan?.script||null} title="创作脚本" hint="口播、时间与素材安排；需要调整可在创作对话中告诉 Agent。"/>}
   {(!planApproved||planPending||p.status==='PLANNING'||p.status==='ANALYZING'||p.status==='CREATED')&&<CreativeAnalysis project={p} action={action} capabilities={capabilities}/>}
-  <Assets project={p}/>
+  <details className="panel project-media-collapsed"><summary>项目与素材（{p.assets?.length||0} 个用户素材）</summary><Assets project={p}/></details>
   <details className="panel"><summary>素材清单与分析结果</summary><pre>{JSON.stringify(p.assetManifest||p.analysis,null,2)}</pre></details>
   <details className="panel logs-panel"><summary>实时任务日志</summary>{(p.jobs||[]).map((job:any)=><div key={job.id} className={`job-log ${job.status}`}><h3><span className={`job-pill ${job.status}`}>{job.status}</span> {job.stage}</h3>{job.status==='running'&&<div className="indeterminate-bar" aria-hidden="true"><span/></div>}<pre>{job.log}{job.error}</pre></div>)}</details>
  </>;

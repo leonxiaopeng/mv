@@ -11,7 +11,7 @@ const pause=(ms:number)=>new Promise(resolve=>setTimeout(resolve,ms));
 // links it to exactly one project. It never re-implements the timeline, the
 // 108 motion cards or the property panels.
 export class TalkcraftWorkbenchAdapter {
- id='talkcraft-workbench';forSkills=['video-talkcraft'];root:string;process:ChildProcess|null=null;session:{projectId:string;projectRoot:string;token:string;sourceHash?:string}|null=null;
+ id='talkcraft-workbench';forSkills=['video-talkcraft'];label='Talkcraft 原生工作台';root:string;process:ChildProcess|null=null;session:{projectId:string;projectRoot:string;token:string;sourceHash?:string}|null=null;
  constructor(options:any={}){this.root=path.resolve(options.root||process.env.TALKCRAFT_PATH||path.join(os.homedir(),'.codex/skills/video-talkcraft'))}
  async check(){await access(path.join(this.root,'workbench/scripts/link-project.sh'));await access(path.join(this.root,'scripts/workbench_contract_lint.py'));return {id:this.id,path:path.join(this.root,'workbench'),port:5199}}
  async checkCompatibility(projectDir:string){

@@ -1,7 +1,7 @@
 import React,{useEffect,useState} from 'react';
 import {AgentActivity} from './AgentActivity';
 
-const jobStageLabels:Record<string,string>={analysis:'素材分析',plan:'创作方案',keyframes:'分镜与首镜样片',storyboard:'分镜与首镜样片',production:'整片制作',export:'高清导出','editor-preview':'预览更新',conversation:'对话处理'};
+const jobStageLabels:Record<string,string>={analysis:'素材分析',plan:'创作方案',keyframes:'分镜与首镜样片',storyboard:'分镜与首镜样片',production:'整片制作',export:'高清导出','editor-preview':'预览更新','preview-refresh':'重新合成整片预览','workbench-preview':'同步工作台修改','review-repair':'单镜返修',conversation:'对话处理'};
 const jobStatusLabels:Record<string,string>={running:'执行中',queued:'排队中',waiting:'等待输入',completed:'已完成',failed:'失败',cancelled:'已取消'};
 
 function statusText(project:any,working:boolean){
@@ -23,7 +23,9 @@ function statusText(project:any,working:boolean){
 
 export function ProjectProgress({project:p}:{project:any}){
  const [now,setNow]=useState(Date.now());
+ const [expanded,setExpanded]=useState(()=>{try{return localStorage.getItem('studio-progress-expanded')==='1'}catch{return false}});
  useEffect(()=>{const timer=setInterval(()=>setNow(Date.now()),1000);return()=>clearInterval(timer)},[]);
+ const toggle=()=>setExpanded(value=>{const next=!value;try{localStorage.setItem('studio-progress-expanded',next?'1':'0')}catch{}return next});
  const jobs=p.jobs||[];
  const steps=[
   {title:'素材分析',hint:'扫描素材、提取关键帧与字幕',check:Boolean(p.assetManifest)||jobs.some((job:any)=>job.stage==='analysis'&&job.status==='completed')},
@@ -43,14 +45,28 @@ export function ProjectProgress({project:p}:{project:any}){
  if(p.status==='CREATED')percent=Math.max(3,percent);
  if(failed)percent=Math.max(percent,Math.round(doneCount/steps.length*100));
  const headline=failed?'制作中断':p.status==='COMPLETED'?'全部完成':`${steps[Math.min(activeIndex,steps.length-1)].title}${working?' · 进行中':''}`;
+ const statusMessage=statusText(p,working);
+ if(!expanded)return <section className={`project-progress compact ${failed?'failed':''} ${working?'working':''}`} aria-label="项目进度">
+  <div className="progress-compact-row">
+   <span className="eyebrow">PROGRESS</span>
+   <strong className="progress-compact-title">{headline}</strong>
+   <span className="progress-compact-status muted" title={statusMessage}>{statusMessage}</span>
+   <span className="progress-compact-percent" aria-label={`完成 ${percent}%`}>{percent}%</span>
+   <span className="progress-compact-bar" aria-hidden="true"><i style={{width:`${percent}%`}}/></span>
+   <button type="button" className="secondary progress-toggle" aria-expanded={false} onClick={toggle}>展开详情</button>
+  </div>
+ </section>;
  return <section className={`project-progress ${failed?'failed':''} ${working?'working':''}`} aria-label="项目进度">
   <div className="progress-head">
    <div>
     <span className="eyebrow">PROJECT PROGRESS</span>
     <h3>{headline}</h3>
-    <p className="muted">{statusText(p,working)}</p>
+    <p className="muted">{statusMessage}</p>
    </div>
-   <div className="progress-percent" aria-label={`完成 ${percent}%`}><strong>{percent}</strong><span>%</span></div>
+   <div className="progress-head-right">
+    <div className="progress-percent" aria-label={`完成 ${percent}%`}><strong>{percent}</strong><span>%</span></div>
+    <button type="button" className="secondary progress-toggle" aria-expanded={true} onClick={toggle}>收起为一行</button>
+   </div>
   </div>
   <div className="progress-bar" role="progressbar" aria-valuenow={percent} aria-valuemin={0} aria-valuemax={100}>
    <div className="progress-bar-fill" style={{width:`${percent}%`}}/>

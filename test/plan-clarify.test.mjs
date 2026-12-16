@@ -23,31 +23,29 @@ async function setup(t,execute){
  return {w,store,p};
 }
 
-test('规划前先向 Skill 澄清：有疑问立即暂停弹窗，多轮回答后才生成方案',async t=>{
+test('规划前澄清与方案生成同一轮：有问题先暂停弹窗，多轮回答后生成方案',async t=>{
  const calls=[];
  const {w,store,p}=await setup(t,async(task,{cwd,prompt})=>{
-  calls.push({stage:task.stage,planPhase:task.planPhase,prompt});
-  if(task.stage==='plan'&&task.planPhase==='clarify'){
-   const clarifyRound=calls.filter(call=>call.planPhase==='clarify').length;
-   if(clarifyRound===1)return {workDir:cwd,interaction:{type:'choice',interactionId:'route',question:'请选择画面路线',options:[{label:'图文混排',value:'mixed'},{label:'纯动效',value:'motion'}]}};
+  calls.push({stage:task.stage,prompt});
+  if(task.stage==='plan'){
+   const round=calls.filter(call=>call.stage==='plan').length;
+   if(round===1)return {workDir:cwd,interaction:{type:'choice',interactionId:'route',question:'请选择画面路线',options:[{label:'图文混排',value:'mixed'},{label:'纯动效',value:'motion'}]}};
    assert.ok(task.conversation.some(message=>message.role==='user'&&message.text==='图文混排'));
    assert.equal(task.answeredInteractions[0].question,'请选择画面路线');
    assert.deepEqual(task.answeredInteractions[0].answerLabels,['图文混排']);
    assert.match(prompt,/已由用户回答的问题/);
    assert.match(prompt,/委派型选项/);
    assert.match(prompt,/图文混排/);
-   if(clarifyRound===2){
+   if(round===2){
     assert.equal(task.answeredInteractions.length,1);
     return {workDir:cwd,interaction:{type:'question',interactionId:'route',question:'有没有指定主色？'}};
    }
    assert.equal(task.answeredInteractions.length,2);
    assert.deepEqual(task.answeredInteractions[1].answerLabels,['深蓝']);
    assert.ok(task.conversation.some(message=>message.role==='user'&&message.text==='深蓝'));
-   return {workDir:cwd,summary:'无待确认问题'};
-  }
-  if(task.stage==='plan'){
    assert.match(prompt,/预创作阶段要求/);
    await writeFile(path.join(cwd,'creative-plan.json'),JSON.stringify(plan()));
+   return {workDir:cwd,summary:'方案已生成'};
   }
   return {workDir:cwd};
  });
@@ -57,10 +55,11 @@ test('规划前先向 Skill 澄清：有疑问立即暂停弹窗，多轮回答�
  const first=store.interactions(p.id)[0];
  assert.equal(first.stage,'plan');
  assert.equal(first.question,'请选择画面路线');
- const clarifyJob=store.jobs(p.id).find(job=>job.stage==='plan');
+ const planJob=store.jobs(p.id).find(job=>job.stage==='plan');
  assert.match(calls[0].prompt,/规划前澄清/);
  assert.match(calls[0].prompt,/不要套用跨项目固定/);
- await assert.rejects(()=>readFile(path.join(w.root,p.id,'scenes',clarifyJob.id,'creative-plan.json'),'utf8'));
+ assert.equal(calls.length,1,'规划与澄清应共享一次模型调用');
+ await assert.rejects(()=>readFile(path.join(w.root,p.id,'scenes',planJob.id,'creative-plan.json'),'utf8'));
  w.answerInteraction(p.id,first.interactionId,first.version,'mixed');
  const resumedJob=store.jobs(p.id).find(job=>job.stage==='plan'&&job.status==='running')||store.next();
  const answeredJob=store.jobs(p.id).find(job=>job.resumeFromJobId===first.taskId);
@@ -80,21 +79,19 @@ test('规划前先向 Skill 澄清：有疑问立即暂停弹窗，多轮回答�
  x=store.get(p.id);
  assert.equal(x.status,'PLAN_REVIEW',x.error);
  assert.ok(x.revisions.plan);
- assert.equal(calls.filter(call=>call.planPhase==='clarify').length,3);
- assert.equal(calls.filter(call=>call.stage==='plan'&&call.planPhase!=='clarify').length,1);
+ assert.equal(calls.filter(call=>call.stage==='plan').length,3);
  assert.equal(store.interactions(p.id).filter(item=>item.status==='answered').length,2);
 });
 
-test('Skill 无需提问时澄清后自动继续生成方案，不等用户点击',async t=>{
+test('Skill 无需提问时同一轮直接生成方案，不额外调用澄清',async t=>{
  const calls=[];
- const {w,store,p}=await setup(t,async(task,{cwd})=>{
-  calls.push({stage:task.stage,planPhase:task.planPhase});
-  if(task.stage==='plan'&&task.planPhase==='clarify')return {workDir:cwd,summary:'无待确认问题'};
-  if(task.stage==='plan')await writeFile(path.join(cwd,'creative-plan.json'),JSON.stringify(plan()));
+ const {w,store,p}=await setup(t,async(task,{cwd,prompt})=>{
+  calls.push({stage:task.stage,prompt});
+  if(task.stage==='plan'){assert.match(prompt,/规划前澄清 · 与方案生成同一轮/);await writeFile(path.join(cwd,'creative-plan.json'),JSON.stringify(plan()))}
   return {workDir:cwd};
  });
  w.start(p.id);await w.tick();await w.tick();
  const x=store.get(p.id);
  assert.equal(x.status,'PLAN_REVIEW',x.error);
- assert.deepEqual(calls.filter(call=>call.stage==='plan').map(call=>call.planPhase),[ 'clarify', undefined ]);
+ assert.deepEqual(calls.filter(call=>call.stage==='plan').map(call=>call.stage),['plan']);
 });

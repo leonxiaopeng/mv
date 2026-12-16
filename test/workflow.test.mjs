@@ -272,7 +272,7 @@ test('重试沿用失败任务的工作目录和阶段',async t=>{
  const {w,store,p,agent}=await setup(t);
  let attempts=0;
  agent.execute=async(task,ctx)=>{
-  if(task.stage!=='plan'||task.planPhase==='clarify')return {workDir:ctx.cwd};
+  if(task.stage!=='plan')return {workDir:ctx.cwd};
   attempts++;
   if(attempts===1){await writeFile(path.join(ctx.cwd,'draft.txt'),'已完成的草稿');throw Error('规划中断')}
   assert.equal(await readFile(path.join(ctx.cwd,'draft.txt'),'utf8'),'已完成的草稿');
@@ -312,8 +312,7 @@ test('Agent 连续提问、重启等待、重复回答保护及继续制作',asy
   if(task.stage!=='plan')return {workDir:ctx.cwd};
   round++;
   if(round===1)return {workDir:ctx.cwd,interaction:{type:'question',interactionId:'q1',question:'想要什么风格？'}};
-  if(round===2)return {workDir:ctx.cwd,summary:'无待确认问题'};
-  if(round===3)return {workDir:ctx.cwd,interaction:{type:'choice',interactionId:'q3',question:'选择比例',options:[{label:'横屏',value:'wide'},{label:'竖屏',value:'tall'}]}};
+  if(round===2)return {workDir:ctx.cwd,interaction:{type:'choice',interactionId:'q3',question:'选择比例',options:[{label:'横屏',value:'wide'},{label:'竖屏',value:'tall'}]}};
   await writeFile(path.join(ctx.cwd,'creative-plan.json'),JSON.stringify(plan()));return {workDir:ctx.cwd};
  };
  await toPlanReview(w,p);
@@ -326,7 +325,7 @@ test('Agent 连续提问、重启等待、重复回答保护及继续制作',asy
  const second=store.interactions(p.id)[1];assert.equal(second.type,'choice');
  assert.throws(()=>w.answerInteraction(p.id,second.interactionId,'旧版本','wide'),/版本/);
  w.answerInteraction(p.id,second.interactionId,second.version,'wide');await w.tick();
- assert.equal(store.get(p.id).status,'PLAN_REVIEW');assert.equal(round,4);
+ assert.equal(store.get(p.id).status,'PLAN_REVIEW');assert.equal(round,3);
  assert.equal(store.messages(p.id).filter(message=>message.role==='user').length,2);
  assert.equal(store.jobs(p.id).filter(job=>job.stage==='storyboard').length,0);
 });

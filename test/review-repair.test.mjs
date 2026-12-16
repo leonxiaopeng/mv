@@ -18,7 +18,7 @@ const plan=()=>({schemaVersion:2,understanding:{summary:'两镜口播'},style:{d
 ],skillSources:['SKILL.md']});
 const markedImage=()=>'data:image/png;base64,'+Buffer.from([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a,0,0,0,0]).toString('base64');
 
-async function setup(t,{codexBehavior,withCodex=true,motionCards=null}={}){
+async function setup(t,{codexBehavior,withCodex=true,motionCards=null,assets=[]}={}){
  const dir=await mkdtemp(path.join(os.tmpdir(),'studio-review-'));t.after(()=>rm(dir,{recursive:true,force:true}));
  const store=new Store(dir);t.after(()=>store.db.close());
  const renderCalls=[],sceneRenderCalls=[],codexCalls=[];
@@ -56,7 +56,14 @@ async function setup(t,{codexBehavior,withCodex=true,motionCards=null}={}){
  const agents={replacement:agent,...(withCodex?{codex}:{})};
  const w=new Workflow({store,root:path.join(dir,'projects'),uploadsRoot:path.join(dir,'uploads'),agents,skills:{alternative:skill},artifacts:{indexed:new IndexedArtifactAdapter()},renderer});
  const config=Object.fromEntries(['plan','keyframes','storyboard','production'].map(stage=>[stage,{agent:'replacement',skill:'alternative',artifact:'indexed'}]));
- const p=w.create({title:'审片项目',brief:'测试审片返修',config});
+ const projectAssets=[];
+ for(const item of assets){
+  const file=path.join(dir,'uploads',...String(item.relativePath).split('/'));
+  await mkdir(path.dirname(file),{recursive:true});await writeFile(file,item.content||'asset-bytes');
+  const {content:_content,...meta}=item;
+  projectAssets.push({...meta,name:path.basename(item.relativePath),relativePath:item.relativePath,path:file});
+ }
+ const p=w.create({title:'审片项目',brief:'测试审片返修',config,assets:projectAssets});
  return {w,store,p,renderer,renderCalls,sceneRenderCalls,codexCalls,dir};
 }
 
@@ -259,7 +266,13 @@ test('审片台：保存归一化圈注形状，镜头通过/再改更新意见�
 
 test('审片台：可选择 Skill 动效卡并校验真实卡片，交给 Codex 时带入卡片源码与套用要求',async t=>{
  const cards=[{id:'alt-block-lines',name:'双色块对句',category:'字幕花字',description:'两行对句错峰出现',source:'template/cards/alt-block-lines.tsx',preview:true,previewKind:'html',thumb:true}];
- const {w,store,p,codexCalls,dir}=await setup(t,{motionCards:cards});
+ const {w,store,p,codexCalls,dir}=await setup(t,{motionCards:cards,codexBehavior:async(task,ctx)=>{
+  const file=path.join(ctx.cwd,'artifact.json');
+  const next=JSON.parse(await readFile(file,'utf8'));
+  const scene=next.scenes.find(item=>item.id==='s2');
+  scene.design='新版第二镜';scene.motionRefs=['alt-block-lines'];
+  await writeFile(file,JSON.stringify(next));
+ }});
  await complete(w,store,p);
  await assert.rejects(()=>w.createReviewNote(p.id,{stage:'production',sceneId:'s2',motionCard:{skill:'alternative',id:'not-a-card'}}),/动效卡不存在/);
  await assert.rejects(()=>w.createReviewNote(p.id,{stage:'production',sceneId:'s2',motionCard:{skill:'other-skill',id:'alt-block-lines'}}),/只能套用当前 Skill 的动效卡/);
@@ -279,4 +292,128 @@ test('审片台：可选择 Skill 动效卡并校验真实卡片，交给 Codex 
  assert.match(codexCalls[0].ctx.prompt,/必须真实套用这张卡/);
  assert.match(codexCalls[0].ctx.prompt,/template\/cards\/alt-block-lines\.tsx/);
  assert.ok(codexCalls[0].ctx.readDirs.some(item=>item.endsWith('fixture-skill')));
+});
+
+
+test('审片台：所选素材必须真实存在，交给 Codex 时要求在当前镜实际使用',async t=>{
+ const assetPath='assets/images/cover.png';
+ const {w,store,p,codexCalls}=await setup(t,{assets:[{relativePath:assetPath,type:'image',content:'fake-png'}],codexBehavior:async(task,ctx)=>{
+  const file=path.join(ctx.cwd,'artifact.json');
+  const next=JSON.parse(await readFile(file,'utf8'));
+  const scene=next.scenes.find(item=>item.id==='s2');
+  scene.design='新版第二镜';scene.assets=[assetPath];
+  await writeFile(file,JSON.stringify(next));
+ }});
+ await complete(w,store,p);
+ await assert.rejects(()=>w.createReviewNote(p.id,{stage:'production',sceneId:'s2',assets:[{relativePath:'assets/images/missing.png'}]}),/不存在于当前项目/);
+ const note=await w.createReviewNote(p.id,{stage:'production',sceneId:'s2',assets:[{relativePath:assetPath}]});
+ assert.equal(note.text,'使用素材：cover.png');
+ assert.deepEqual(note.assets.map(asset=>asset.relativePath),[assetPath]);
+ assert.equal(note.assets[0].type,'image');
+ w.dispatchReviewNote(p.id,note.id);
+ await w.tick();
+ const project=store.get(p.id);
+ assert.equal(project.review.notes[0].status,'待看');
+ assert.equal(project.review.versions.s2[0].assets[0].relativePath,assetPath);
+ assert.equal(codexCalls.length,1);
+ assert.equal(codexCalls[0].task.note.assets[0].relativePath,assetPath);
+ assert.match(codexCalls[0].ctx.prompt,/指定使用素材/);
+ assert.match(codexCalls[0].ctx.prompt,/必须在本镜实际画面中引用\/展示这些素材/);
+ assert.match(codexCalls[0].ctx.prompt,/cover\.png/);
+ assert.match(codexCalls[0].ctx.prompt,/assets\/images\/cover\.png/);
+});
+
+
+test('审片台：返修产物未真正使用所选动效卡或素材时标记失败',async t=>{
+ const cards=[{id:'alt-block-lines',name:'双色块对句',category:'字幕花字',description:'两行对句错峰出现',source:'template/cards/alt-block-lines.tsx'}];
+ const {w,store,p}=await setup(t,{motionCards:cards});
+ await complete(w,store,p);
+ const note=await w.createReviewNote(p.id,{stage:'production',sceneId:'s2',motionCard:{skill:'alternative',id:'alt-block-lines'}});
+ w.dispatchReviewNote(p.id,note.id);
+ await w.tick();
+ let project=store.get(p.id);
+ let saved=project.review.notes.find(item=>item.id===note.id);
+ assert.equal(saved.status,'失败');
+ assert.match(saved.log.at(-1).stage,/没有套用所选动效卡/);
+ assert.equal(project.review.versions.s2,undefined);
+
+ const assetPath='assets/images/cover.png';
+ const assetProject=await setup(t,{assets:[{relativePath:assetPath,type:'image',content:'fake-png'}]});
+ await complete(assetProject.w,assetProject.store,assetProject.p);
+ const assetNote=await assetProject.w.createReviewNote(assetProject.p.id,{stage:'production',sceneId:'s2',assets:[{relativePath:assetPath}]});
+ assetProject.w.dispatchReviewNote(assetProject.p.id,assetNote.id);
+ await assetProject.w.tick();
+ project=assetProject.store.get(assetProject.p.id);
+ saved=project.review.notes.find(item=>item.id===assetNote.id);
+ assert.equal(saved.status,'失败');
+ assert.match(saved.log.at(-1).stage,/没有使用所选素材/);
+});
+
+test('审片台：单镜返修后必须先重新合成整片预览才能批准成片',async t=>{
+ const {w,store,p,renderCalls}=await setup(t);
+ await complete(w,store,p);
+ const note=await w.createReviewNote(p.id,{stage:'production',sceneId:'s2',text:'调整第二镜'});
+ w.dispatchReviewNote(p.id,note.id);
+ await w.tick();
+ let project=store.get(p.id);
+ let revision=project.revisions.production;
+ assert.equal(revision.previewStale,true);
+ const rendersBefore=renderCalls.length;
+ assert.throws(()=>w.approve(p.id,'production',revision.hash),/重新合成整片预览/);
+ w.refreshPreview(p.id,{stage:'production'});
+ await w.tick();
+ project=store.get(p.id);
+ revision=project.revisions.production;
+ assert.equal(project.status,'DELIVERY_REVIEW',project.error);
+ assert.equal(revision.previewStale,false);
+ assert.ok(revision.previewRefreshedAt);
+ assert.equal(renderCalls.length,rendersBefore+1);
+ w.approve(p.id,'production',revision.hash);
+ await w.tick();
+ assert.equal(store.get(p.id).status,'COMPLETED',store.get(p.id).error);
+});
+
+
+test('审片台：素材附件保存结构化用途与片段范围，非法片段被拒绝',async t=>{
+ const assetPath='assets/images/cover.png';
+ const {w,store,p,codexCalls}=await setup(t,{assets:[{relativePath:assetPath,type:'image',duration:10,content:'fake-png'}],codexBehavior:async(task,ctx)=>{
+  const file=path.join(ctx.cwd,'artifact.json');
+  const next=JSON.parse(await readFile(file,'utf8'));
+  const scene=next.scenes.find(item=>item.id==='s2');
+  scene.design='新版第二镜';scene.assets=[assetPath];
+  await writeFile(file,JSON.stringify(next));
+ }});
+ await complete(w,store,p);
+ await assert.rejects(()=>w.createReviewNote(p.id,{stage:'production',sceneId:'s2',assets:[{relativePath:assetPath,startSeconds:5,endSeconds:2}]}),/结束时间必须晚于起始时间/);
+ await assert.rejects(()=>w.createReviewNote(p.id,{stage:'production',sceneId:'s2',assets:[{relativePath:assetPath,startSeconds:0,endSeconds:20}]}),/超出素材时长/);
+ const note=await w.createReviewNote(p.id,{stage:'production',sceneId:'s2',assets:[{relativePath:assetPath,role:'background',startSeconds:1,endSeconds:3}]});
+ assert.equal(note.assets[0].role,'background');
+ assert.equal(note.assets[0].startSeconds,1);
+ assert.equal(note.assets[0].endSeconds,3);
+ w.dispatchReviewNote(p.id,note.id);
+ await w.tick();
+ assert.equal(store.get(p.id).review.notes[0].status,'待看');
+ assert.match(codexCalls[0].ctx.prompt,/用途：背景/);
+ assert.match(codexCalls[0].ctx.prompt,/片段：1s–3s/);
+});
+
+test('审片台：可回退最新镜头版本，恢复源码备份与返修前整片版本',async t=>{
+ const {w,store,p,dir}=await setup(t);
+ await complete(w,store,p);
+ const before=store.get(p.id).revisions.production;
+ const note=await w.createReviewNote(p.id,{stage:'production',sceneId:'s2',text:'改动第二镜'});
+ w.dispatchReviewNote(p.id,note.id);
+ await w.tick();
+ let project=store.get(p.id);
+ assert.equal(project.revisions.production.artifact.scenes.find(scene=>scene.id==='s2').design,'新版第二镜');
+ assert.equal(project.review.versions.s2[0].backups.some(item=>item.backup==='artifact.json.bak-N001'),true);
+ const restored=w.rollbackReviewVersion(p.id,'s2','V001');
+ assert.equal(restored.revision.hash,before.hash);
+ assert.equal(restored.revision.jobId,before.jobId);
+ project=store.get(p.id);
+ assert.equal(project.review.versions.s2[0].status,'已回退');
+ assert.equal(project.review.notes.find(item=>item.id==='N001').status,'再改');
+ assert.equal(project.revisions.production.artifact.scenes.find(scene=>scene.id==='s2').design,'原设计二');
+ const artifactFile=JSON.parse(await readFile(path.join(dir,'projects',p.id,'artifact.json'),'utf8'));
+ assert.equal(artifactFile.scenes.find(scene=>scene.id==='s2').design,'原设计二');
 });
