@@ -822,8 +822,10 @@ aside>button.library-nav-button:hover{background:var(--panel3);border-color:#334
 
 
 
-.project-actions .project-workbench{white-space:nowrap;border-color:#3f5170;background:#1c2636;color:#cfe0f8}
-.project-actions .project-workbench:hover:not(:disabled){background:#253349;border-color:#53709a}
+.project-actions .project-workbench{white-space:nowrap;border-color:#4a628c;background:#203047;color:#dbe9ff;font-weight:600}
+.project-actions .project-workbench:hover:not(:disabled){background:#2a3d58;border-color:#6386ba}
+.project-actions .project-workbench:disabled{opacity:.72;border-color:#3d4c63;background:#1a2434;color:#9fb4cf}
+.workbench-note{margin:0;max-width:520px;font-size:11px;line-height:1.45;color:#9fb2c9;text-align:right;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;word-break:break-word}
 
 .review-stale-notice{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:12px 0 0;padding:10px 12px;border:1px solid rgba(240,180,41,.35);border-radius:8px;background:rgba(240,180,41,.07);color:#e6c98f;font-size:12px;line-height:1.55}
 .review-stale-notice button{flex:none;font-size:12px;padding:6px 10px}

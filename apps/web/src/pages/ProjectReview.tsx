@@ -70,10 +70,16 @@ export function ProjectReview({project:p,action,onDelete,capabilities}:{project:
   api('/api/projects/'+p.id+'/workbench').then((value:any)=>{if(live)setWorkbench(value)}).catch(()=>{if(live)setWorkbench(null)});
   return()=>{live=false};
  },[p.id,workbenchRevision?.jobId,workbenchSkill]);
- const workbenchAvailable=Boolean(workbench&&(workbench.supported||workbench.manifestHasEditor||workbench.label));
- const workbenchDisabledReason=!workbench?.supported?(workbench?.report||'当前项目还没有可检查的原生工程'):!workbench.compatible?(workbench.report||'当前工程不满足原生工作台兼容要求'):p.status!=='DELIVERY_REVIEW'?'进入成片审核阶段后可打开原生工作台；保存后会重新渲染预览并回到审片台复核':'';
+ const isTalkcraftSkill=workbenchSkill==='video-talkcraft';
+ const workbenchLabel=workbench?.label||(isTalkcraftSkill?'Talkcraft 原生工作台':'原生工作台');
+ // The entry is driven by the project's Skill config, not by a successful
+ // contract check: Talkcraft projects must still see the Workbench entry (and
+ // the reason it is not ready yet) while the native workspace is incomplete.
+ const workbenchAvailable=Boolean(isTalkcraftSkill||(workbench&&(workbench.supported||workbench.manifestHasEditor||workbench.label)));
+ const workbenchBusyJob=(p.jobs||[]).some((job:any)=>['queued','running'].includes(job.status));
+ const workbenchDisabledReason=!workbench?(isTalkcraftSkill?'正在检查 Talkcraft 工作台契约…':'当前项目还没有可检查的原生工程'):!workbench.supported?(workbench.report||'当前项目还没有可检查的原生工程'):!workbench.compatible?(workbench.report||'当前工程不满足原生工作台兼容要求'):workbenchBusyJob?'后台任务正在运行，等待完成后再打开原生工作台':'';
  const openNativeWorkbench=async()=>{
-  if(!workbench?.supported||!workbench?.compatible||workbenchBusy||p.status!=='DELIVERY_REVIEW')return;
+  if(!workbench?.supported||!workbench?.compatible||workbenchBusy||workbenchBusyJob)return;
   const tab=window.open('about:blank','_blank');
   if(!tab){setWorkbenchError('浏览器阻止了新标签页，请允许本站打开弹窗');return}
   setWorkbenchBusy(true);setWorkbenchError('');
@@ -98,11 +104,12 @@ export function ProjectReview({project:p,action,onDelete,capabilities}:{project:
     <div className="project-actions">
      {p.status==='FAILED'&&<button onClick={()=>action('retry')}>从当前进度重试</button>}
      {generating&&<button className="secondary" onClick={()=>action('cancel')}>取消任务</button>}
-     {workbenchAvailable&&<button className="secondary project-workbench" disabled={workbenchBusy||Boolean(workbenchDisabledReason)} title={workbenchDisabledReason||'打开原生编辑台做精细调整；修改会自动写入 override，请返回点击“同步工作台修改”重新渲染预览'} onClick={()=>void openNativeWorkbench()}>{workbenchBusy?'正在打开…':`${workbench.label||'原生工作台'} ↗`}</button>}
-     {workbenchAvailable&&workbench.supported&&workbench.compatible&&<button className="secondary project-workbench" disabled={workbenchSyncing||p.status!=='DELIVERY_REVIEW'||generating} title="原生工作台修改会写入工程 overrides.json；点击后平台重新收集产物、渲染整片预览并失效当前审批" onClick={()=>void syncNativeWorkbench()}>{workbenchSyncing?'正在提交…':'同步工作台修改并重渲'}</button>}
+     {workbenchAvailable&&<button className="secondary project-workbench" disabled={workbenchBusy||Boolean(workbenchDisabledReason)} title={workbenchDisabledReason||'打开原生编辑台做精细调整；修改会自动写入 override，请返回点击“同步工作台修改”重新渲染预览'} onClick={()=>void openNativeWorkbench()}>{workbenchBusy?'正在打开…':workbench?`打开 ${workbenchLabel} ↗`:'检查工作台…'}</button>}
+     {workbenchAvailable&&workbench?.supported&&workbench?.compatible&&<button className="secondary project-workbench" disabled={workbenchSyncing||p.status!=='DELIVERY_REVIEW'||generating||workbenchBusyJob} title="原生工作台修改会写入工程 overrides.json；点击后平台重新收集产物、渲染整片预览并失效当前审批" onClick={()=>void syncNativeWorkbench()}>{workbenchSyncing?'正在提交…':'同步工作台修改并重渲'}</button>}
      {p.outputJob&&<a className="project-download" href={`/media/${p.id}/final`} download="final.mp4">下载高清 MP4</a>}
      <button className="danger-ghost" title="删除项目及任务记录，不可恢复" onClick={()=>onDelete(p.id)}>删除项目</button>
     </div>
+    {workbenchAvailable&&(workbenchDisabledReason||workbenchError)&&<p className="workbench-note" title={workbenchDisabledReason||workbenchError}>{workbenchDisabledReason||workbenchError}</p>}
    </div>
   </div>
   {p.error&&<div className="error">{p.error}</div>}
