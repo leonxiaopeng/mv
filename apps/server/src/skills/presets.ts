@@ -36,7 +36,7 @@ export const presets:Record<string,PresetDefinition>={
     requires:['workflow','visual_design','storyboard','asset_guidance','motion_recipes'],
     optional:['sound_design'],
     nativeEditor:'generic',
-    guidance:['优先读取 Shotcraft 的镜头卡与 Ink Press 模板','真实页面截图缺失时明确说明，不用模板演示图冒充素材','默认自主推进，不选逐阶段询问的共同创作模式；关键选择需要用户拍板时用统一交互协议确认'],
+    guidance:['优先读取 Shotcraft 的镜头卡与 Ink Press 模板','真实页面截图缺失时明确说明，不用模板演示图冒充素材','按 Skill 文档推进；关键选择需要用户拍板时用统一交互协议确认'],
   },
   'table-sop-complete':{
     id:'table-sop-complete',

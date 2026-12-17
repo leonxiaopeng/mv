@@ -4,20 +4,23 @@ import {AgentActivity} from './AgentActivity';
 const jobStageLabels:Record<string,string>={analysis:'素材分析',plan:'创作方案',keyframes:'分镜与首镜样片',storyboard:'分镜与首镜样片',production:'整片制作',export:'高清导出','editor-preview':'预览更新','preview-refresh':'重新合成整片预览','workbench-preview':'同步工作台修改','review-repair':'单镜返修',conversation:'对话处理'};
 const jobStatusLabels:Record<string,string>={running:'执行中',queued:'排队中',waiting:'等待输入',completed:'已完成',failed:'失败',cancelled:'已取消'};
 
+function pendingCheckpoint(project:any){
+ return Object.values(project.checkpoints||{}).find((checkpoint:any)=>checkpoint?.status==='pending') as any;
+}
 function statusText(project:any,working:boolean){
+ const pending=pendingCheckpoint(project);
  if(project.status==='FAILED')return project.error||'任务失败';
  if(project.status==='COMPLETED')return '项目已完成，可下载高清成片';
- if(project.status==='PLAN_REVIEW')return '方案已生成，等待你审核确认';
- if(project.status==='PRODUCTION'&&project.checkpoints?.storyboard?.status==='pending')return '分镜与首镜样片已生成，在审片工作台确认后直接完成整片';
- if(project.status==='PRODUCTION'&&project.checkpoints?.keyframes?.status==='pending')return '分镜关键帧已生成，等待你确认后开始首镜动画';
- if(project.status==='PRODUCTION'&&project.revisions?.keyframes&&!project.revisions?.storyboard)return '正在生成分镜与首镜样片';
- if(project.status==='DELIVERY_REVIEW')return '整片预览已生成，在审片工作台逐镜复核后导出';
+ if(project.status==='PLAN_REVIEW'){const checkpoint=project.checkpoints?.plan;return `${checkpoint?.title||'创作方案'}已生成，等待你审核确认`}
+ if(project.status==='PRODUCTION'&&pending)return `${pending.title||'当前节点'}已生成，等待你确认`;
+ if(project.status==='PRODUCTION'&&project.revisions?.keyframes&&!project.revisions?.storyboard)return '正在制作首镜实现';
+ if(project.status==='DELIVERY_REVIEW'){const checkpoint=project.checkpoints?.delivery;return `${checkpoint?.title||'成片交付审核'}：整片预览已生成，等待你复核后导出`}
  if(project.status==='WAITING_INPUT')return 'Agent 正在等待你的回答';
  if(project.status==='REVISION_REQUIRED')return '正在处理返修内容';
  if(project.status==='CREATED')return '准备开始分析素材';
  if(project.status==='ANALYZING')return '正在扫描素材、提取关键帧与字幕信息';
- if(project.status==='PLANNING')return 'Skill 正在生成快速预演草稿：口播稿/字幕、素材用途与粗粒度镜头；静态预览帧由平台同步合成';
- if(project.status==='PRODUCTION')return '正在按已批准分镜制作成片';
+ if(project.status==='PLANNING')return 'Skill 正在生成创作方案与脚本';
+ if(project.status==='PRODUCTION')return 'Skill 正在按已批准流程制作';
  return working?'后台任务正在执行':'等待下一步操作';
 }
 
@@ -27,24 +30,27 @@ export function ProjectProgress({project:p}:{project:any}){
  useEffect(()=>{const timer=setInterval(()=>setNow(Date.now()),1000);return()=>clearInterval(timer)},[]);
  const toggle=()=>setExpanded(value=>{const next=!value;try{localStorage.setItem('studio-progress-expanded',next?'1':'0')}catch{}return next});
  const jobs=p.jobs||[];
- const steps=[
-  {title:'素材分析',hint:'扫描素材、提取关键帧与字幕',check:Boolean(p.assetManifest)||jobs.some((job:any)=>job.stage==='analysis'&&job.status==='completed')},
-  {title:'创作方案',hint:'生成口播稿、素材用途与镜头草案，并确认方案',check:p.checkpoints?.plan?.status==='approved'},
-  {title:'制作与审片',hint:'在审片工作台确认分镜与首镜；通过后直接完成整片，可逐镜返修',check:Boolean(p.revisions?.production)||['DELIVERY_REVIEW','COMPLETED'].includes(p.status)},
-  {title:'成片审核与导出',hint:'在审片工作台复核整片后导出高清 MP4',check:p.status==='COMPLETED'},
+ const fallbackSteps=[
+  {title:'素材分析',hint:'扫描素材、提取关键帧与字幕',check:Boolean(p.assetManifest)||jobs.some((job:any)=>job.stage==='analysis'&&job.status==='completed'),status:''},
+  {title:'创作方案',hint:'生成口播稿、素材用途与镜头草案，并确认方案',check:p.checkpoints?.plan?.status==='approved',status:''},
+  {title:'制作与审片',hint:'在审片工作台确认 Skill 的分镜检查点；通过后完成整片，可逐镜返修',check:Boolean(p.revisions?.production)||['DELIVERY_REVIEW','COMPLETED'].includes(p.status),status:''},
+  {title:'成片审核与导出',hint:'在审片工作台复核整片后导出高清 MP4',check:p.status==='COMPLETED',status:''},
  ];
+ const skillPhases=p.skillWorkflow?.phases||[];
+ const steps=skillPhases.length?skillPhases.map((phase:any)=>({title:phase.title,hint:phase.description||(phase.outputs||[]).join('、')||phase.platform||'',check:phase.status==='done',status:phase.status||''})):fallbackSteps;
  const firstUnchecked=steps.findIndex(step=>!step.check);
  const allDone=firstUnchecked===-1;
  const failed=p.status==='FAILED';
- const activeIndex=allDone?steps.length-1:firstUnchecked;
+ const activeFromPhases=skillPhases.length?steps.findIndex((step:any)=>step.status==='active'):-1;
+ const activeIndex=allDone?steps.length-1:(activeFromPhases>=0?activeFromPhases:firstUnchecked);
  const doneCount=steps.filter(step=>step.check).length;
  const currentJob=jobs.filter((job:any)=>['running','queued','waiting'].includes(job.status)).at(-1)||(failed?jobs.filter((job:any)=>job.status==='failed').at(-1):undefined);
- const waitingReview=p.status==='PRODUCTION'&&(p.checkpoints?.storyboard?.status==='pending'||(!p.revisions?.storyboard&&p.checkpoints?.keyframes?.status==='pending'));
+ const waitingReview=p.status==='PRODUCTION'&&Boolean(pendingCheckpoint(p));
  const working=(['ANALYZING','PLANNING','PRODUCTION','REVISION_REQUIRED'].includes(p.status)&&!waitingReview)||jobs.some((job:any)=>['running','queued'].includes(job.status));
  let percent=allDone?100:Math.round((doneCount+(working?0.45:0))/steps.length*100);
  if(p.status==='CREATED')percent=Math.max(3,percent);
  if(failed)percent=Math.max(percent,Math.round(doneCount/steps.length*100));
- const headline=failed?'制作中断':p.status==='COMPLETED'?'全部完成':`${steps[Math.min(activeIndex,steps.length-1)].title}${working?' · 进行中':''}`;
+ const headline=failed?'制作中断':p.status==='COMPLETED'?'全部完成':`${(steps[Math.max(0,Math.min(activeIndex,steps.length-1))]?.title)||'处理中'}${working?' · 进行中':''}`;
  const statusMessage=statusText(p,working);
  if(!expanded)return <section className={`project-progress compact ${failed?'failed':''} ${working?'working':''}`} aria-label="项目进度">
   <div className="progress-compact-row">
@@ -83,7 +89,7 @@ export function ProjectProgress({project:p}:{project:any}){
   {currentJob&&<div className={`current-job ${currentJob.status}`} role="status">
    <div className="current-job-line">
     <span className="pulse-dot" aria-hidden="true"/>
-    <strong>{jobStageLabels[currentJob.stage]||currentJob.stage}</strong>
+    <strong>{p.skillWorkflow?.phases?.find((phase:any)=>phase.platform===currentJob.stage)?.title||jobStageLabels[currentJob.stage]||currentJob.stage}</strong>
     <span className={`job-pill ${currentJob.status}`}>{jobStatusLabels[currentJob.status]||currentJob.status}</span>
     {currentJob.sceneId&&<span className="muted">镜头 {currentJob.sceneId}</span>}
     {currentJob.createdAt&&<span className="job-elapsed">{currentJob.status==='running'||currentJob.status==='waiting'?`已用 ${Math.floor(Math.max(0,now-new Date(currentJob.createdAt).getTime())/1000/60)}:${String(Math.floor(Math.max(0,now-new Date(currentJob.createdAt).getTime())/1000)%60).padStart(2,'0')}`:`耗时 ${currentJob.finishedAt?(()=>{const seconds=Math.max(0,(new Date(currentJob.finishedAt).getTime()-new Date(currentJob.createdAt).getTime())/1000);return `${Math.floor(seconds/60)}:${String(Math.floor(seconds%60)).padStart(2,'0')}`})():'—'}`}</span>}

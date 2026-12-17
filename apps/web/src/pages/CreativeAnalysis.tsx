@@ -39,10 +39,6 @@ function AssetCard({project,asset,onNote}:{project:any;asset:any;onNote:(id:stri
 
 const normalizeAssetRef=(ref:string)=>String(ref||'').replace(/^public\/assets\//,'').replace(/^assets\//,'').replace(/^\/+/, '');
 const assetLocation=(project:any,asset:any)=>{const base=String(project?.uploadDir||'').replace(/\/+$/,'');if(!base)return asset?.relativePath||'';let rel=String(asset?.relativePath||'');const prefix=project?.sourceFolder?String(project.sourceFolder).replace(/\/+$/,'')+'/':'';if(prefix&&rel.startsWith(prefix))rel=rel.slice(prefix.length);return base+'/'+rel};
-const storyboardFolderName=(index:number,scene:any)=>{
- const raw=String(scene.purpose||scene.title||scene.id||'镜头').replace(/[，。！？：；、,.!?:;\s]+/g,' ').trim();
- return `D${String(index+1).padStart(2,'0')}_${raw.slice(0,16).trim()||scene.id}`;
-};
 function matchSceneAssets(scene:any,assets:any[]){
  const refs=[...(scene.assets||[]),...(scene.assetRefs||[])].filter((ref:any)=>typeof ref==='string');
  const matched:any[]=[];const seen=new Set<string>();
@@ -80,7 +76,7 @@ export function CreativeAnalysis({project,action,capabilities}:{project:any;acti
  const selectedStyleId=data?.style?.selectedStyleId||plan?.selectedStyleId||null;
  const script=plan?.script||data?.script||null;
  const allAssets=manifest?.assets||[];
- const sceneAssetGroups=(data?.scenes||[]).map((scene:any,index:number)=>({scene,index,assets:matchSceneAssets(scene,allAssets),folder:storyboardFolderName(index,scene)}));
+ const sceneAssetGroups=(data?.scenes||[]).map((scene:any,index:number)=>({scene,index,assets:matchSceneAssets(scene,allAssets)}));
  const groupedAssetIds=new Set(sceneAssetGroups.flatMap((group:any)=>group.assets.map((asset:any)=>asset.id)));
  const unassignedAssets=allAssets.filter((asset:any)=>!groupedAssetIds.has(asset.id));
  const preset=(capabilities?.presets||[]).find((item:any)=>item.id===project.preset);
@@ -151,7 +147,7 @@ export function CreativeAnalysis({project,action,capabilities}:{project:any;acti
       </figure>)}</div>:<p className="muted">当前方案没有静态预览帧记录（旧项目或生成失败）；可以让 AI 重新规划后再确认视觉方向。</p>}
      </section>
      <section className="panel">
-      <span className="eyebrow">STORYBOARD DRAFT</span><h3>分镜草案 · {data.scenes.length} 镜</h3>
+      <span className="eyebrow">PLAN SCENES</span><h3>方案镜头草案 · {data.scenes.length} 镜</h3>
       {data.scenes.map((scene:any)=><article key={scene.id} className="plan-card">
        <header><strong>{scene.id}</strong>{scene.durationSeconds?<span>{scene.durationSeconds}s</span>:null}<span className="muted">{scene.purpose}</span></header>
        <p>{scene.narration||'（无口播）'}</p>
@@ -171,14 +167,14 @@ export function CreativeAnalysis({project,action,capabilities}:{project:any;acti
     {tab==='assets'&&<section className="panel storyboard-assets">
      <div className="style-review-header"><div><span className="eyebrow">STORYBOARD ASSETS</span><h3>按分镜整理的素材</h3></div><span className="badge">{sceneAssetGroups.length} 段 · {groupedAssetIds.size} 个文件已归类</span></div>
      {project.uploadDir&&<p className="upload-dir-banner">用户上传目录：<code>{project.uploadDir}</code><small className="muted">原始素材以及后续检索/补充并确认的素材都保存在这里（新增素材位于 found/ 下）；方案、脚本、关键帧等平台生成文件在独立项目工作区，不会写进你的上传目录。</small></p>}
-     <p className="muted">素材按当前分镜草案的 scenes[].assets 归类，目录结构参考「03_视觉设计」：每段列出本镜使用的真实素材与素材需求，未引用的文件放在下方折叠区。平台只展示 FFprobe/FFmpeg 客观信息，你可以手动补充说明。</p>
-     {sceneAssetGroups.map(({scene,index,assets,folder})=><article key={scene.id} className="storyboard-folder">
-      <header><div><span className="folder-icon">📁</span><strong>{folder}</strong><small>{scene.id}{scene.durationSeconds?` · ${scene.durationSeconds}s`:''} · {scene.purpose}</small></div><span className="badge">{assets.length} 个素材</span></header>
+     <p className="muted">素材按当前方案镜头草案的 scenes[].assets 归组：每镜列出使用的真实素材与素材需求，未引用的文件放在下方折叠区。平台只展示 FFprobe/FFmpeg 客观信息，你可以手动补充说明。</p>
+     {sceneAssetGroups.map(({scene,assets})=><article key={scene.id} className="storyboard-folder">
+      <header><div><span className="folder-icon">◈</span><strong>{scene.id}</strong><small>{scene.purpose}{scene.durationSeconds?` · ${scene.durationSeconds}s`:''}</small></div><span className="badge">{assets.length} 个素材</span></header>
       <p className="folder-purpose">{scene.visual||scene.purpose}</p>
       {assets.length?<div className="folder-assets">{assets.map((asset:any)=><SceneAssetTile key={asset.id} project={project} asset={asset}/>)}</div>:<p className="muted folder-empty">本镜暂无已匹配的上传素材，可查看素材需求或在下方未归类素材中确认。</p>}
       {scene.assetRefs?.length?<div className="scene-assets folder-needs">{scene.assetRefs.map((ref:string)=>{const need=needs.find((item:any)=>item.id===ref);return <span key={ref} className={'chip need-'+need?.status}>{need?.description||ref}</span>})}</div>:null}
      </article>)}
-     {!sceneAssetGroups.length&&<p className="muted">分镜草案还没有镜头，暂时无法按分镜归类素材。</p>}
+     {!sceneAssetGroups.length&&<p className="muted">方案镜头草案还没有镜头，暂时无法按镜头归类素材。</p>}
      {unassignedAssets.length>0&&<details className="unassigned-assets"><summary>未归类素材（{unassignedAssets.length}）· 展开查看与补充说明</summary>
       <div className="asset-grid">{unassignedAssets.map((asset:any)=><AssetCard key={asset.id} project={project} asset={asset} onNote={updateNote}/>)}</div>
      </details>}
@@ -193,7 +189,7 @@ export function CreativeAnalysis({project,action,capabilities}:{project:any;acti
      <p><span className={'badge '+(checkpoint?.status==='approved'?'ok':'pending')}>{checkpoint?.status==='approved'?'已批准':'待审核'}</span> {plan?.revision?.hash?.slice(0,8)}</p>
      <div className="need-summary">{statusGroups.map(group=>{const count=needs.filter((need:any)=>need.status===group.key).length;return <p key={group.key} className={group.key}><strong>{count}</strong> {group.title}</p>})}</div>
      {reviewing?<>
-      {styleFrames.length>0&&<label className="style-confirm"><input type="checkbox" checked={styleConfirmed} onChange={e=>setStyleConfirmed(e.target.checked)}/> 我已确认静态预览帧与分镜草案</label>}
+      {styleFrames.length>0&&<label className="style-confirm"><input type="checkbox" checked={styleConfirmed} onChange={e=>setStyleConfirmed(e.target.checked)}/> 我已确认静态预览帧与方案镜头草案</label>}
       {styleFrames.length>0&&!styleConfirmed&&<p className="muted">请先查看并确认静态预览帧后再继续。</p>}
       <button disabled={busy||(styleFrames.length>0&&!styleConfirmed)} onClick={approve}>{busy?'正在提交…':'确认预演，进入关键帧与分镜确认'}</button>
       <label className="field-label">让 AI 重新规划<textarea value={feedback} onChange={e=>setFeedback(e.target.value)} placeholder="说明方向调整、素材取舍或风格变化；重新规划会使本方案与后续产物失效"/></label>
