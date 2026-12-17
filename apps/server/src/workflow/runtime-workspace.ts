@@ -1,27 +1,24 @@
-import {access,lstat,readlink,symlink} from 'node:fs/promises';
+import {lstat,unlink} from 'node:fs/promises';
 import path from 'node:path';
 
-async function ensureRuntimeLink(directory:string,runtimeModules:string){
+// Platform-created links from earlier versions pointed project node_modules at
+// the shared runtime. There must be no node_modules in a project folder at all
+// now: renderers resolve dependencies explicitly from the shared runtime.
+async function removeLegacyLink(directory:string){
  const target=path.join(directory,'node_modules');
  try{
   const info=await lstat(target);
-  if(info.isSymbolicLink()){
-   const resolved=path.resolve(path.dirname(target),await readlink(target));
-   if(resolved===path.resolve(runtimeModules))return;
-  }
-  return;
+  if(info.isSymbolicLink())await unlink(target);
  }catch(error:any){if(error.code!=='ENOENT')throw error}
- try{await symlink(runtimeModules,target,'dir')}catch(error:any){if(error.code!=='EEXIST')throw error}
 }
 
-/** Link the shared Remotion runtime once in the project's working directory
- *  instead of making each Agent initialise its own node_modules (and webpack
- *  cache) inside every task snapshot or remotion/ subfolder. Idempotent: the
- *  same working directory is reused across stages. */
-export async function prepareTaskWorkspace(cwd:string,runtimeModules:string){
- await ensureRuntimeLink(cwd,runtimeModules);
- // Prior storyboard/production snapshots may already contain a remotion
- // project; linking it prevents a per-package node_modules rebuild by the Agent.
- try{await access(path.join(cwd,'remotion'))}catch{return}
- await ensureRuntimeLink(path.join(cwd,'remotion'),runtimeModules);
+/** Prepare a shared stage work directory without creating or installing any
+ *  node_modules. Only removes legacy symlinks (real directories are left
+ *  untouched); dependency resolution happens centrally in the renderer
+ *  (webpack resolve.modules / esbuild nodePaths against the shared runtime).
+ *  Idempotent: the same working directory is reused across stages. */
+export async function prepareTaskWorkspace(cwd:string,_runtimeModules?:string){
+ await removeLegacyLink(cwd);
+ try{await lstat(path.join(cwd,'remotion'))}catch{return}
+ await removeLegacyLink(path.join(cwd,'remotion'));
 }

@@ -232,6 +232,7 @@ export function validateArtifact(a,stage){
  assert(end<=a.fps*600,'V1 单片最长十分钟');
  if(a.entry!==undefined)assert(typeof a.entry==='string'&&!a.entry.startsWith('/')&&!a.entry.split('/').includes('..'),'无效 Remotion 入口路径');
  if(a.compositionId!==undefined)assert(typeof a.compositionId==='string'&&a.compositionId.length>0,'无效 Composition ID');
+ if(a.shotbook!==undefined)assert(typeof a.shotbook==='string'&&a.shotbook.trim()&&!a.shotbook.startsWith('/')&&!a.shotbook.split(/[\\/]/).includes('..'),'SHOTBOOK 路径无效');
  // The renderer checks the actual project. Scene implementation labels are
  // optional metadata and must not reject an otherwise renderable AI output.
  return a;

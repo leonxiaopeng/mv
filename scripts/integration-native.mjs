@@ -1,15 +1,14 @@
 // Explicit synthetic integration test. It never approves or edits a user's
-// project. It exercises the full public lifecycle (analysis → plan review →
+ // project. It exercises the full public lifecycle (analysis → plan review →
 // storyboard/first-shot → delivery review → export) with a fake agent and a
 // real Remotion render, including the real asset analyzer on written files.
-import {mkdir,writeFile,readFile,symlink,rm} from 'node:fs/promises';
+import {mkdir,writeFile,readFile,rm} from 'node:fs/promises';
 import path from 'node:path';
 import assert from 'node:assert/strict';
 import {Store} from '../apps/server/src/database/store.ts';
 import {Workflow} from '../apps/server/src/workflow/machine.ts';
 import {IndexedArtifactAdapter} from '../apps/server/src/artifacts/collector.ts';
 import {RemotionRenderer} from '../apps/server/src/artifacts/renderer.ts';
-import {runtimeModules} from '../apps/renderer/src/engine.ts';
 import {validateArtifact,validatePlan} from '../packages/shared/src/contracts.ts';
 
 const root=path.resolve('.studio/native-integration');
@@ -35,7 +34,7 @@ const agent={id:'synthetic-test-agent',check:async()=>{},execute:async(task,{cwd
 const skillRoot=path.join(root,'synthetic-skill');await mkdir(skillRoot,{recursive:true});await writeFile(path.join(skillRoot,'SKILL.md'),'# synthetic test skill');
 const skill={id:'synthetic-test-skill',check:async()=>{},prepareTask:async()=>'',validateOutput:validateArtifact,validatePlan,readDirs:async()=>[skillRoot]};
 const config=Object.fromEntries(['plan','storyboard','production'].map(stage=>[stage,{agent:agent.id,skill:skill.id,artifact:'indexed'}]));
-const workflow=new Workflow({root:path.join(root,'projects'),store,uploadsRoot,agents:{[agent.id]:agent},skills:{[skill.id]:skill},artifacts:{indexed:new IndexedArtifactAdapter()},renderer:new RemotionRenderer(),prepareWorkspace:async cwd=>symlink(runtimeModules,path.join(cwd,'node_modules'))});
+const workflow=new Workflow({root:path.join(root,'projects'),store,uploadsRoot,agents:{[agent.id]:agent},skills:{[skill.id]:skill},artifacts:{indexed:new IndexedArtifactAdapter()},renderer:new RemotionRenderer()});
 try{
  const project=workflow.create({title:'合成测试：原生目录与真实渲染',brief:'仅用于集成测试',config,assets:[upload]});
  workflow.start(project.id);await workflow.tick();

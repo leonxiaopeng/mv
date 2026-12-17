@@ -4,6 +4,7 @@ import {mkdtemp,mkdir,writeFile,rm,symlink,lstat,realpath,readFile} from 'node:f
 import path from 'node:path';
 import os from 'node:os';
 import {NativeSkillAdapter} from '../apps/server/src/skills/native.ts';
+import {TalkcraftAdapter} from '../apps/server/src/skills/talkcraft.ts';
 import {ShotcraftAdapter} from '../apps/server/src/skills/shotcraft.ts';
 import {TableVideoAdapter} from '../apps/server/src/skills/table-video.ts';
 import {loadRegistry} from '../apps/server/src/config/registry.ts';
@@ -133,4 +134,32 @@ test('Shotcraft 官方模板配色主题从 Skill 真实文件读取',async t=>{
  assert.equal(themes[1].colors.accent,'#61d9ef');
  assert.equal(themes[0].colors.page,'#f2eee6');
  assert.equal(themes[0].colors.accent,'#2563eb');
+});
+
+test('Talkcraft 阶段任务要求原生 Remotion、SHOTBOOK 与真实卡片来源',async t=>{
+ const root=await fixture(t);const adapter=new TalkcraftAdapter({root});
+ assert.equal(adapter.nativeWorkflow.engine,'native');
+ assert.equal(adapter.nativeWorkflow.requiresShotbook,true);
+ const plan=await adapter.prepareTask({id:'p',stage:'plan',brief:'说明',assets:[]});
+ assert.match(plan,/cards-index\.json/);
+ assert.doesNotMatch(plan,/不要读取 cards-index/);
+ assert.doesNotMatch(plan,/工具预算/);
+ assert.match(plan,/Skill 原生工作台.*由平台托管/);
+ const key=await adapter.prepareTask({id:'k',stage:'keyframes',brief:'说明',assets:[]});
+ assert.match(key,/SHOTBOOK/);
+ assert.match(key,/shotbook\.md/);
+ assert.match(key,/cards-index\.json/);
+ assert.match(key,/不要读取卡片源码 tsx/);
+ const shot=await adapter.prepareTask({id:'s',stage:'storyboard',brief:'说明',assets:[]});
+ assert.match(shot,/原生 Remotion 工程/);
+ assert.match(shot,/平台.*自动接入并打开|自动接入并打开/);
+ assert.doesNotMatch(shot,/不要启动 Skill 自身工作台/);
+ assert.match(shot,/lock-project|link-project\.sh/);
+ assert.match(shot,/motionSources/);
+ assert.match(shot,/template\/cards\/<id>\.tsx/);
+ assert.doesNotMatch(shot,/动效先走本地特效注册表 motion-registry\.json/);
+ assert.match(shot,/motionSkill\.cards/);
+ const prod=await adapter.prepareTask({id:'r',stage:'production',brief:'说明',assets:[]});
+ assert.match(prod,/motionSources/);
+ assert.match(prod,/平台时间轴组件名/);
 });

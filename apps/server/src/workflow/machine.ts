@@ -1,6 +1,6 @@
 import {randomUUID} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
-import {mkdir,cp,writeFile,readFile,rm,lstat,readlink,symlink} from 'node:fs/promises';
+import {mkdir,cp,writeFile,readFile,rm,lstat,readlink,symlink,rename} from 'node:fs/promises';
 import path from 'node:path';
 import {existsSync,realpathSync,statSync,readdirSync,readFileSync,mkdirSync,writeFileSync,rmSync} from 'node:fs';
 import {fileHash,safeFile} from '../artifacts/collector.ts';
@@ -17,7 +17,7 @@ import {buildTimelineProject} from '../artifacts/timeline.ts';
 import {preparePlanStyleFrames,ensureStoryboardKeyframes} from '../artifacts/style-frames.ts';
 import {watchQaImages} from '../artifacts/qa-images.ts';
 import {findStyleOption,referenceStyleFromImage} from '../artifacts/style-options.ts';
-import {workspaceFolderName,syncProjectWorkspace} from '../artifacts/workspace.ts';
+import {projectDirectoryName} from '../artifacts/workspace.ts';
 import {writeMotionRegistry} from '../artifacts/motion-registry.ts';
 import {analyzeAssets,mergePlanInferences} from '../assets/analyzer.ts';
 import {planCapabilities} from '../skills/capability-planner.ts';
@@ -81,9 +81,10 @@ const customReport=(skill:any)=>({presetId:'custom',skillId:skill?.id||'custom',
 const outputDiscipline=`\n【减少上下文膨胀】不要在终端打印或回显完整 asset-manifest.json、全量素材清单、完整 Skill 文档或大段 JSON；用脚本过滤后只输出当前决策需要的少量条目。不要读取或输出原始大图/base64；查看图片优先用已有缩略图/关键帧，并控制在必要数量。能合并的只读检查请一次完成，避免反复往返。`;
 
 export class Workflow {
- store:any;root:string;uploadsRoot:string;providers:any;agents:any;skills:any;editors:any;renderer:any;prepareWorkspace:any;defaults:any;artifacts:any;library:any;busy=false;current:any;abort:any;
+ store:any;root:string;uploadsRoot:string;providers:any;agents:any;skills:any;editors:any;renderer:any;prepareWorkspace:any;defaults:any;artifacts:any;library:any;liveWorkbenches:Map<string,any>;busy=false;current:any;abort:any;
  constructor({store,root,agents,skills,editors={},renderer,artifacts={},prepareWorkspace=async(cwd:string)=>{},defaults=null,uploadsRoot=path.resolve(root,'../data/uploads'),providers=null,library=null}){
   Object.assign(this,{store,root,uploadsRoot,agents,skills,editors,renderer,artifacts,prepareWorkspace,defaults,providers,library});
+  this.liveWorkbenches=new Map();
   this.busy=false;
  }
  // Project artifacts and the shared Agent workdir live under projects/<id>
@@ -92,7 +93,24 @@ export class Workflow {
  // are written there; plans, scripts, previews and Agent scratch files never
  // pollute the upload directory.
  projectDirFor(project:any){
-  return path.join(this.root,project.id);
+  return path.join(this.root,projectDirectoryName(project));
+ }
+ // Older projects were stored under projects/<projectId>. Move that directory
+ // once to projects/<user material folder> without deleting any of its contents.
+ async migrateProjectDirectories(){
+  for(const project of this.store.list()){
+   const target=this.projectDirFor(project);
+   const legacy=path.join(this.root,project.id);
+   if(path.resolve(target)!==path.resolve(legacy)&&existsSync(legacy)&&!existsSync(target)){
+    await mkdir(path.dirname(target),{recursive:true});
+    await rename(legacy,target);
+   }
+   for(const revision of [...Object.values(project.revisions||{}),...(project.revisionHistory||[]).map((entry:any)=>entry?.revision)].filter(Boolean) as any[]){
+    if(revision.cwd===legacy)revision.cwd=target;
+   }
+   project.workspace={folder:path.basename(target),path:target,updatedAt:new Date().toISOString()};
+   this.store.save(project);
+  }
  }
  // Expose the project's real assets under <workdir>/public/assets/... for the
  // Agent and Remotion. The workdir is a separate project workspace, so files are
@@ -124,7 +142,13 @@ export class Workflow {
  create(input){
   assert(typeof input.title==='string'&&input.title.trim(),'请填写项目名称');
   assert(typeof input.brief==='string'&&input.brief.trim(),'请填写制作要求');
-  if(input.sourceFolder){const folder=relativeAssetPath({relativePath:input.sourceFolder});assert(!folder.includes('/'),'上传目录名必须是单个文件夹');assert((input.assets||[]).every((asset:any)=>relativeAssetPath(asset).startsWith(folder+'/')),'项目素材必须来自所选上传目录')}
+  if(input.sourceFolder){
+   const folder=relativeAssetPath({relativePath:input.sourceFolder});assert(!folder.includes('/'),'上传目录名必须是单个文件夹');assert((input.assets||[]).every((asset:any)=>relativeAssetPath(asset).startsWith(folder+'/')),'项目素材必须来自所选上传目录');
+   const dirName=projectDirectoryName({sourceFolder:folder});
+   const existing=this.store.list().find((item:any)=>projectDirectoryName(item)===dirName);
+   assert(!existing,`素材工作目录「${dirName}」已有项目「${existing?.title||''}」，请复用该项目或选择其他素材文件夹`);
+   assert(!existsSync(path.join(this.root,dirName)),`项目目录 projects/${dirName} 已存在，请更换素材文件夹名或清理旧目录`);
+  }
   // An explicit per-stage config is the plugin path (tests, custom Skills).
   // The UI always sends a preset, which is what enables the capability gate.
   const presetId=input.preset||input.config?.preset||this.defaults?.preset||(input.config?'custom':null);
@@ -307,6 +331,40 @@ export class Workflow {
  }
  answerInteraction(id,interactionId,version,answer){return this.store.transaction(()=>{const project=this.store.get(id),item=this.store.getInteraction(interactionId);assert(item&&item.projectId===id,'交互请求不存在');assert(item.status==='pending'&&item.version===version,'问题已回答或版本已变化，请刷新页面');const job=this.store.jobs(id).find((entry:any)=>entry.id===item.taskId);assert(job?.status==='waiting'&&project.status==='WAITING_INPUT','对应任务已失效，请刷新页面');assert(typeof answer==='string'||Array.isArray(answer),'回答格式无效');const values=Array.isArray(answer)?answer:[answer];assert(values.length>0&&values.every(v=>typeof v==='string'&&v.trim()),'回答不能为空');if(item.type==='choice')assert(values.every(v=>item.options?.some((option:any)=>option.value===v))&&(!item.multiple||values.length>0)&&(item.multiple||values.length===1),'选项无效');if(item.type==='approval')assert(values.length===1&&['approve','reject'].includes(values[0]),'审核回答必须为 approve 或 reject');item.status='answered';item.answer=answer;item.updatedAt=new Date().toISOString();this.store.interaction(item);const answerLabels=interactionAnswerLabels(item,answer),answerText=answerLabels.join('；');this.store.message({id:randomUUID(),projectId:id,taskId:job.id,interactionId,role:'user',text:answerText,createdAt:item.updatedAt});if(item.platform==='material-strategy'){const mode=values[0];project.materialStrategy={mode,label:item.options?.find((option:any)=>option.value===mode)?.label||mode,answer:mode,interactionId,at:item.updatedAt}}job.status='completed';this.store.job(job);project.status=job.previousStatus||project.status;this.store.save(project);return this.enqueue(project,job.stage,{sceneId:job.sceneId,targetSceneId:job.targetSceneId,repairOnly:job.repairOnly,clarifyDone:job.clarifyDone,previousStatus:job.previousStatus,resumeFromJobId:job.id,interactionAnswer:{interactionId,answer,question:item.question,type:item.type,options:item.options||[],answerLabels,answerText},sessionId:job.sessionId})})}
  editorFor(project:any){return Object.values(this.editors).find((editor:any)=>editor.forSkills?.includes(project.config?.production?.skill)) as any}
+ liveWorkbenchFor(id:string){return this.liveWorkbenches?.get(id)||null}
+ // SKILL.md ⑤-2: the workbench link/dev-server must be opened once the
+ // skeleton exists. Agent sandboxes may only write the task directory, so the
+ // platform owns link-project.sh + dev server lifecycle and keeps it alive
+ // while the agent keeps saving files (the Skill workbench auto-syncs tracks).
+ async watchLiveWorkbench(project:any,cwd:string,onLog:(text:string)=>void){
+  const editor=this.editorFor(project);
+  if(!editor||typeof editor.open!=='function')return {close(){}};
+  let stopped=false,attached=false,busy=false,lastError='';
+  const attempt=async()=>{
+   if(stopped||attached||busy)return;
+   busy=true;
+   try{
+    if(typeof editor.workbenchReady==='function'&&!await editor.workbenchReady(cwd))return;
+    const opened=await editor.open(project.id,cwd);
+    attached=true;
+    const url=`http://127.0.0.1:${editor.port||5199}/?tracks`;
+    this.liveWorkbenches||=new Map();
+    this.liveWorkbenches.clear();
+    this.liveWorkbenches.set(project.id,{url,openUrl:opened?.url||url,editorId:editor.id,attachedAt:new Date().toISOString()});
+    onLog(`\n[工作台] 已接入 Skill 原生多轨工作台：${url}\n`);
+    if(typeof editor.openBrowser==='function'){
+     const openedBrowser=await editor.openBrowser(url);
+     if(openedBrowser)onLog('[工作台] 已在浏览器打开实时多轨看板（骨架/镜头/字幕/音效存盘后自动刷新）\n');
+    }
+   }catch(e:any){
+    if(e.message!==lastError){lastError=e.message;onLog(`\n[工作台] 等待合成骨架与拆解契约就绪：${e.message}\n`)}
+   }finally{busy=false}
+  };
+  void attempt();
+  const timer=setInterval(()=>{void attempt()},1000);
+  timer.unref?.();
+  return {close(){stopped=true;clearInterval(timer)}};
+ }
  saveEditor(id:string,editor:any,token:string,project:any){
   return this.store.transaction(()=>{
    const current=this.store.get(id);
@@ -336,6 +394,7 @@ export class Workflow {
   const project=this.store.get(id);
   const editor=this.editorFor(project);
   if(editor?.close)await editor.close(id);
+  this.liveWorkbenches?.delete(id);
   this.store.delete(id);
   // Delete only the project's generated workspace under projects/<id>. The
   // user's uploaded/source folder under data/uploads is never removed.
@@ -409,26 +468,20 @@ export class Workflow {
   else onLog('\n[创作脚本] 已同步 Agent 更新后的创作脚本。\n');
   return true;
  }
- async syncWorkspace(projectDir:string,project:any,onLog=(text:string)=>{}){
-  try{
-   const info=await syncProjectWorkspace({projectDir,project});
-   const updatedAt=new Date().toISOString();
-   project.workspace={folder:info.folder,path:info.root,relativePath:info.relativePath,updatedAt};
-   this.store.save(project);
-   return {...info,updatedAt};
-  }catch(error:any){
-   onLog(`\n[工作区] 同步失败（不影响项目）：${error.message}\n`);
-   const folder=workspaceFolderName(project),updatedAt=new Date().toISOString();
-   project.workspace={folder,path:projectDir,updatedAt};
-   this.store.save(project);
-   return {folder,root:projectDir,relativePath:projectDir,updatedAt};
-  }
+ async syncWorkspace(projectDir:string,project:any,_onLog=(text:string)=>{}){
+  const folder=path.basename(projectDir),updatedAt=new Date().toISOString();
+  const relativePath=path.relative(path.dirname(this.root),projectDir).replace(/\\/g,'/');
+  project.workspace={folder,path:projectDir,relativePath,updatedAt};
+  this.store.save(project);
+  return {folder,root:projectDir,relativePath,updatedAt};
  }
  // —— 审片台：圈注意见、交给本机 Codex 修复、单镜重渲与版本留存 ——
  initReview(project:any){
   project.review||={notes:[],versions:{},noteSeq:0};
   project.review.notes||=[];
   project.review.versions||={};
+  project.review.currentVersions||={};
+  project.review.baseScenes||={};
   return project.review;
  }
  sanitizeReviewShapes(input:any){
@@ -645,6 +698,7 @@ export class Workflow {
    const note=review.notes.find((item:any)=>item.id===version.noteId);
    if(note){note.status='再改';note.updatedAt=now;note.log.push({at:now,stage:`已回退镜头版本 ${versionId} 到返修前`,owner:'用户'})}
    review.shotStatus||={};review.shotStatus[sceneId]={status:'待改',at:now};
+   review.currentVersions||={};review.currentVersions[sceneId]='base';
    delete project.outputJob;
    this.invalidate(project,stage);
    if(stage==='storyboard'){this.openCheckpoint(project,'storyboard');setState(project,'PRODUCTION',x=>this.store.save(x))}
@@ -652,6 +706,138 @@ export class Workflow {
    this.store.save(project);
    return {versions,notes:review.notes,revision:project.revisions[stage]};
   });
+ }
+ // Snapshot text/code/data files that a targeted repair can change. Media and
+ // generated render outputs are excluded; scene data and source files are
+ // enough to reconstruct or switch a per-shot version later.
+ reviewMutableFiles(cwd:string){
+  const skip=new Set(['node_modules','.git','public','previews','output','workspace','player','.studio','.studio-render','review','.runtime','.studio-tmp','.studio-home']);
+  const injected=new Set(['asset-manifest.json','agent-transcript.log','approved-plan.json','approved-storyboard.json','creative-plan.json','creative-script.json','plan.json','motion-registry.json','asset-finder.mjs','.asset-finder.json','found-assets.json','manifest.json','render-manifest.json']);
+  const exts=new Set(['.ts','.tsx','.js','.jsx','.cjs','.mjs','.json','.md','.css','.html','.txt']);
+  const files=new Map<string,string>();
+  const walk=(relative:string)=>{
+   let entries:any[]=[];try{entries=readdirSync(path.join(cwd,relative),{withFileTypes:true})}catch{return}
+   for(const entry of entries){
+    if(skip.has(entry.name))continue;
+    const child=relative?path.join(relative,entry.name):entry.name;
+    if(entry.isDirectory()){walk(child);continue}
+    if(!entry.isFile())continue;
+    if(entry.name.includes('.bak-'))continue;
+    if(!relative&&injected.has(entry.name))continue;
+    if(!exts.has(path.extname(entry.name).toLowerCase()))continue;
+    try{files.set(child.replace(/\\/g,'/'),readFileSync(path.join(cwd,child),'utf8'))}catch{}
+   }
+  };
+  walk('');
+  return files;
+ }
+ saveVersionChanges(projectDir:string,sceneId:string,versionId:string,pre:Map<string,string>,post:Map<string,string>){
+  const safeScene=sceneId.replace(/[^a-zA-Z0-9._-]/g,'_');
+  const changes:any[]=[];
+  const paths=new Set([...pre.keys(),...post.keys()]);
+  for(const relative of [...paths].sort()){
+   const before=pre.get(relative),after=post.get(relative);
+   if(before===after)continue;
+   const beforeRelative=before!==undefined?`review/versions/${safeScene}/${versionId}/before/${relative}`:null;
+   const afterRelative=after!==undefined?`review/versions/${safeScene}/${versionId}/after/${relative}`:null;
+   if(beforeRelative){const file=path.join(projectDir,...beforeRelative.split('/'));mkdirSync(path.dirname(file),{recursive:true});writeFileSync(file,before as string)}
+   if(afterRelative){const file=path.join(projectDir,...afterRelative.split('/'));mkdirSync(path.dirname(file),{recursive:true});writeFileSync(file,after as string)}
+   changes.push({path:relative,before:beforeRelative,after:afterRelative});
+  }
+  return changes;
+ }
+ restoreSceneVersionFiles(projectDir:string,cwd:string,sceneId:string,targetId:string,versions:any[],skipPaths:Set<string>){
+  const allChanges=versions.map((version:any,index:number)=>({index:index+1,changes:version.changes||[]})).filter(item=>item.changes.length);
+  if(!allChanges.length)return false;
+  const targetIndex=targetId==='base'?0:(versions.findIndex((version:any)=>version.id===targetId)+1);
+  assert(targetIndex>=0,'镜头版本不存在');
+  const paths=new Set<string>();
+  for(const entry of allChanges)for(const change of entry.changes)paths.add(change.path);
+  for(const relative of paths){
+   if(skipPaths.has(relative))continue;
+   const entries:any[]=[];
+   for(const entry of allChanges)for(const change of entry.changes)if(change.path===relative)entries.push({index:entry.index,before:change.before,after:change.after});
+   entries.sort((a,b)=>a.index-b.index);
+   const last=entries.filter(item=>item.index<=targetIndex).at(-1);
+   let snapshotRelative:string|null=null;
+   if(last)snapshotRelative=last.after;
+   else if(entries.length)snapshotRelative=entries[0].before;
+   const target=path.resolve(cwd,relative);
+   assert(target.startsWith(path.resolve(cwd)+path.sep),'版本快照路径越界：'+relative);
+   if(snapshotRelative){
+    const snapshotFile=path.join(projectDir,...snapshotRelative.split('/'));
+    if(!existsSync(snapshotFile))throw new Error('镜头版本快照文件不存在：'+snapshotRelative);
+    mkdirSync(path.dirname(target),{recursive:true});writeFileSync(target,readFileSync(snapshotFile));
+   }else rmSync(target,{force:true});
+  }
+  return true;
+ }
+ // Per-shot version switching (NMT review-desk style): pick any recorded
+ // version (or the original "base") as current at any time, and switch back and
+ // forth without deleting older versions.
+ async setReviewVersion(id:string,sceneId:string,versionId:string){
+  const project=this.store.get(id),review=this.initReview(project);
+  assert(!this.store.jobs(id).some((job:any)=>['queued','running'].includes(job.status)),'已有任务正在执行，请等待完成后再切换镜头版本');
+  const stage=project.revisions.production?'production':project.revisions.storyboard?'storyboard':'';
+  const revision=project.revisions[stage];
+  assert(revision?.artifact?.scenes,'当前没有可切换的镜头版本');
+  const versions=review.versions?.[sceneId]||[];
+  const version=versionId==='base'?null:versions.find((item:any)=>item.id===versionId);
+  assert(versionId==='base'||version,'镜头版本不存在');
+  const base=review.baseScenes?.[sceneId];
+  const targetScene=version?.sceneSnapshot||base?.scene;
+  assert(targetScene,'该版本没有可用的镜头快照（旧版本需重新生成后才能切换）');
+  const targetTimelineScene=version?version.timelineScene:(base?.timelineScene||null);
+  const cwd=revision.cwd||this.projectDirFor(project),projectDir=this.projectDirFor(project);
+  const storyboardFile=await this.storyboardFilePath(cwd);
+  const storyboardRelative=path.relative(cwd,storyboardFile).replace(/\\/g,'/');
+  const timelineRelative=existsSync(path.join(cwd,'timeline.json'))?'timeline.json':null;
+  const skipPaths=new Set([storyboardRelative,...(timelineRelative?[timelineRelative]:[])].filter(Boolean));
+  this.restoreSceneVersionFiles(projectDir,cwd,sceneId,versionId,versions,skipPaths);
+  const nextArtifact=JSON.parse(JSON.stringify(revision.artifact));
+  const sceneIndex=nextArtifact.scenes.findIndex((item:any)=>item.id===sceneId);
+  assert(sceneIndex>=0,'镜头已不存在：'+sceneId);
+  nextArtifact.scenes[sceneIndex]=JSON.parse(JSON.stringify(targetScene));
+  if(nextArtifact.timeline?.scenes&&targetTimelineScene){
+   const timelineIndex=nextArtifact.timeline.scenes.findIndex((item:any)=>item.id===sceneId);
+   if(timelineIndex>=0)nextArtifact.timeline.scenes[timelineIndex]=JSON.parse(JSON.stringify(targetTimelineScene));
+  }
+  const {timeline:_timeline,renderEngine:_renderEngine,timelineWarnings:_timelineWarnings,placeholderScenes:_placeholderScenes,previewPath:_previewPath,source:_source,requireAudio:_requireAudio,reviewWarnings:_reviewWarnings,...storyboardPayload}=nextArtifact as any;
+  await writeFile(storyboardFile,JSON.stringify(storyboardPayload,null,2));
+  if(timelineRelative&&targetTimelineScene){
+   const timelineFile=path.join(cwd,timelineRelative);
+   const timelineJson=JSON.parse(await readFile(timelineFile,'utf8'));
+   if(Array.isArray(timelineJson.scenes)){
+    const at=timelineJson.scenes.findIndex((item:any)=>item.id===sceneId);
+    if(at>=0)timelineJson.scenes[at]=JSON.parse(JSON.stringify(targetTimelineScene));
+    else timelineJson.scenes.push(JSON.parse(JSON.stringify(targetTimelineScene)));
+    await writeFile(timelineFile,JSON.stringify(timelineJson,null,2));
+   }
+  }
+  const config=project.config[stage]||project.config.production||project.config.storyboard;
+  const collector=this.artifacts[config.artifact];
+  const manifest=await collector.collect(cwd,stage).catch((error:any)=>{throw new Error('切换版本后产物无法读取：'+error.message)});
+  manifest.adapterId=config.artifact;
+  const artifact=manifest.storyboard;
+  if(!artifact.narrationAsset&&project.revisions.plan?.plan?.understanding?.narrationAsset)artifact.narrationAsset=project.revisions.plan.plan.understanding.narrationAsset;
+  if(manifest.engine==='timeline'||revision.artifact.timeline){
+   const timelineProject=await buildTimelineProject({cwd,storyboard:artifact,assetManifest:project.assetManifest}).catch((error:any)=>{throw new Error('切换版本后时间轴编译失败：'+error.message)});
+   artifact.timeline=timelineProject.timeline;artifact.renderEngine='timeline';artifact.timelineWarnings=timelineProject.warnings;artifact.placeholderScenes=timelineProject.placeholderScenes;
+  }else artifact.renderEngine='native';
+  const skill=this.skills[config.skill];
+  if(typeof skill?.validateOutput==='function')skill.validateOutput(artifact,stage);
+  const newRevision={...revision,artifactManifest:manifest,artifact,hash:await this.fingerprint(cwd,artifact,manifest),previewStale:true,reviewRepair:{...(revision.reviewRepair||{}),sceneId,selectedVersionId:versionId,selectedAt:new Date().toISOString()}};
+  project.revisions[stage]=newRevision;
+  review.currentVersions[sceneId]=versionId;
+  project.review=review;
+  this.invalidate(project,stage);
+  delete project.outputJob;
+  if(stage==='storyboard'){this.openCheckpoint(project,'storyboard');setState(project,'PRODUCTION',x=>this.store.save(x))}
+  else{this.openCheckpoint(project,'delivery');setState(project,'DELIVERY_REVIEW',x=>this.store.save(x))}
+  await writeFile(path.join(projectDir,'.studio',stage==='storyboard'?'storyboard.json':'render-manifest.json'),JSON.stringify(newRevision,null,2));
+  await this.syncWorkspace(projectDir,project,()=>{});
+  this.store.save(project);
+  return {currentVersions:review.currentVersions,versions,notes:review.notes,revision:newRevision};
  }
  syncWorkbench(id:string){
   return this.store.transaction(()=>{
@@ -778,6 +964,12 @@ ${motionCardSection}${assetSection}## 相关工程文件
    const adapter=this.skills?.[skillId as string];
    if(typeof adapter?.readDirs==='function'){try{reviewReadDirs.push(...await adapter.readDirs())}catch{}}
   }
+  const preReviewFiles=this.reviewMutableFiles(cwd);
+  if(!review.baseScenes||!review.baseScenes[scene.id]){
+   review.baseScenes||={};
+   const priorTimelineScene=priorArtifact.timeline?.scenes?.find((item:any)=>item.id===scene.id)||null;
+   review.baseScenes[scene.id]={scene:JSON.parse(JSON.stringify(scene)),timelineScene:priorTimelineScene?JSON.parse(JSON.stringify(priorTimelineScene)):null};
+  }
   let agentResult;
   try{agentResult=await agent.execute(task,{cwd,prompt,onLog,signal:this.abort.signal,readDirs:reviewReadDirs.length?reviewReadDirs:undefined})}
   catch(error:any){throw new Error('Codex 执行失败：'+error.message)}
@@ -858,8 +1050,12 @@ ${motionCardSection}${assetSection}## 相关工程文件
    }
   };
   scanBackups();
-  const versionRecord={id:versionId,version:versionNumber,noteId:note.id,sceneId:scene.id,file:clipRelative,revisionJobId:newJobId,previousJobId:revision.jobId,jobId:job.id,backups,artifactHash:newRevision.hash,sceneHash:hash(afterScene),startFrame:afterScene.startFrame,durationFrames:afterScene.durationFrames,fps:artifact.fps,width:artifact.width,height:artifact.height,createdAt:new Date().toISOString(),status:'待看',noteText:note.text,motionCard:note.motionCard||null,assets:note.assets||[],timeSeconds:note.timeSeconds,frame:note.frame,markedImage:note.markedImage||null,summary};
+  const postReviewFiles=this.reviewMutableFiles(cwd);
+  const changes=this.saveVersionChanges(projectDir,scene.id,versionId,preReviewFiles,postReviewFiles);
+  const afterTimelineScene=artifact.timeline?.scenes?.find((item:any)=>item.id===scene.id)||null;
+  const versionRecord={id:versionId,version:versionNumber,noteId:note.id,sceneId:scene.id,file:clipRelative,revisionJobId:newJobId,previousJobId:revision.jobId,jobId:job.id,backups,artifactHash:newRevision.hash,sceneHash:hash(afterScene),startFrame:afterScene.startFrame,durationFrames:afterScene.durationFrames,fps:artifact.fps,width:artifact.width,height:artifact.height,createdAt:new Date().toISOString(),status:'待看',noteText:note.text,motionCard:note.motionCard||null,assets:note.assets||[],timeSeconds:note.timeSeconds,frame:note.frame,markedImage:note.markedImage||null,summary,sceneSnapshot:JSON.parse(JSON.stringify(afterScene)),timelineScene:afterTimelineScene?JSON.parse(JSON.stringify(afterTimelineScene)):null,changes};
   versions.push(versionRecord);
+  review.currentVersions||={};review.currentVersions[scene.id]=versionId;
   const doneAt=new Date().toISOString();
   note.status='待看';note.updatedAt=doneAt;note.versions.push(versionId);
   note.log.push({at:doneAt,stage:`已只重渲该镜 ${versionId}，等待人工复核`,owner:'Codex'});
@@ -1023,13 +1219,13 @@ ${motionCardSection}${assetSection}## 相关工程文件
      catch(error:any){onLog(`\n[对话] Skill 任务书生成失败（继续使用平台协作提示）：${error.message}\n`)}
     }
     const readDirs=typeof skill?.readDirs==='function'?await skill.readDirs():undefined;
-    const conversationGuidance=`\n【创作对话协作】你是视频项目的创作协作者。请结合所选 Skill「${config.skill||''}」的专业创作规范（必要时读取 Skill 自身文件与规则）和用户消息工作。
-工作目录包含 creative-script.json（当前动态创作脚本）、asset-manifest.json（平台真实素材分析，含视频关键帧路径），以及存在时的 approved-plan.json / creative-plan.json / approved-storyboard.json。用户不必逐项标注素材，你需要主动从素材清单理解并匹配。
-1. 用户可能补充创作意图、调整画面文字/关键词、纠正素材匹配、优化表达或提问。能落实的修改必须主动直接写入工作目录的 creative-script.json，而不是只给建议或只回复文字。
-2. 脚本只保留必要信息：按语义段落整理的口播与起止时间、对应镜头、各段使用的真实素材路径及片段（必要时加一句用途说明）。不要堆叠画面提示词、关键词、创作意图、待讨论问题等冗长分析字段；可按 Skill 规范保留必要字段，从简即可。
+    const conversationGuidance=`\n【创作对话协作】结合所选 Skill「${config.skill||''}」的 SKILL.md 与专业规范，以及用户消息响应用户。
+工作目录包含 creative-script.json（当前动态创作脚本）、asset-manifest.json（平台真实素材分析，含视频关键帧路径），以及存在时的 approved-plan.json / creative-plan.json / approved-storyboard.json。用户不必逐项标注素材，请按 Skill 规则理解并匹配。
+1. 用户可能补充创作意图、调整画面文字/关键词、纠正素材匹配、优化表达或提问。能落实的修改必须主动写入工作目录的 creative-script.json，而不是只给建议或只回复文字。
+2. 按 Skill 规范维护脚本内容；平台适配字段至少保留按语义段落整理的口播与起止时间、对应镜头、各段使用的真实素材路径及片段和必要的画面表达信息，可保留 Skill 自定义字段。
 3. 已有录音或字幕的真实口播内容必须保留：paragraphs[].narration 与起止时间、sentences、text 保持原文和原时间，只调整素材匹配或必要备注；仅在完全没有已有录音时才可改写整理口播表达。
 4. 素材只引用 asset-manifest.json 或 public/assets 中真实存在的相对路径，可附片段起止秒与用途说明；缺素材写入脚本说明或问题，不伪造文件或素材 ID。
-5. 修改后写出合法 JSON 的 creative-script.json 并简短回复修改了哪些段落/字段。需要用户进一步决定时按统一交互协议提出交互请求。不要修改平台审批记录、数据库或控制代码，不要启动 Skill 自带工作台。`;
+5. 修改后写出合法 JSON 的 creative-script.json 并简短回复修改了哪些段落/字段。需要用户进一步决定时按统一交互协议提出交互请求。不要修改平台审批记录、数据库或控制代码；Skill 工作台由平台托管，不要自行启动/关闭或写入 Skill 目录。`;
     const paragraphGuidance=targetParagraph?`\n【单段修改任务 · 只改这一段】用户要求只修改创作脚本 ${targetParagraph.label||('段落 '+targetParagraph.index+1)}${targetParagraph.sceneId?`（镜头 ${targetParagraph.sceneId}）`:''}：${JSON.stringify(targetInstruction)}。
 请先读取 creative-script.json 与 asset-manifest.json，只针对 paragraphs[${targetParagraph.index}] 调整用户要求的字段（画面提示词、关键词、补充说明、素材匹配、创作意图、本段待讨论问题等）；其他段落、sentences、text、全局 questions/notes、脚本来源与 Skill 扩展字段必须原样保留。已有录音或字幕时，该段 narration 与 startSeconds/endSeconds 不得改写，只优化视觉表达；确无录音时才可按指令调整该段口播表达。该段 materials 只能引用 asset-manifest.json 中真实存在的文件；如果要求更换素材，请从素材清单挑选最贴切的素材并在 note 写明用途；找不到合适素材时写入该段 questions，不要编造文件或素材 ID。你仍需写出合法的完整 creative-script.json（平台只会采纳目标段落，其他段落即使被你改动也会被还原），然后简短回复“已修改段落 ${targetParagraph.index+1}：……”说明具体改动。不要修改平台审批记录、数据库或控制代码。`:'';
     const prompt=`${skillPrompt?skillPrompt+'\n':''}你正在与视频项目用户对话。项目：${project.title}。当前状态：${project.status}。创作要求：${project.brief}。历史对话：${JSON.stringify(promptMessages)}。请回复用户最新消息并主动完成脚本修改。\n${conversationGuidance}${paragraphGuidance}${outputDiscipline}`;
@@ -1111,9 +1307,15 @@ ${motionCardSection}${assetSection}## 相关工程文件
     await writeFile(path.join(cwd,'.asset-finder.json'),JSON.stringify({prefix:project.sourceFolder||''},null,2));
    }
    if(project.assetManifest)await this.writeAgentManifest(cwd,project.assetManifest);
-   // Existing effects are chosen by name + props; generating a new component is
-   // the exception, not the default. The registry is data the agent can read.
-   await writeMotionRegistry(cwd);
+   // The effect registry is written per project: Skill cards for the native
+   // Remotion path, platform components only for the shared timeline path.
+   const motionLibrary=await motionLibraryFor(project,this.skills).catch(()=>({skill:null,cards:[] as any[],labels:{}}));
+   let motionRoot:string|null=null;
+   if(motionLibrary.skill){
+    const motionAdapter=this.skills[motionLibrary.skill];
+    try{motionRoot=typeof motionAdapter?.locate==='function'?await motionAdapter.locate():(typeof motionAdapter?.root==='string'?motionAdapter.root:null)}catch{}
+   }
+   await writeMotionRegistry(cwd,{skillId:motionLibrary.skill,cards:motionLibrary.cards,root:motionRoot});
    const focus=job.stage==='production'&&job.sceneId?approvedBoard?.scenes.find((scene:any)=>scene.id===job.sceneId):null;
    if(job.stage==='production'&&job.sceneId)assert(focus,'制作任务缺少有效镜头');
    const focusedPlan=focus&&project.revisions.plan?.plan?{...project.revisions.plan.plan,scenes:project.revisions.plan.plan.scenes.filter((scene:any)=>scene.id===focus.id)}:project.revisions.plan?.plan;
@@ -1140,12 +1342,12 @@ ${motionCardSection}${assetSection}## 相关工程文件
    const strategy=project.materialStrategy;
    const materialStrategyNote=strategy?`\n【平台弹窗确认的素材策略 · 优先级高于方案的素材白名单】${strategy.mode==='search'?`用户已确认允许并要求主动检索外部真实素材：优先用工作目录提供的 asset-finder.mjs，按方案 assets.needs（to_retrieve/to_generate）和镜头缺口真实检索开放授权图片/视频/品牌图标/公开网页截图，或下载公开直链媒体，保存到项目上传目录下的 public/assets/<上传目录>/found/ 并写入 found-assets.json（工具返回的 relativePath 已包含上传目录前缀，例如 video-001/found/... 或 assets/found/...）；在方案/分镜中直接引用该 relativePath，平台会在本阶段结束后自动收录到当前项目独立的素材库与上传目录。检索无结果、来源受限或工具不可用时如实记录，再降级现有素材/动效，禁止伪造素材；若原方案是纯 MG/排除录屏，仍优先用真实图片、图标、静帧或网页长截图补齐，不要擅自使用 mp4 动态录屏。`:strategy.mode==='video'?`用户已确认允许并使用素材库中的视频录屏（包括方案原本因纯 MG 路线未采用的 mp4；原方案中禁止录屏的文字已被本次平台弹窗确认覆盖）：必须结合 asset-manifest.json 的视频关键帧，为适合的镜头安排真实录屏/视频画面，并在分镜与实现中体现；同时从完整素材库为每镜匹配专属素材，避免整套装饰复用。`:strategy.mode==='explore'?`用户选择充分探索素材库：本阶段必须从 asset-manifest.json 的全部真实素材中为每镜匹配专属素材，避免同一套背景/胶带/印章/贴纸/字体原样复用；若已批准方案为纯 MG 或明确排除录屏，继续不使用 mp4 动态录屏。`:`用户选择保持已批准方案素材：只使用方案列出的素材，不额外探索。`}（用户确认：${strategy.label||strategy.mode}）`:'';
    const canFindMaterials=job.stage==='plan'||job.stage==='keyframes';
-   const assetToolNote=canFindMaterials?`\n素材检索工具：工作目录提供 asset-finder.mjs（先运行 node asset-finder.mjs --help 查看用法）。当方案存在 to_retrieve/to_generate 缺口、镜头缺少真实画面，或用户确认的素材策略要求主动检索时，必须先尝试用该工具真实检索并下载可用素材到 public/assets/found/，同时写入 found-assets.json（记录 provider/url/pageUrl/query/needId/license）。支持：openverse（开放授权图片/音频，免 key）、iconify（品牌图标/logo）、pexels/pixabay（配置 API key 时）、capture（本机有 Chrome/Chromium 时截公开网页）、fetch（下载公开直链媒体）。检索前把中文需求转成 2-3 个英文视觉概念词；每个缺口最多尝试 1-2 次检索。下载后在方案或 storyboard.json 中直接用工具返回的 relativePath（位于当前项目上传目录的 found/... 下，每个项目独立存放）引用，平台会在本阶段结束后自动收录到当前项目素材库并复制给后续阶段。没有结果、授权不合适或工具不可用时如实记录并降级现有素材/动效，禁止伪造截图或把占位图当真实素材。\n`:'';
+   const assetToolNote=canFindMaterials?`\n素材检索工具：工作目录提供 asset-finder.mjs（先运行 node asset-finder.mjs --help 查看用法）。当 Skill 流程或方案存在素材缺口、镜头缺少真实画面，或用户确认的素材策略要求检索时，可使用该工具检索并下载可用素材到 public/assets/found/，同时写入 found-assets.json（记录 provider/url/pageUrl/query/needId/license）。支持：openverse（开放授权图片/音频，免 key）、iconify（品牌图标/logo）、pexels/pixabay（配置 API key 时）、capture（本机有 Chrome/Chromium 时截公开网页）、fetch（下载公开直链媒体）。下载后在方案或分镜产物中用工具返回的 relativePath（位于当前项目上传目录的 found/... 下，每个项目独立存放）引用，平台会在本阶段结束后自动收录到当前项目素材库并复制给后续阶段。没有结果、授权不合适或工具不可用时如实记录，禁止伪造截图或把占位图当真实素材。\n`:'';
    let planGuidance='';
-   if(job.stage==='plan')planGuidance=`\n预创作阶段要求（Skill 负责创作，平台只做规范化与治理）：由所选 Skill 按其自身规则完成素材整理、口播稿/字幕/文稿梳理、镜头草案、素材需求与视觉方向，输出 creative-plan.json（静态预览帧默认由平台自动合成，无需手工绘制）；用户输入仅作为补充约束，不替代 Skill 的创作规范。Skill 流程中的用户确认节点与提问规则见下方【规划前澄清】；openQuestions 只记录不阻塞的备注。素材整理直接依据 asset-manifest.json 的客观信息按镜头用途归组，不需要逐文件写识别声明或 assetNotes；至少给出：创作脚本（creative-plan.script，包含按语义段落整理的口播及起止时间、对应镜头、各段适合使用的真实素材路径及片段；不需要堆叠画面提示词/关键词/创作意图/待讨论问题等分析字段，确无口播时说明原因，不得编造）、逐镜草案（scenes，含时长与真实素材引用，每镜 purpose 与 visual 各一句话）、静态预览帧（可选：默认由平台依据 creative-plan 的镜头素材与真实上传文件自动合成；不要把时间花在手工绘制、嵌入大字体/整图 base64 或用 rsvg-convert 转码静态帧上，优先尽快产出 creative-plan.json）。本阶段是快速草稿而非详细分镜：不写最终动画源码，只做口播稿、简短风格方向、粗粒度镜头与素材用途；详细的每镜设计、动效卡调研和关键帧设计移到确认后的 keyframes 阶段。效率要求：目标是让用户尽快看到并确认预演——优先用 grep/head/sed 只读必要段落，不要通读长文档或全量卡片库；不要逐个查看所有素材/关键帧图片（最多看 2-3 张关键参考图），不要运行渲染、测试、lint 或创建 Remotion 工程；不要手工生成/转码 style-frames 预览帧（平台会自动用真实素材合成）；每镜 visual 写 1 句话即可，常规读取/写入工具调用尽量不超过 5 次；如方案存在素材缺口需要调用 asset-finder.mjs，可额外使用最多 4 次检索/获取调用；写出 creative-plan.json 后立即结束。`;
-   else if(job.stage==='keyframes')planGuidance=`\n关键帧确认阶段效率要求：这是让用户最快确认关键帧的阶段。阅读工作目录的 creative-script.json，与分镜保持内容一致；如实际设计需要补充画面提示词、关键词、补充说明、素材片段或待讨论问题，可直接更新 creative-script.json（已有录音的真实口播原文与时间范围不得改写，只优化视觉表达），平台会自动同步为最新创作脚本。只产出 storyboard.json 与每镜 2–3 张 design-keyframes/<sceneId>/... 静态关键帧（轻量 SVG 或小尺寸 PNG 均可）；严禁触碰 Remotion：不要写任何 TSX/Remotion 动画源码，不要创建 Remotion 工程、package.json、studio-artifacts.json 或 timeline.json，不要运行渲染、Remotion CLI、tsc、lint、测试或安装依赖。使用 grep/head/sed 只读必要规则，不要通读卡片库；不需要逐个打开全部原始素材，但必须核对 asset-manifest.json 的未使用素材与视频关键帧，每镜最多打开 2–3 张候选素材确认；产物齐全（storyboard.json + 关键帧图片）后立即结束并回复摘要。简洁输出：storyboard.json 每镜 design 只写一句画面要点（不超过 80 字），不要写分析过程、自检清单、版式清单、音效候选或重复视觉规范；creative-script.json 只维护口播、时间与素材，不要堆叠提示词/关键词/讨论问题等分析字段；分镜字段之外不要输出长篇说明。`;
-   else if(job.stage==='storyboard')planGuidance=`\n首镜样片阶段效率要求：关键帧与分镜已确认，本轮只依据 approved-storyboard.json 实现首镜最小可渲染动画（Skill 原生 Remotion 或共享引擎）并输出产物索引；不修改已批准分镜结构、不重新生成关键帧、不为其余镜头写完整动画、不跑完整 Skill 质检循环。阅读 creative-script.json 并在首镜实现中发现脚本可补充时更新它（保留已有录音的真实口播原文与时间范围，只优化视觉表达），保持工程与脚本一致。按 Skill 规则做必要的首镜验证即可，避免重复渲染或导出完整成片；抽帧检查优先 Read 平台生成的 *.thumb.jpg 缩略图。平台也会在本轮结束后统一渲染首镜预览并生成 QA 缩略图。简洁输出：storyboard.json 每镜 design 只写一句画面要点（不超过 80 字），不要写分析过程、自检或版式清单；creative-script.json 只维护口播、时间与素材。产物齐全立即结束。`;
-   else if(job.stage==='production')planGuidance=focus?`\n制作阶段要求：本轮只返修镜头 ${focus.id}，只修改这一镜所需的源码与素材引用，其他镜头的内容、实现、顺序、时长与素材保持原样，不要重做整片。如实际实现发现剧情/画面说明需要同步到创作脚本，可更新 creative-script.json，但必须保留已有录音的真实口播原文与时间范围。输出仍保留完整分镜与产物索引。产物齐全后立即结束，由平台验证并渲染整片预览。`:`\n制作阶段要求：用户已确认分镜，本轮一次完成整片所有镜头的正式制作，不要逐镜分批、不要只处理首镜、不要把其余镜头留在待制作/占位状态。沿用已批准分镜的工程结构、首镜视觉语言、关键帧设计与素材，复用已有动效组件/配方，一次补齐所有镜头的真实可渲染实现；保留已批准分镜的镜头 id、时间轴、口播与叙事设计，不重新设计已批准结构。首镜${approvedBoard?.scenes?.[0]?.id?`（${approvedBoard.scenes[0].id}）`:''}已在工作目录中完成，先检查已有工程源码与产物索引，不要重建工程或重写首镜；本轮只增量补齐其余待实现镜头${approvedBoard?.scenes?.length>1?`（${approvedBoard.scenes.slice(1).map((item:any)=>item.id).join('、')}）`:''}。阅读 creative-script.json；如制作中发现素材片段或镜头对应关系变化，只更新对应段落的口播时间、镜头与素材（已有录音的真实口播原文与时间范围不得改写），不要新增分析字段。storyboard.json 每镜 design 保持一句简短画面要点，不要写实现过程或自检说明。完成后立即结束，由平台统一验证并渲染整片预览；不要逐镜单独渲染或做全量 lint/抽帧检查。`;
+   if(job.stage==='plan')planGuidance=`\n预创作阶段要求（平台节点）：\n- 创作流程与阶段内做法以所选 Skill 的 SKILL.md 及其 references/template/scripts 为准；平台只定义阶段边界、审批流程与适配产物。\n- 本阶段产出平台审核适配的方案与脚本（creative-plan.json，字段格式见所选 Skill 适配器要求）以及 Skill 要求保留的原生产物；不写动画源码、不建完整制作工程、不导出成片。\n- 静态预览帧可由平台依据方案与真实素材自动合成兜底；Skill 自带的设计产物按 Skill 规范产出并保留。\n- 方案经用户审核确认后进入后续阶段。`;
+   else if(job.stage==='keyframes')planGuidance=`\n关键帧/分镜阶段要求（平台节点）：\n- 按所选 Skill 的规则完成分镜、关键帧或 SHOTBOOK 等设计产物，并输出平台适配的分镜 JSON（storyboard.json）；如 Skill 要求其他原生产物一并产出。\n- 本阶段不写 TSX/JSX/Remotion 动画源码，不创建完整 Remotion 工程、package.json、studio-artifacts.json 或 timeline.json，不运行成片渲染；Skill 定义的静态检查脚本可按需运行，中间产物只写当前任务目录。\n- 分镜与关键帧经用户确认后进入首镜实现阶段。`;
+   else if(job.stage==='storyboard')planGuidance=`\n首镜实现阶段要求（平台节点）：\n- 按所选 Skill 的流程实现首镜与必要的工程骨架，并输出可渲染产物索引（studio-artifacts.json 或适配器约定的等价索引）与分镜适配 JSON。\n- 保留已批准分镜/方案的结构与用户确认内容；其余镜头按 Skill 流程处理。\n- 原生 Skill 交付其原生工程；只有适配器明确声明使用共享时间轴引擎时才写 timeline.json。平台在阶段结束后统一验证并渲染首镜预览。`;
+   else if(job.stage==='production')planGuidance=focus?`\n单镜返修阶段要求（平台节点）：本轮只修改镜头 ${focus.id} 所需的源码与素材引用，其他镜头的内容、实现、顺序、时长与素材保持原样；保留已批准分镜结构。输出仍保留完整分镜适配 JSON 与可渲染产物索引；平台统一验证并渲染预览。`:`\n整片制作阶段要求（平台节点）：按所选 Skill 的流程与已批准分镜完成整片制作，保留已批准分镜的镜头 id、时间轴、口播、素材与叙事设计；按 Skill 规则完成必要检查并输出可分镜适配 JSON（storyboard.json）与可渲染产物索引。平台在阶段结束后统一验证并渲染整片预览。`;
    const qaGuidance=`\nQA 图片：平台会自动压缩 out/qa、out/stills 下超过阈值的 QA 大图，并在同目录生成去掉原扩展名的同名 .thumb.jpg（例如 s01_f0.png → s01_f0.thumb.jpg，宽度≤360px）；查看抽帧时只 Read *.thumb.jpg，不要直接 Read 原始大图。需要立即生成缩略图时可运行 node ${qaHelperPath} <图片...>。`;
    const readDirs=typeof skill.readDirs==='function'?await skill.readDirs():undefined;
    const transcriptPath=path.join(cwd,'agent-transcript.log');let transcript='';
@@ -1156,13 +1358,14 @@ ${motionCardSection}${assetSection}## 相关工程文件
    const planClarifyInline=job.stage==='plan'?`\n【规划前澄清 · 与方案生成同一轮】开始写方案前，先按 Skill 规则判断是否存在必须由用户拍板、且当前素材/用户要求/模板无法推导的关键问题（不要套用跨项目固定的“创作方向/路线”模板，问题必须基于本项目真实内容）。
 如果存在尚未回答且会影响规划的问题：立即结束本轮，只输出统一交互协议 JSON（优先 choice，一次 1-3 个最关键问题，选项给 label/value），不要写 creative-plan.json，不要替用户决定。
 如果没有必须提问的问题，或用户已回答/已授权（用户选“由你推荐/根据素材推荐/按 Skill 默认”等委派型选项时视为已授权）：直接按下面规划要求产出 creative-plan.json，不要只回复“无待确认问题”而空转。
-只读取确认与规划所必需的最少章节（通常 1-2 次只读检查即可），不要遍历或打印全量素材清单，不要读取原始大图或输出 base64；平台已有的方案/分镜/成片审批由工作台按钮负责，不要重复请求。`:'';
-   const runtimeNote=job.stage==='storyboard'||job.stage==='production'?`\n依赖约定：平台已在工作目录根链接共享运行时 node_modules（Node 会向上解析到它）。不要在每个 remotion/ 子目录初始化或复制 node_modules，不要运行 link-runtime.sh / check-runtime.sh / npm install，也不要把 166 个包逐个软链；直接使用工作目录已提供的依赖。`:`\n依赖约定：当前阶段不需要运行 Remotion，也不要创建 node_modules、初始化工程或安装依赖。`;
+不要打印全量素材清单或直接读取/回传原始大图 base64；平台已有的方案/分镜/成片审批由工作台按钮负责，不要重复请求。`:'';
+   const runtimeNote=job.stage==='storyboard'||job.stage==='production'?`\n依赖约定：工作目录不创建也不安装 node_modules；平台渲染器统一从共享 runtime 解析 react、remotion 等依赖。直接写源码即可，不要运行 npm install，不要创建或软链 node_modules，也不要复制共享依赖包。`:`\n依赖约定：当前阶段不需要运行 Remotion，也不要创建 node_modules、初始化工程或安装依赖。`;
    const prompt=(await skill.prepareTask(task))+resumeNote+conversationNote+materialStrategyNote+assetToolNote+planGuidance+planClarifyInline+qaGuidance+runtimeNote+outputDiscipline;
    const qaWatcher=watchQaImages(cwd,{onLog:appendLog});
+   const workbenchWatcher=['storyboard','production'].includes(job.stage)?await this.watchLiveWorkbench(project,cwd,appendLog):null;
    let agentResult;
    try{agentResult=await agent.execute(task,{cwd,prompt,onLog:appendLog,signal:this.abort.signal,readDirs})}
-   finally{await qaWatcher.close()}
+   finally{await qaWatcher.close();workbenchWatcher?.close()}
    job.usage=agentResult?.usage||null;if(agentResult?.sessionId)job.sessionId=agentResult.sessionId;this.store.job(job);
    for(const message of allMessages.filter((entry:any)=>entry.status==='queued'))this.store.updateMessage({...message,status:'delivered',taskId:job.id});
    await writeFile(transcriptPath,transcript);
@@ -1248,6 +1451,10 @@ ${motionCardSection}${assetSection}## 相关工程文件
      if(!artifact.narrationAsset&&project.revisions.plan?.plan?.understanding?.narrationAsset)artifact.narrationAsset=project.revisions.plan.plan.understanding.narrationAsset;
     }
     skill.validateOutput(artifact,'storyboard');
+    if(skill.nativeWorkflow?.requiresShotbook){
+     assert(artifact.shotbook,'缺少 Skill 要求的 SHOTBOOK：请在工作目录产出 SHOTBOOK，并在 storyboard.json 顶层写 shotbook 字段指向它');
+     await safeFile(cwd,artifact.shotbook);
+    }
     const reviewWarnings:string[]=[...keyframeResult.warnings];
     if(artifact.scenes.some((scene:any)=>scene.motionRefs?.length)){
      const families=[config.skill,...(presetNeedsMotion(project.preset)?[report?.motionSkill?.id].filter(Boolean):[])];
@@ -1285,6 +1492,9 @@ ${motionCardSection}${assetSection}## 相关工程文件
     await writeFile(path.join(metaDir,'manifest.json'),JSON.stringify(artifactManifest,null,2));
     artifactManifest.adapterId=config.artifact;
     const artifact=artifactManifest.storyboard;
+    const nativeWorkflow=skill.nativeWorkflow||null;
+    if(nativeWorkflow?.requiresShotbook&&!artifactManifest.shotbook)throw new Error('缺少 Skill 要求的 SHOTBOOK：studio-artifacts.json 需用 shotbook 字段索引 SHOTBOOK 文件');
+    if(nativeWorkflow?.engine==='native'&&(artifactManifest.engine!=='native'||!artifactManifest.source))throw new Error('该 Skill 要求原生 Remotion 工程：请提供 studio-artifacts.json 的 remotion 索引与真实工程源码，不能用共享时间轴占位替代');
     // A project that ships storyboard + timeline data is rendered by the one
     // shared engine. Skills that emit their own Remotion project keep the
     // native path; both are real renders, never a stand-in.
@@ -1307,12 +1517,20 @@ ${motionCardSection}${assetSection}## 相关工程文件
      artifact.renderEngine='native';
     }
     skill.validateOutput(artifact,job.stage);
+    if(nativeWorkflow?.enforceMotionSources){
+     const targetScenes=job.stage==='production'?artifact.scenes:artifact.scenes.slice(0,1);
+     const missing:string[]=[];
+     for(const scene of targetScenes)for(const ref of scene.motionRefs||[]){const id=typeof ref==='string'?ref:ref?.id;if(id&&!artifactManifest.motionSources?.[id])missing.push(`${scene.id}: ${id}`)}
+     if(missing.length)throw new Error('以下动效卡已声明复用，但 studio-artifacts.json.motionSources 未登记工程内卡片源码：'+missing.join('、'));
+    }
     const reviewWarnings:string[]=[...(artifact.timelineWarnings||[])];
     if(artifact.scenes.some((scene:any)=>scene.motionRefs?.length)){
      const families=[config.skill,...(presetNeedsMotion(project.preset)?[report?.motionSkill?.id].filter(Boolean):[])];
      const known=new Set<string>();
      for(const family of families){const adapter=this.skills[family];if(adapter&&typeof adapter.motionLibrary==='function'){try{for(const recipe of await adapter.motionLibrary())known.add(recipe.id)}catch{}}}
-     reviewWarnings.push(...motionCoverage(artifact,known,families.join('+')));
+     const coverage=motionCoverage(artifact,known,families.join('+'));
+     if(job.stage==='production'&&nativeWorkflow?.enforceMotionCards&&coverage.length)throw new Error(coverage.join('\n'));
+     reviewWarnings.push(...coverage);
     }
     artifact.source=artifactManifest.source;artifact.previewPath=artifactManifest.preview;artifact.requireAudio=Boolean(artifact.narrationAsset);
     if(job.stage==='storyboard'){

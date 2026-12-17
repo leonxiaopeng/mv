@@ -50,6 +50,19 @@ export class IndexedArtifactAdapter {
  const storyboard=validateArtifact(JSON.parse(await readFile(await safeFile(workDir,index.storyboard),'utf8')),engine==='timeline'?'storyboard':stage);
  let source:any=null;if(index.remotion){const root=path.resolve(workDir,index.remotion.root||'.');assert(root===path.resolve(workDir)||root.startsWith(path.resolve(workDir)+path.sep),'Remotion 根目录越界');await safeFile(root,index.remotion.entry);if(index.remotion.componentModule)await safeFile(root,index.remotion.componentModule);source={...index.remotion,root:path.relative(workDir,root)||'.'};storyboard.entry=source.entry;storyboard.compositionId=source.compositionId}
  if(index.preview)await safeFile(workDir,index.preview);
+ const shotbookRelative=typeof index.shotbook==='string'?index.shotbook:(typeof storyboard.shotbook==='string'?storyboard.shotbook:null);
+ if(shotbookRelative)await safeFile(workDir,shotbookRelative);
+ if(storyboard.shotbook&&!shotbookRelative)throw new Error('storyboard 指向的 SHOTBOOK 不存在：'+storyboard.shotbook);
+ const motionSources:Record<string,string>={};
+ if(index.motionSources!==undefined){
+  assert(index.motionSources&&typeof index.motionSources==='object'&&!Array.isArray(index.motionSources),'motionSources 必须是 卡片ID → 工程内源码相对路径 的映射');
+  for(const [cardId,value] of Object.entries(index.motionSources)){
+   const relative=String(value||'');
+   assert(relative.trim(),'motionSources 路径无效：'+cardId);
+   await safeFile(workDir,relative);
+   motionSources[cardId]=relative;
+  }
+ }
  // Keep storyboard scene descriptions to one concise line: agents sometimes
  // append long analysis/self-check essays that pollute review UI and prompts.
  for(const scene of storyboard.scenes||[]){
@@ -59,7 +72,7 @@ export class IndexedArtifactAdapter {
   else scene.design=text;
  }
  assert(index.preview||source||engine==='timeline','没有可播放预览、可构建的 Remotion 工程或时间轴');
- return {schemaVersion:1,artifacts,storyboard,source,preview:index.preview||null,timeline:timelineIndex,engine,workDir,stage};
+ return {schemaVersion:1,artifacts,storyboard,source,preview:index.preview||null,timeline:timelineIndex,shotbook:shotbookRelative,motionSources,engine,workDir,stage};
  }
  async validate(manifest:any){validateArtifact(manifest.storyboard,manifest.engine==='timeline'?'storyboard':manifest.stage);for(const item of manifest.artifacts)await safeFile(manifest.workDir,item.path);return manifest}
  async collect(workDir:string,stage:string){return this.validate(await this.normalize(await this.discover(workDir),{workDir,stage}))}

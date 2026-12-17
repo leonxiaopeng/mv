@@ -417,3 +417,55 @@ test('审片台：可回退最新镜头版本，恢复源码备份与返修前�
  const artifactFile=JSON.parse(await readFile(path.join(dir,'projects',p.id,'artifact.json'),'utf8'));
  assert.equal(artifactFile.scenes.find(scene=>scene.id==='s2').design,'原设计二');
 });
+
+test('审片台：任意镜头版本可设为当前版本并来回切换（NMT 式历史版本）',async t=>{
+ let round=0;
+ const {w,store,p,dir}=await setup(t,{codexBehavior:async(task,ctx)=>{
+  round+=1;
+  const file=path.join(ctx.cwd,'artifact.json');
+  const next=JSON.parse(await readFile(file,'utf8'));
+  next.scenes.find(scene=>scene.id==='s2').design=`第${round}版第二镜`;
+  await writeFile(file+'.bak-'+task.note.id,await readFile(file));
+  await writeFile(file,JSON.stringify(next));
+  await writeFile(path.join(ctx.cwd,'src/index.tsx'),`animated round ${round}`);
+ }});
+ await complete(w,store,p);
+ const first=await w.createReviewNote(p.id,{stage:'production',sceneId:'s2',text:'第一轮'});
+ w.dispatchReviewNote(p.id,first.id);await w.tick();
+ const second=await w.createReviewNote(p.id,{stage:'production',sceneId:'s2',text:'第二轮'});
+ w.dispatchReviewNote(p.id,second.id);await w.tick();
+ let project=store.get(p.id);
+ assert.deepEqual(project.review.versions.s2.map(version=>version.id),['V001','V002']);
+ assert.equal(project.review.currentVersions.s2,'V002');
+ const sceneDesign=()=>store.get(p.id).revisions.production.artifact.scenes.find(scene=>scene.id==='s2').design;
+ assert.equal(sceneDesign(),'第2版第二镜');
+
+ const switched=await w.setReviewVersion(p.id,'s2','V001');
+ assert.equal(switched.currentVersions.s2,'V001');
+ project=store.get(p.id);
+ assert.equal(sceneDesign(),'第1版第二镜');
+ assert.equal(project.revisions.production.artifact.scenes.find(scene=>scene.id==='s1').design,'原设计一');
+ assert.equal(project.revisions.production.previewStale,true);
+ assert.equal(project.approvals.some(entry=>entry.stage==='production'),false);
+ assert.equal(project.checkpoints.delivery.status,'pending');
+ assert.ok(project.review.versions.s2.every(version=>version.status!=='已回退'));
+ const artifactFile=JSON.parse(await readFile(path.join(dir,'projects',p.id,'artifact.json'),'utf8'));
+ assert.equal(artifactFile.scenes.find(scene=>scene.id==='s2').design,'第1版第二镜');
+ assert.equal(await readFile(path.join(dir,'projects',p.id,'src/index.tsx'),'utf8'),'animated round 1');
+
+ await w.setReviewVersion(p.id,'s2','V002');
+ assert.equal(sceneDesign(),'第2版第二镜');
+ assert.equal(await readFile(path.join(dir,'projects',p.id,'src/index.tsx'),'utf8'),'animated round 2');
+
+ await w.setReviewVersion(p.id,'s2','base');
+ assert.equal(sceneDesign(),'原设计二');
+ assert.equal(await readFile(path.join(dir,'projects',p.id,'src/index.tsx'),'utf8'),'animated');
+
+ // 可以随时再切回任一版本，版本列表与片段都还在
+ await w.setReviewVersion(p.id,'s2','V001');
+ assert.equal(sceneDesign(),'第1版第二镜');
+ project=store.get(p.id);
+ assert.deepEqual(project.review.versions.s2.map(version=>version.id),['V001','V002']);
+ assert.equal(project.review.currentVersions.s2,'V001');
+ assert.equal(await readFile(path.join(dir,'projects',p.id,project.review.versions.s2[0].file),'utf8'),'scene-clip:s2');
+});

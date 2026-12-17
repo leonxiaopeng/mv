@@ -15,7 +15,44 @@ const trimRevision=(revision:any)=>{
  return rest;
 };
 const trimJobs=(jobs:any[])=>jobs.map((job:any)=>({...job,log:typeof job?.log==='string'&&job.log.length>5000?'…'+job.log.slice(-5000):job?.log}));
-const publicProject=(project:any,{jobs=[],uploadsRoot=null}:any={})=>{
+const phaseStatus=(project:any,phase:any)=>{
+ if(phase?.checkpoint){
+  const raw=String(phase.checkpoint);
+  const key=raw.includes(':')?raw.split(':').slice(1).join(':'):raw;
+  const checkpoint=project.checkpoints?.[key]||(key==='production'?project.checkpoints?.delivery:null);
+  if(checkpoint)return checkpoint.status==='approved'?'done':'active';
+  if(key==='storyboard'&&project.revisions?.keyframes)return 'active';
+  if(key==='keyframes'&&project.checkpoints?.plan?.status==='approved')return 'active';
+ }
+ if(phase?.platform==='plan')return project.revisions?.plan?(project.checkpoints?.plan?.status==='approved'?'done':'active'):'pending';
+ if(phase?.platform==='keyframes')return project.revisions?.keyframes?(project.checkpoints?.keyframes?.status==='approved'?'done':'active'):'pending';
+ if(phase?.platform==='storyboard'){
+  if(project.revisions?.production)return 'done';
+  if(project.revisions?.storyboard)return project.checkpoints?.storyboard?.status==='approved'?'done':'active';
+  if(project.revisions?.keyframes)return 'active';
+  return 'pending';
+ }
+ if(phase?.platform==='production'){
+  if(project.revisions?.production)return project.checkpoints?.delivery?.status==='approved'?'done':'active';
+  if(project.revisions?.storyboard)return 'active';
+  return 'pending';
+ }
+ if(phase?.platform==='export')return project.status==='COMPLETED'?'done':(project.checkpoints?.delivery?.status==='approved'?'active':'pending');
+ return project.revisions?.plan?'done':'pending';
+};
+const projectSkillWorkflow=async(project:any,skills:Record<string,any>={})=>{
+ const skillId=project.config?.production?.skill||project.config?.storyboard?.skill||project.config?.plan?.skill;
+ const skill=skills?.[skillId];
+ let manifest=project.capabilityReport?.manifest;
+ if(!manifest&&typeof skill?.describe==='function'){try{manifest=await skill.describe()}catch{}}
+ if(!manifest)return null;
+ return {
+  id:manifest.id,name:manifest.name,
+  phases:(manifest.phases||[]).map((phase:any)=>({...phase,status:phaseStatus(project,phase)})),
+  checkpoints:manifest.checkpoints||[],
+ };
+};
+const publicProject=(project:any,{jobs=[],uploadsRoot=null,liveWorkbench=null,skillWorkflow=null}:any={})=>{
  // The provider-only path of a material record is a controller detail; the UI
  // only needs the project-relative path and analysis result. Expose the upload
  // folder itself so users can see where confirmed material is stored.
@@ -24,7 +61,7 @@ const publicProject=(project:any,{jobs=[],uploadsRoot=null}:any={})=>{
  const uploadDir=project.sourceFolder&&uploadsRoot?path.join(String(uploadsRoot),...String(project.sourceFolder).split('/')):null;
  const revisions=Object.fromEntries(Object.entries(project.revisions||{}).map(([stage,revision]:any)=>[stage,trimRevision(revision)]));
  const revisionHistory=(project.revisionHistory||[]).map((entry:any)=>({...entry,revision:trimRevision(entry.revision)}));
- return {...project,script,narrationLocked:hasRecordedNarration(project,script),assetManifest:manifest,uploadDir,revisions,revisionHistory,jobs:trimJobs(jobs)};
+ return {...project,script,narrationLocked:hasRecordedNarration(project,script),assetManifest:manifest,uploadDir,revisions,revisionHistory,jobs:trimJobs(jobs),liveWorkbench:liveWorkbench||project.liveWorkbench||null,skillWorkflow};
 };
 
 // Project-scoped API. Everything user-visible about plans, assets and
@@ -60,10 +97,13 @@ export async function projectRoutes({req,res,url,parts,store,workflow,json,body,
    let manifestHasEditor:boolean|null=null;
    const skill=skills?.[project.config?.production?.skill];
    if(typeof skill?.describe==='function')manifestHasEditor=Boolean((await skill.describe()).capabilities?.native_editor?.available);
+   const live=workflow.liveWorkbenchFor?.(id)||null;
    if(editor&&revision){
     const compatibility=await editor.checkCompatibility(path.resolve(revision.cwd,revision.artifact?.source?.root||'.'));
-    json(res,200,{supported:true,...compatibility,editorId:editor.id,label:editor.label||editor.id});
-   }else json(res,200,{supported:false,compatible:false,manifestHasEditor,editorId:editor?.id||null,label:editor?.label||null,report:manifestHasEditor===false?'当前 Skill 没有原生编辑器；使用通用 Remotion 预览与审核':editor?'当前项目还没有可检查的工程':'当前项目没有可检查的原生工程'});
+    json(res,200,{supported:true,...compatibility,editorId:editor.id,label:editor.label||editor.id,live});
+   }else if(editor&&live){
+    json(res,200,{supported:true,compatible:true,editorId:editor.id,label:editor.label||editor.id,live,report:'Skill 原生实时多轨工作台已接入'});
+   }else json(res,200,{supported:false,compatible:false,manifestHasEditor,editorId:editor?.id||null,label:editor?.label||null,live,report:manifestHasEditor===false?'当前 Skill 没有原生编辑器；使用通用 Remotion 预览与审核':editor?'当前项目还没有可检查的工程':'当前项目没有可检查的原生工程'});
    return true;
   }
   if(operation==='creative-plan'){const scriptState=workflow.scriptState?workflow.scriptState(project):{script:project.script||project.revisions.plan?.plan?.script||null,narrationLocked:false,updatedAt:project.scriptUpdatedAt||null};json(res,200,project.revisions.plan?{plan:project.revisions.plan.plan,revision:{hash:project.revisions.plan.hash,jobId:project.revisions.plan.jobId,evidence:project.revisions.plan.evidence,styleFrames:project.revisions.plan.styleFrames||[],styleApplied:project.revisions.plan.styleApplied||null,createdAt:project.revisions.plan.createdAt},script:scriptState.script,narrationLocked:scriptState.narrationLocked,scriptUpdatedAt:scriptState.updatedAt,manifest:publicProject(project,{uploadsRoot:workflow.uploadsRoot}).assetManifest,needs:project.assetNeeds||[],checkpoint:project.checkpoints?.plan||null,styleOptions:publicStyleOptions(project),selectedStyleId:project.revisions.plan.plan?.style?.selectedStyleId||null}:{plan:null,script:scriptState.script,narrationLocked:scriptState.narrationLocked,scriptUpdatedAt:scriptState.updatedAt,manifest:publicProject(project,{uploadsRoot:workflow.uploadsRoot}).assetManifest,styleOptions:publicStyleOptions(project)});return true}
@@ -73,7 +113,12 @@ export async function projectRoutes({req,res,url,parts,store,workflow,json,body,
   if(operation==='assets'){json(res,200,publicProject(project,{uploadsRoot:workflow.uploadsRoot}).assetManifest);return true}
   if(operation==='capabilities'){const presetId=project.preset&&project.preset!=='custom'?project.preset:null;if(!presetId)json(res,200,project.capabilityReport||null);else json(res,200,await planCapabilities({presetId,skills,editors}));return true}
   if(operation.startsWith('asset-frame/')){const filename=operation.slice('asset-frame/'.length);const manifest=project.assetManifest;const allowed=(manifest?.assets||[]).flatMap((asset:any)=>asset.keyframes||[]).some((file:string)=>path.basename(file)===filename);if(!allowed)throw new Error('关键帧不属于当前项目');const file=path.join(projectDir(project),'keyframes',filename);res.writeHead(200,{'Content-Type':'image/jpeg','Cache-Control':'private, max-age=600'});res.end(await readFile(file));return true}
-  json(res,200,operation==='artifacts'?Object.values(project.revisions).map((revision:any)=>revision.artifactManifest):operation==='storyboard'?project.revisions.storyboard:operation==='keyframes'?project.revisions.keyframes:operation==='plan'?project.revisions.plan:operation==='jobs'?store.jobs(id):publicProject(project,{jobs:store.jobs(id),uploadsRoot:workflow.uploadsRoot}));
+  if(!operation){
+  const skillWorkflow=await projectSkillWorkflow(project,skills||{});
+  json(res,200,publicProject(project,{jobs:store.jobs(id),uploadsRoot:workflow.uploadsRoot,liveWorkbench:workflow.liveWorkbenchFor?.(id)||null,skillWorkflow}));
+  return true;
+ }
+ json(res,200,operation==='artifacts'?Object.values(project.revisions).map((revision:any)=>revision.artifactManifest):operation==='storyboard'?project.revisions.storyboard:operation==='keyframes'?project.revisions.keyframes:operation==='plan'?project.revisions.plan:operation==='jobs'?store.jobs(id):publicProject(project,{jobs:store.jobs(id),uploadsRoot:workflow.uploadsRoot,liveWorkbench:workflow.liveWorkbenchFor?.(id)||null}));
   return true;
  }
  const limit=operation==='editor/save'?20*1024*1024:operation==='assets/add'?1024*1024:1024*1024;
@@ -97,7 +142,8 @@ export async function projectRoutes({req,res,url,parts,store,workflow,json,body,
  if(operation.startsWith('review/versions/')){
   const segments=operation.split('/');
   const sceneId=segments[2],versionId=segments[3],versionAction=segments[4];
-  if(versionAction==='rollback')result=workflow.rollbackReviewVersion(id,sceneId,versionId);
+  if(versionAction==='current')result=await workflow.setReviewVersion(id,sceneId,versionId);
+  else if(versionAction==='rollback')result=workflow.rollbackReviewVersion(id,sceneId,versionId);
   else throw new Error('未知镜头版本操作');
   json(res,200,result);return true;
  }

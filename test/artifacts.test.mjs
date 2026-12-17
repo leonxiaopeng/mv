@@ -32,3 +32,24 @@ test('平台注入文件和任务日志不进入产物清单与审批哈希',asy
  await writeFile(path.join(root,'approved-storyboard.json'),'{"changed":true}');
  await collector.verify(result);
 });
+
+test('studio-artifacts 支持 SHOTBOOK 与卡片源码索引并校验真实文件',async t=>{
+ const {root,index,collector}=await fixture(t);
+ await writeFile(path.join(root,'native/shotbook.md'),'# SHOTBOOK');
+ await mkdir(path.join(root,'native/talkcraft/remotion/src/cards'),{recursive:true});
+ await writeFile(path.join(root,'native/talkcraft/remotion/src/cards/chart-grow.tsx'),'// card');
+ index.shotbook='native/shotbook.md';
+ index.motionSources={'chart-grow':'native/talkcraft/remotion/src/cards/chart-grow.tsx'};
+ await writeFile(path.join(root,'studio-artifacts.json'),JSON.stringify(index));
+ const result=await collector.collect(root,'production');
+ assert.equal(result.shotbook,'native/shotbook.md');
+ assert.equal(result.motionSources['chart-grow'],'native/talkcraft/remotion/src/cards/chart-grow.tsx');
+ assert.ok(result.artifacts.find(item=>item.path==='native/shotbook.md'));
+ index.motionSources={'chart-grow':'native/talkcraft/remotion/src/cards/missing.tsx'};
+ await writeFile(path.join(root,'studio-artifacts.json'),JSON.stringify(index));
+ await assert.rejects(collector.collect(root,'production'));
+ index.motionSources={};
+ index.shotbook='native/missing.md';
+ await writeFile(path.join(root,'studio-artifacts.json'),JSON.stringify(index));
+ await assert.rejects(collector.collect(root,'production'));
+});

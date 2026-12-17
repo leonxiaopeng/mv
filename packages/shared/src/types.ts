@@ -7,7 +7,7 @@ export interface VideoScene {id:string; startFrame:number; durationFrames:number
 export type SceneImplementation = {engine:'remotion';componentId:string;props?:Record<string,unknown>} | {engine:'timeline'};
 /** A motion reference is either a bare recipe ID or an explicit {skill,id}. */
 export type MotionRef = string | {skill:string; id:string};
-export interface Storyboard {schemaVersion:1; fps:number; width:number; height:number; entry?:string; compositionId?:string; scenes:VideoScene[]; narrationAsset?:string}
+export interface Storyboard {schemaVersion:1; fps:number; width:number; height:number; entry?:string; compositionId?:string; scenes:VideoScene[]; narrationAsset?:string; shotbook?:string}
 export interface PlanScene {id:string; purpose:string; narration:string; visual:string; durationSeconds?:number; assets?:string[]; assetRefs?:string[]; assetNeeds?:string[]; motion?:PlanMotion[]}
 export interface PlanMotion {kind:'motion_recipe'|'remotion_graphic'|'native_editor'|'none'; skill?:string; id?:string; note?:string}
 export interface AssetNeed {
@@ -97,7 +97,7 @@ export interface RenderManifest {artifact:Storyboard;cwd:string;jobId:string;has
 export interface RendererAdapter {id:string;check():Promise<unknown>;render(cwd:string,artifact:Storyboard,output:string,quality?:'pilot'|'preview'|'final'):Promise<void>;styleFrames?(video:string,firstSceneFrames:number,fps:number,outputDir:string):Promise<string[]>}
 export interface VideoEditorAdapter {id:string;forSkills:string[];check():Promise<unknown>;checkCompatibility(projectDir:string):Promise<{compatible:boolean;report:string}>;open(projectId:string,projectDir:string):Promise<{url:string;token:string}>;collectChanges(projectDir:string):Promise<{path:string;size:number}[]>;close(projectId:string):Promise<void>;renderPreview?(project:any):Promise<string>;verify?(projectId:string,token:string,project:any):unknown}
 export interface Artifact {path:string;type:string;sha256:string}
-export interface VideoProjectManifest {schemaVersion:1;artifacts:Artifact[];storyboard:Storyboard;workDir:string;stage:Stage;source?:{root:string;entry:string;componentModule?:string;componentExport?:string;compositionId:string};preview?:string;adapterId?:string}
+export interface VideoProjectManifest {schemaVersion:1;artifacts:Artifact[];storyboard:Storyboard;workDir:string;stage:Stage;source?:{root:string;entry:string;componentModule?:string;componentExport?:string;compositionId:string};preview?:string;shotbook?:string;motionSources?:Record<string,string>;adapterId?:string}
 export interface ArtifactAdapter {id:string;check():Promise<unknown>;discover(workDir:string):Promise<Artifact[]>;normalize(artifacts:Artifact[],context:{workDir:string;stage:Stage}):Promise<VideoProjectManifest>;validate(manifest:VideoProjectManifest):Promise<VideoProjectManifest>;collect(workDir:string,stage:Stage):Promise<VideoProjectManifest>;verify(manifest:VideoProjectManifest):Promise<boolean>}
 
 // —— 素材 ——
@@ -159,7 +159,7 @@ export interface AssetManifest {schemaVersion:1; assets:AssetRecord[]; generated
 export interface SkillCapability {available:boolean; sources:string[]; detail:string; kind?:string; count?:number}
 export type SkillCapabilities = Record<'workflow'|'visual_design'|'storyboard'|'asset_guidance'|'motion_recipes'|'sound_design'|'native_editor', SkillCapability>;
 export interface SkillResource {path:string; kind:string; title?:string; phases?:string[]}
-export interface SkillPhase {id:string; title:string; reads:string[]; outputs?:string[]; checkpoint?:string}
+export interface SkillPhase {id:string; title:string; reads:string[]; outputs?:string[]; checkpoint?:string; description?:string; kind?:'auto'|'approval'; platform?:string}
 export interface SkillCheckpoint {id:string; title:string; stage:Stage; description:string}
 export interface SkillManifest {
   id:string;

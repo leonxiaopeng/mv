@@ -8,7 +8,7 @@ import {ProjectProgress} from '../components/ProjectProgress';
 import {ReviewWorkbench} from '../components/ReviewWorkbench';
 
 const statusName:Record<string,string>={CREATED:'等待开始',ANALYZING:'正在分析素材',PLANNING:'正在生成创作方案',PLAN_REVIEW:'创作方案待审核',PRODUCTION:'制作中',DELIVERY_REVIEW:'成片待审核',COMPLETED:'已完成',REVISION_REQUIRED:'返修中',WAITING_INPUT:'等待你的回答',FAILED:'任务失败'};
-const projectStatusLabel=(p:any)=>{if(p.status==='PRODUCTION'){if(p.checkpoints?.storyboard?.status==='pending')return '分镜与首镜待确认';if(p.checkpoints?.keyframes?.status==='pending')return '关键帧待确认';if(p.revisions?.keyframes&&!p.revisions?.storyboard)return '正在制作首镜样片'}return statusName[p.status]||p.status};
+const projectStatusLabel=(p:any)=>{if(p.status==='PRODUCTION'){const pending=Object.values(p.checkpoints||{}).find((checkpoint:any)=>checkpoint?.status==='pending') as any;if(pending?.title)return `${pending.title}待确认`;if(p.revisions?.keyframes&&!p.revisions?.storyboard)return '正在制作首镜'};return statusName[p.status]||p.status};
 
 // The first half of the project page is the creative-analysis stage: material,
 // capabilities, the plan and its asset gaps. Production review only appears
@@ -37,21 +37,21 @@ function ProductionReview({p,action}:{p:any,action:(name:string,data?:any)=>Prom
  if(stage==='keyframes'){
   const keyframeJobId=revision.jobId;
   return <div className="panel keyframes-stage">
-   <div className="column-title">分镜与关键帧 <span>{scenes.length} 个镜头</span></div>
+   <div className="column-title">{p.checkpoints?.keyframes?.title||'分镜与关键帧'} <span>{scenes.length} 个镜头</span></div>
    <p className="muted">分镜关键帧已生成，正在制作首镜动画样片；完成后会进入审片台确认。</p>
    {revision.artifact.reviewWarnings?.length>0&&<div className="review-warnings"><strong>审核提示（{revision.artifact.reviewWarnings.length}）</strong><ul>{revision.artifact.reviewWarnings.map((warning:string,index:number)=><li key={index}>{warning}</li>)}</ul></div>}
    <div className="keyframe-showcase">{scenes.map((scene:any)=>(scene.keyframes||[]).map((item:any,index:number)=><figure key={`${scene.id}-${index}`}><a href={`/design-keyframe/${p.id}/${keyframeJobId}/${encodeURIComponent(scene.id)}/${index}`} target="_blank" rel="noreferrer"><img src={`/design-keyframe/${p.id}/${keyframeJobId}/${encodeURIComponent(scene.id)}/${index}`} alt={`${scene.id} 关键帧 ${index+1}`}/></a><figcaption>{scene.id} · {typeof item==='string'?item.split('/').at(-1):item?.label||`关键帧 ${index+1}`}</figcaption></figure>))}</div>
-   {p.checkpoints?.keyframes?.status==='pending'&&<button disabled={!canReview} onClick={()=>action('keyframes/approve',{hash:currentRevision.hash})}>确认关键帧与分镜</button>}
+   {p.checkpoints?.keyframes?.status==='pending'&&<button disabled={!canReview} onClick={()=>action('keyframes/approve',{hash:currentRevision.hash})}>确认{p.checkpoints?.keyframes?.title||'关键帧与分镜'}</button>}
   </div>;
  }
  const approveAction=stage==='storyboard'?'storyboard/approve':'final/approve';
- const approveLabel=stage==='storyboard'?'确认这版 · 开始整片制作':'通过这版 · 高清导出';
+ const approveLabel=stage==='storyboard'?(p.checkpoints?.storyboard?.title?`确认${p.checkpoints.storyboard.title} · 进入整片`:'确认这版 · 开始整片制作'):(p.checkpoints?.delivery?.title?`通过${p.checkpoints.delivery.title} · 高清导出`:'通过这版 · 高清导出');
  const refreshPreview=async()=>{if(refreshingPreview)return;setRefreshingPreview(true);try{await action('preview/refresh',{stage})}finally{setRefreshingPreview(false)}};
  return <div className="review-workbench-shell">
   {revision.previewStale&&<div className="review-stale-notice"><span>单镜返修后的整片预览尚未重新合成；当前显示的是返修前整片画面 + 该镜的新版本片段，审核和导出前需要重新合成整片预览。</span><button className="secondary" disabled={locked||viewingOld||refreshingPreview} onClick={()=>void refreshPreview()}>{refreshingPreview?'正在提交…':'重新合成整片预览'}</button></div>}
-  <ReviewWorkbench project={p} revision={revision} stage={stage==='production'?'production':'storyboard'} action={action} history={history} viewJobId={viewJobId} onSelectRevision={id=>setViewJobId(id)} viewingOld={viewingOld} approveLabel={approveLabel} canApprove={canReview} onApprove={()=>{void action(approveAction,{hash:currentRevision.hash})}} locked={locked} warnings={revision.artifact.reviewWarnings||[]}/>
+  <ReviewWorkbench project={p} revision={revision} stageLabel={checkpoint?.title} stage={stage==='production'?'production':'storyboard'} action={action} history={history} viewJobId={viewJobId} onSelectRevision={id=>setViewJobId(id)} viewingOld={viewingOld} approveLabel={approveLabel} canApprove={canReview} onApprove={()=>{void action(approveAction,{hash:currentRevision.hash})}} locked={locked} warnings={revision.artifact.reviewWarnings||[]}/>
   {revision.artifact.placeholderScenes?.length>0&&<p className="history-notice">镜头 {revision.artifact.placeholderScenes.join('、')} 目前只有结构占位（按分镜素材排布，没有真实画面设计），请要求返修后再批准。</p>}
-  {stage==='storyboard'&&!canReview&&p.checkpoints?.storyboard?.status==='approved'&&<p className="history-notice">分镜与首镜已确认，正在整片制作；完成后会回到这个审片台复核。</p>}
+  {stage==='storyboard'&&!canReview&&p.checkpoints?.storyboard?.status==='approved'&&<p className="history-notice">{p.checkpoints.storyboard.title||'当前检查点'}已确认，正在进入后续制作；完成后会回到这个审片台复核。</p>}
   {viewingOld&&<p className="history-notice">正在查看历史版本；切回当前版本后可审核。</p>}
  </div>;
 }
@@ -70,14 +70,12 @@ export function ProjectReview({project:p,action,onDelete,capabilities}:{project:
   api('/api/projects/'+p.id+'/workbench').then((value:any)=>{if(live)setWorkbench(value)}).catch(()=>{if(live)setWorkbench(null)});
   return()=>{live=false};
  },[p.id,workbenchRevision?.jobId,workbenchSkill]);
- const isTalkcraftSkill=workbenchSkill==='video-talkcraft';
- const workbenchLabel=workbench?.label||(isTalkcraftSkill?'Talkcraft 原生工作台':'原生工作台');
- // The entry is driven by the project's Skill config, not by a successful
- // contract check: Talkcraft projects must still see the Workbench entry (and
- // the reason it is not ready yet) while the native workspace is incomplete.
- const workbenchAvailable=Boolean(isTalkcraftSkill||(workbench&&(workbench.supported||workbench.manifestHasEditor||workbench.label)));
+ const workbenchLabel=workbench?.label||'原生工作台';
+ // The entry is driven by the Skill's manifest/editor adapter instead of a
+ // hardcoded Skill id.
+ const workbenchAvailable=Boolean(workbench&&(workbench.supported||workbench.manifestHasEditor||workbench.label));
  const workbenchBusyJob=(p.jobs||[]).some((job:any)=>['queued','running'].includes(job.status));
- const workbenchDisabledReason=!workbench?(isTalkcraftSkill?'正在检查 Talkcraft 工作台契约…':'当前项目还没有可检查的原生工程'):!workbench.supported?(workbench.report||'当前项目还没有可检查的原生工程'):!workbench.compatible?(workbench.report||'当前工程不满足原生工作台兼容要求'):workbenchBusyJob?'后台任务正在运行，等待完成后再打开原生工作台':'';
+ const workbenchDisabledReason=!workbench?'正在检查原生工作台契约…':!workbench.supported?(workbench.report||'当前项目还没有可检查的原生工程'):!workbench.compatible?(workbench.report||'当前工程不满足原生工作台兼容要求'):workbenchBusyJob?'后台任务正在运行，等待完成后再打开原生工作台':'';
  const openNativeWorkbench=async()=>{
   if(!workbench?.supported||!workbench?.compatible||workbenchBusy||workbenchBusyJob)return;
   const tab=window.open('about:blank','_blank');
@@ -104,6 +102,7 @@ export function ProjectReview({project:p,action,onDelete,capabilities}:{project:
     <div className="project-actions">
      {p.status==='FAILED'&&<button onClick={()=>action('retry')}>从当前进度重试</button>}
      {generating&&<button className="secondary" onClick={()=>action('cancel')}>取消任务</button>}
+     {(p.liveWorkbench?.url||workbench?.live?.url)&&<a className="secondary project-workbench" href={(p.liveWorkbench?.url||workbench?.live?.url)} target="_blank" rel="noreferrer">实时工作台（多轨）↗</a>}
      {workbenchAvailable&&<button className="secondary project-workbench" disabled={workbenchBusy||Boolean(workbenchDisabledReason)} title={workbenchDisabledReason||'打开原生编辑台做精细调整；修改会自动写入 override，请返回点击“同步工作台修改”重新渲染预览'} onClick={()=>void openNativeWorkbench()}>{workbenchBusy?'正在打开…':workbench?`打开 ${workbenchLabel} ↗`:'检查工作台…'}</button>}
      {workbenchAvailable&&workbench?.supported&&workbench?.compatible&&<button className="secondary project-workbench" disabled={workbenchSyncing||p.status!=='DELIVERY_REVIEW'||generating||workbenchBusyJob} title="原生工作台修改会写入工程 overrides.json；点击后平台重新收集产物、渲染整片预览并失效当前审批" onClick={()=>void syncNativeWorkbench()}>{workbenchSyncing?'正在提交…':'同步工作台修改并重渲'}</button>}
      {p.outputJob&&<a className="project-download" href={`/media/${p.id}/final`} download="final.mp4">下载高清 MP4</a>}

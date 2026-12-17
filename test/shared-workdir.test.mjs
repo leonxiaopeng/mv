@@ -40,16 +40,16 @@ async function setup(t){
  return {w,store,p,dir,root,uploadsRoot,uploadDir,audio,assetCalls:calls,prepareCalls};
 }
 
-test('项目产物写入独立工作区 projects/<id>，用户上传目录只保留素材与确认的新素材',async t=>{
+test('项目产物写入 projects/<用户素材工作目录>，用户上传目录只保留素材与确认的新素材',async t=>{
  const {w,store,p,root,uploadsRoot,uploadDir,audio,assetCalls,prepareCalls}=await setup(t);
- const projectDir=path.join(root,p.id);
+ const projectDir=path.join(root,'video-001');
  w.start(p.id);await w.tick();await w.tick();
  let project=store.get(p.id);
  assert.equal(project.status,'PLAN_REVIEW',project.error);
  assert.deepEqual(assetCalls.map(call=>call.cwd),[projectDir]);
  assert.equal(w.projectDirFor(project),projectDir);
  assert.equal(project.revisions.plan.cwd,projectDir);
- assert.equal(project.workspace.path,path.join(projectDir,'workspace','video-001'));
+ assert.equal(project.workspace.path,projectDir);
  // 项目工作区与用户上传目录分离：上传文件原地保留，不复制到工作区源目录
  assert.equal(await readFile(audio,'utf8'),'real-voice-bytes');
  assert.equal(await readFile(path.join(uploadDir,'audio','voice.wav'),'utf8'),'real-voice-bytes');
@@ -61,10 +61,9 @@ test('项目产物写入独立工作区 projects/<id>，用户上传目录只保
  // 工作区 public/assets 供 Agent/渲染器读取；上传目录不出现生成文件
  const exposed=path.join(projectDir,'public','assets','video-001','audio','voice.wav');
  assert.equal(await readFile(exposed,'utf8'),'real-voice-bytes');
- // 可读镜像按上传目录名组织素材与脚本
- await access(path.join(projectDir,'workspace','video-001','上传素材','audio','voice.wav'));
- await access(path.join(projectDir,'workspace','video-001','口播与字幕','口播稿.md'));
- // 规划与关键帧阶段不需要 node_modules；只有真正构建 Remotion 的首镜/制作阶段才幂等链接一次
+ // 不再生成平台自造的 workspace/上传目录名 镜像目录
+ await assert.rejects(()=>access(path.join(projectDir,'workspace')));
+ // 所有阶段都不在项目目录创建 node_modules；依赖由渲染器从共享 runtime 解析
  assert.deepEqual(prepareCalls,[]);
  await assert.rejects(()=>access(path.join(projectDir,'node_modules')));
  w.approve(p.id,'plan',project.revisions.plan.hash);await w.tick();
@@ -79,12 +78,13 @@ test('项目产物写入独立工作区 projects/<id>，用户上传目录只保
  assert.equal(project.status,'PRODUCTION',project.error);
  assert.equal(project.revisions.storyboard.cwd,projectDir);
  assert.deepEqual(prepareCalls,[projectDir]);
+ await assert.rejects(()=>access(path.join(projectDir,'node_modules')));
  assert.equal(assetCalls.every(call=>call.cwd===projectDir),true);
 });
 
 test('删除项目只清理项目工作区，不删除用户上传的源目录',async t=>{
  const {w,store,p,root,uploadDir,audio}=await setup(t);
- const projectDir=path.join(root,p.id);
+ const projectDir=path.join(root,'video-001');
  w.start(p.id);await w.tick();await w.tick();
  assert.equal(store.get(p.id).status,'PLAN_REVIEW');
  await w.remove(p.id);

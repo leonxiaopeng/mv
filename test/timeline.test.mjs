@@ -156,6 +156,13 @@ test('特效注册表由真实组件与主题生成，组件名可直接作为 t
  assert.ok(registry.animations.includes('ken-burns'));
  assert.ok(registry.transitions.includes('fade'));
  for(const component of registry.components)assert.ok(component.props.length>0,component.id);
+ const withSkill=motionRegistry({skillId:'video-talkcraft',root:'/skill',cards:[{id:'chart-grow',name:'图表生长',category:'数据信息图',description:'柱状增长',source:'template/cards/chart-grow.tsx'}]});
+ assert.equal(withSkill.motionSkill.id,'video-talkcraft');
+ assert.equal(withSkill.skillCards[0].id,'chart-grow');
+ assert.equal(withSkill.skillCards[0].doc,'references/cards/chart-grow.md');
+ assert.equal(withSkill.skillCards[0].sourcePath,'/skill/template/cards/chart-grow.tsx');
+ assert.ok(withSkill.motionSkill.usage.includes('原生 Remotion'));
+ assert.ok(withSkill.platformComponents.some(item=>item.engine==='timeline'));
 });
 
 test('缺失素材与未知组件降级为警告并跳过，不中断编译',async t=>{

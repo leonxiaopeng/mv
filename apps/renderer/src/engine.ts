@@ -170,7 +170,7 @@ const total=timeline.scenes.reduce((n:number,s:any)=>n+s.durationFrames,0);
 createRoot(document.getElementById('root')!).render(<Player ref={player} component={TimelineVideo} inputProps={{timeline}} durationInFrames={total} fps={timeline.fps} compositionWidth={timeline.width} compositionHeight={timeline.height} controls style={{width:'100%',height:'100vh'}}/>);
 `);
  const {build}=runtimeRequire('esbuild');
- await build({entryPoints:[entry],bundle:true,outfile:path.join(playerDir,'app.js'),jsx:'automatic',define:{'process.env.NODE_ENV':'"production"'}});
+ await build({entryPoints:[entry],bundle:true,outfile:path.join(playerDir,'app.js'),nodePaths:[runtimeModules],jsx:'automatic',define:{'process.env.NODE_ENV':'"production"'}});
  await fs.promises.writeFile(path.join(playerDir,'index.html'),'<!doctype html><style>body{margin:0;background:#10131a}</style><div id="root"></div><script>window.remotion_staticBase=location.pathname.slice(0,location.pathname.lastIndexOf("/"))+"/public";</script><script src="app.js"></script>');
  return {playerDir,timelineFile};
 }

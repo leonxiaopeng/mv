@@ -60,4 +60,4 @@ npm run check                     → renderer 报告 modes: ["timeline","native
 - Player 只在 Chromium 无头环境里验证了渲染与 seek；控件交互（播放/暂停按钮、进度拖动）未做自动化验证，`scripts/browser-smoke.mjs` 仍针对旧的 `player-entry`。
 - 主题 token 目前不进入 Web 工作台，只在渲染侧生效。
 - 图片/视频图层的 `position` 只支持宽高，不支持精确坐标。
-- 原生 Skill 工程在需要时仍会在其工作目录内链接共享 `node_modules`（不是安装），时间轴项目完全不需要。
+- 原生 Skill 工程在其工作目录内同样**不创建 `node_modules`**：渲染时由 webpack `resolve.modules` 与 esbuild `nodePaths` 显式从共享 runtime 解析依赖；旧版本留下的链接会在阶段准备时清理。

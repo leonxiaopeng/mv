@@ -54,7 +54,7 @@ apps/renderer/            唯一的共享 Remotion 工程（index.tsx + Timeline
   src/legacy/             Skill 原生 Remotion 工程的兜底渲染路径
 data/uploads/<上传目录名>/  用户上传目录（例如 video-001）：只保留用户原始素材与平台确认后的新增素材，不写入方案、脚本或 Agent 临时文件
   found/               检索/补充并确认的外部素材（Agent、Openverse、网页、手动补充等按来源子目录保存）
-projects/<id>/         项目工作区与产物（AGENTS.md 约定）：Agent 各阶段共享同一工作目录，不建每任务 scenes 快照
+projects/<用户素材目录>/ 项目工作区与产物：目录名使用创建项目时选择的素材文件夹（如 projects/audio），不再使用随机项目 ID；Agent 各阶段共享同一工作目录，不建每任务 scenes 快照
   asset-manifest.json  素材清单（客观信息 + 标注过的 AI 推断）
   creative-plan.json   已批准的创作方案（含素材需求与缺口）
   creative-script.json 动态创作脚本（贯穿规划、对话、分镜与制作持续修订）
@@ -64,7 +64,6 @@ projects/<id>/         项目工作区与产物（AGENTS.md 约定）：Agent �
   keyframes/           视频关键帧
   previews/            审核预览
   output/final.mp4     审批后的高清导出
-  workspace/<上传目录名>/ 可读工作区镜像（上传素材、视觉设计、分镜、预览、成片等）
   .studio/             平台审核元数据与运行记录（不参与产物收集）
  data/studio.db         状态、审批与任务
  data/skill-registry.json  Skill 能力清单与来源版本
@@ -79,6 +78,7 @@ config/adapters.json
 渲染不再为每条视频新建 Remotion 工程、复制动效代码或单独安装依赖：
 
 - `apps/renderer/src/index.tsx` 是唯一的 Remotion 入口。它只用一套 Composition：`Composition` 的 fps、画幅和时长由 `inputProps.timeline` 里的时间轴经 `calculateMetadata` 推导，所以同一个 bundle 能渲染任意画幅、帧率和时长。
+- 项目目录不创建也不安装 `node_modules`：时间轴项目不带代码；原生 Skill 工程由渲染器在打包时通过 webpack `resolve.modules` 与 esbuild `nodePaths` 显式从共享 runtime 解析 react/remotion 等依赖。
 - 打包结果按引擎源码指纹缓存在 `cache/remotion-bundles/<fingerprint>`，源码不变就复用；只保留最近两版。素材不进 bundle：渲染时用本地 HTTP 服务同时提供 bundle 与项目的 `public/`，`staticFile('assets/...')` 直接读到项目素材。
 - 项目数据只有 `storyboard.json` 和可选的 `timeline.json`。分镜阶段可以完全不写 React 源码；数据里的图层支持 `text / image / video / callout / chart / code / motion`，`transitionIn` 支持 `cut / fade / wipe-left / slide-up`，`motion.component` 只能取动效库注册的真实组件（kinetic-title、lower-third、count-up、caption-stack、progress-bar、bar-chart、code-block、terminal-type、logo-lockup、callout-badge），未知组件在渲染前报错。
 - 时间轴以每镜时长为唯一事实来源，绝对帧由 `sceneTimings()` 推导；音轨与字幕越界会被裁剪并作为警告记录。
@@ -118,7 +118,7 @@ Agent 在指定工作目录使用真实 Skill，可以保留其原生文件布�
 }
 ```
 
-所有路径必须指向工作区内真实文件。`preview`、`componentModule` 可省略；只提供 MP4 也可以审核。产物收集器扫描实际文件，验证索引并记录 SHA-256；不会为了匹配示例复制创作一套动画。各阶段复用 `projects/<id>` 作为共享工作目录，不创建逐任务快照；用户上传目录保持干净，检索/补充并确认的素材直接落在上传目录 `found/` 下。审批仍绑定产物哈希与检查点，最终导出前会校验已批准文件未被改动。
+所有路径必须指向工作区内真实文件。`preview`、`componentModule` 可省略；只提供 MP4 也可以审核。产物收集器扫描实际文件，验证索引并记录 SHA-256；不会为了匹配示例复制创作一套动画。各阶段复用 `projects/<用户素材目录>` 作为共享工作目录，不创建逐任务快照；用户上传目录保持干净，检索/补充并确认的素材直接落在上传目录 `found/` 下。审批仍绑定产物哈希与检查点，最终导出前会校验已批准文件未被改动。
 
 有合规 MP4 就直接复用；有可识别的 Remotion 纯组件时生成真实 Player；无组件时使用视频播放器。最终导出优先从同一套 Remotion 源码渲染。仅有低清 MP4 而缺少高清工程时会明确阻止高清导出。
 

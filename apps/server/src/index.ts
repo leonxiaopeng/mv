@@ -43,11 +43,11 @@ const providers=new AssetProviderRegistry([
  new WebpageCaptureProvider(),
  new OpenverseAssetProvider(),
 ]);
-// No per-video Remotion project or dependency install: timeline projects are
-// pure data and render through the shared bundle in apps/renderer. Native-source
-// Skills link the shared runtime on demand inside their own renderer.
+// No per-video Remotion project, dependency install or node_modules: timeline
+// projects are pure data and render through the shared bundle; native-source
+// Skills have the shared runtime injected by the renderer's module resolution.
 const library=new LibraryManager({store,root:path.join(base,'data/library')});
-const workflow=new Workflow({store,root,agents,skills,editors,artifacts,renderer,defaults,providers,uploadsRoot,library,prepareWorkspace:(cwd:string)=>prepareTaskWorkspace(cwd,runtimeModules)});
+const workflow=new Workflow({store,root,agents,skills,editors,artifacts,renderer,defaults,providers,uploadsRoot,library,prepareWorkspace:(cwd:string)=>prepareTaskWorkspace(cwd,runtimeModules)});await workflow.migrateProjectDirectories().catch(error=>console.error('项目目录迁移失败：',error.message));
 const breakdown=new BreakdownService({root:path.join(base,'data/breakdowns'),skillRoot:path.join(base,'skills/chaipian'),agents,defaultAgent:process.env.BREAKDOWN_AGENT||null});
 const projectDirFor=(project:any)=>typeof workflow.projectDirFor==='function'?workflow.projectDirFor(project):path.join(root,project.id);
 const port=Number(process.env.PORT||5173),origin=`http://127.0.0.1:${port}`,token=randomBytes(32).toString('hex');

@@ -1,27 +1,31 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,mkdir,writeFile,rm,lstat,readlink,access} from 'node:fs/promises';
+import {mkdtemp,mkdir,writeFile,readFile,rm,lstat,access,symlink} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {prepareTaskWorkspace} from '../apps/server/src/workflow/runtime-workspace.ts';
 
-test('任务工作目录预链接共享 runtime，避免每个 remotion 子目录重复初始化 node_modules',async t=>{
+test('任务工作目录不创建 node_modules，只清理旧版共享 runtime 链接',async t=>{
  const dir=await mkdtemp(path.join(os.tmpdir(),'runtime-link-'));t.after(()=>rm(dir,{recursive:true,force:true}));
  const runtime=path.join(dir,'runtime-modules');await mkdir(path.join(runtime,'remotion'),{recursive:true});await writeFile(path.join(runtime,'remotion','package.json'),'{}');
  const cwd=path.join(dir,'project');await mkdir(path.join(cwd,'remotion'),{recursive:true});
+ // Legacy version created symlinks in the project work directory; remove them.
+ await symlink(runtime,path.join(cwd,'node_modules'),'dir');
+ await symlink(runtime,path.join(cwd,'remotion','node_modules'),'dir');
  await prepareTaskWorkspace(cwd,runtime);
- assert.equal((await lstat(path.join(cwd,'node_modules'))).isSymbolicLink(),true);
- assert.equal(path.resolve(cwd,await readlink(path.join(cwd,'node_modules'))),path.resolve(runtime));
- assert.equal((await lstat(path.join(cwd,'remotion','node_modules'))).isSymbolicLink(),true);
- assert.equal(path.resolve(path.join(cwd,'remotion'),await readlink(path.join(cwd,'remotion','node_modules'))),path.resolve(runtime));
- await access(path.join(cwd,'remotion','node_modules','remotion','package.json'));
- // Idempotent and does not overwrite an existing real directory.
- await prepareTaskWorkspace(cwd,runtime);
- await rm(path.join(cwd,'remotion','node_modules'));
- await mkdir(path.join(cwd,'remotion','node_modules'),{recursive:true});
- await writeFile(path.join(cwd,'remotion','node_modules','keep.txt'),'x');
- await prepareTaskWorkspace(cwd,runtime);
- assert.equal((await lstat(path.join(cwd,'remotion','node_modules'))).isSymbolicLink(),false);
+ await assert.rejects(()=>access(path.join(cwd,'node_modules')));
+ await assert.rejects(()=>access(path.join(cwd,'remotion','node_modules')));
+ await assert.rejects(()=>lstat(path.join(cwd,'node_modules')));
+ // Fresh directories stay free of node_modules; calling again is idempotent.
+ const fresh=path.join(dir,'fresh');await mkdir(fresh);
+ await prepareTaskWorkspace(fresh,runtime);
+ await prepareTaskWorkspace(fresh,runtime);
+ await assert.rejects(()=>access(path.join(fresh,'node_modules')));
+ // A real directory is never deleted.
+ await mkdir(path.join(fresh,'remotion','node_modules'),{recursive:true});
+ await writeFile(path.join(fresh,'remotion','node_modules','keep.txt'),'x');
+ await prepareTaskWorkspace(fresh,runtime);
+ assert.equal(await readFile(path.join(fresh,'remotion','node_modules','keep.txt'),'utf8'),'x');
 });
 
 test('渲染器禁止 Chrome Crashpad 写用户 Library，并把崩溃目录限制在任务目录',async t=>{
