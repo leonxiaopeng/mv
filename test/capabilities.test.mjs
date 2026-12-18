@@ -97,9 +97,22 @@ test('Skill 注册表在内容变化后标记需要重新验证',async t=>{
 test('内置预设区分正式与实验，并各自声明所需能力',()=>{
  assert.equal(presets['talkcraft-complete'].experimental,false);
  assert.equal(presets['shotcraft-complete'].skillId,'video-shotcraft');
- assert.equal(presets['shotcraft-complete'].nativeEditor,'generic');
+ assert.equal(presets['shotcraft-complete'].nativeEditor,'preferred');
  assert.equal(presets['table-sop-complete'].experimental,false);
  assert.equal(presets['table-sop-talkcraft-motion'].experimental,true);
  assert.equal(presets['table-sop-talkcraft-motion'].motionSkillId,'video-talkcraft');
  assert.deepEqual(presets['talkcraft-complete'].requires,['workflow','storyboard','motion_recipes','visual_design']);
+});
+
+test('Table-VideoSOP 审片与导出阶段不再伪装成 AI 制作阶段',async t=>{
+ for(const name of ['table-video-prepare','table-video-execute']){await mkdir(path.join(path.dirname(await fixtureSkill(t)),name),{recursive:true})}
+ const root=await fixtureSkill(t,{withCards:false});
+ const manifest=await new TableVideoAdapter({root}).describe();
+ const production=manifest.phases.filter(phase=>phase.platform==='production');
+ assert.ok(production.length>0);
+ assert.ok(production.every(phase=>!/审片|交付/.test(phase.title)),'制作阶段标题不应写成审片、返修与交付');
+ const review=manifest.phases.filter(phase=>phase.platform==='export');
+ assert.equal(review.length,1);
+ assert.match(review[0].title,/审片|交付/);
+ assert.ok(manifest.phases.some(phase=>/正式动画|总装/.test(phase.title)));
 });

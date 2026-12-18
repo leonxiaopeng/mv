@@ -1,5 +1,6 @@
 import {writeFile} from 'node:fs/promises';
 import path from 'node:path';
+import {contextPath,ensureContextDir} from '../workflow/context.ts';
 import {motionComponents} from '../../../../packages/timeline-engine/src/render-plan.ts';
 import {motionComponentProps} from '../../../../packages/motion-library/src/names.ts';
 import {motionPresets} from '../../../../packages/motion-library/src/presets.ts';
@@ -16,7 +17,7 @@ import {themeIds,themes} from '../../../../packages/themes/src/index.ts';
 //    projects. Their source lives in the Skill directory.
 //  * components — the platform's timeline engine components, used only when a
 //    project ships timeline.json and is rendered by apps/renderer.
-export const MOTION_REGISTRY_FILE='motion-registry.json';
+export const MOTION_REGISTRY_FILE=contextPath('', 'motion-registry.json').replace(/^\//,'');
 
 export interface MotionRegistryOptions {
  skillId?:string|null;
@@ -74,7 +75,8 @@ export function motionRegistry(options:MotionRegistryOptions={}){
 }
 
 export async function writeMotionRegistry(cwd:string,options:MotionRegistryOptions={}){
- const file=path.join(cwd,MOTION_REGISTRY_FILE);
+ await ensureContextDir(cwd);
+ const file=contextPath(cwd,'motion-registry.json');
  await writeFile(file,JSON.stringify(motionRegistry(options),null,2));
  return file;
 }

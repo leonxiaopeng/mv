@@ -16,6 +16,7 @@ export const engineCompositionId='Video';
 
 const candidates=[
   process.env.REMOTION_RUNTIME_PATH,
+  path.join(process.env.HOME||'', '.agents/skills/video-talkcraft/runtime/node_modules'),
   path.join(repoRoot,'node_modules'),
   path.join(process.env.HOME||'', '.codex/skills/video-talkcraft/runtime/node_modules'),
 ].filter(Boolean) as string[];

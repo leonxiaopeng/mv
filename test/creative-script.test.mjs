@@ -115,7 +115,7 @@ test('对话阶段接入 Skill、素材清单和脚本文件；Agent 直接改�
   if(task.stage==='conversation'){
    const file=path.join(cwd,'creative-script.json');
    const current=JSON.parse(await readFile(file,'utf8'));
-   seen={task,cwd,prompt,readDirs,hasManifest:await access(path.join(cwd,'asset-manifest.json')).then(()=>true,()=>false),current:JSON.parse(JSON.stringify(current))};
+   seen={task,cwd,prompt,readDirs,hasManifest:await access(path.join(cwd,'skills_producer/context/asset-manifest.json')).then(()=>true,()=>false),current:JSON.parse(JSON.stringify(current))};
    current.paragraphs[0].narration='Agent 擅自改写的口播';
    current.paragraphs[0].startSeconds=99;
    current.paragraphs[0].onScreen.keywords=['已由对话更新'];

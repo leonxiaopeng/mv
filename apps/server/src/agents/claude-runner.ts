@@ -3,7 +3,8 @@ import path from 'node:path';
 import os from 'node:os';
 import {run} from './process.ts';
 import {parseAgentFinalJson} from './final-json.ts';
-import {sandboxProfile} from './sandbox.ts';
+import {sandboxProfile,toolEnvironment} from './sandbox.ts';
+import {runtimePath,ensureRuntimeDir} from '../workflow/context.ts';
 export function claudeConfigDir(env:Record<string,string|undefined>=process.env,home=os.homedir()){
  return env.CLAUDE_CONFIG_DIR||path.join(home,'.claude');
 }
@@ -87,14 +88,16 @@ export class ClaudeAdapter {
    const taskTmp=path.join(realCwd,'.studio-tmp'),taskHome=path.join(realCwd,'.studio-home');
    await mkdir(taskTmp,{recursive:true});await mkdir(taskHome,{recursive:true});
    const profile=claudeSandboxProfile({cwd:realCwd,stateDirs:[...this.stateDirs,configDir]});
-   await writeFile(path.join(ctx.cwd,'isolation.sb'),profile);
-   const args=['-f',path.join(ctx.cwd,'isolation.sb'),this.command,'-p','--output-format','stream-json','--verbose','--permission-mode','bypassPermissions','--no-session-persistence','--disable-slash-commands','--strict-mcp-config','--no-chrome'];
+   await ensureRuntimeDir(ctx.cwd);
+   const isolationFile=runtimePath(ctx.cwd,'isolation.sb');
+   await writeFile(isolationFile,profile);
+   const args=['-f',isolationFile,this.command,'-p','--output-format','stream-json','--verbose','--permission-mode','bypassPermissions','--no-session-persistence','--disable-slash-commands','--strict-mcp-config','--no-chrome'];
    // Claude Code confines file tools to the working directory; the Skill lives
    // outside it, so grant read access explicitly (writes stay denied by the sandbox).
    for(const dir of ctx.readDirs||[])args.push('--add-dir',dir);
    if(task.model)args.push('--model',task.model);
-   const protocol='\n需要用户输入时，结束本轮并最终只输出 JSON：{"interaction":{"type":"question|choice|approval|revision_request","interactionId":"新 UUID","question":"问题","options":[],"artifactRefs":[]},"summary":"进度"}。不要自行回答或批准。';
-   const output=await run('/usr/bin/sandbox-exec',args,{...ctx,env:{...process.env,CLAUDE_CONFIG_DIR:configDir,TMPDIR:taskTmp,TMP:taskTmp,TEMP:taskTmp,CFFIXED_USER_HOME:taskHome,XDG_CACHE_HOME:path.join(realCwd,'.studio-cache'),XDG_CONFIG_HOME:path.join(taskHome,'.config')},input:ctx.prompt+protocol});
+   const protocol='\n需要用户输入时，可以结束本轮并最终只输出 JSON，结构兼容以下几种写法：{"interaction":{"type":"question|choice|clarification|approval|revision_request","interactionId":"新 UUID","question":"问题总述","questions":[{"id":"q1","kind":"question|choice|multi","question":"具体问题","context":"为什么需要用户决定","options":[],"multiple":false,"placeholder":"补充提示","allowAgentDefault":true}],"options":[],"multiple":false,"artifactRefs":[]},"summary":"进度"}。交互形式由你按需要决定：单问题或多问题、单选或多选、选项或自由回答都可以。不要自行回答或批准。';
+   const output=await run('/usr/bin/sandbox-exec',args,{...ctx,env:{...process.env,CLAUDE_CONFIG_DIR:configDir,TMPDIR:taskTmp,TMP:taskTmp,TEMP:taskTmp,CFFIXED_USER_HOME:taskHome,XDG_CACHE_HOME:path.join(realCwd,'.studio-cache'),XDG_CONFIG_HOME:path.join(taskHome,'.config'),...toolEnvironment()},input:ctx.prompt+protocol});
    const result=assertClaudeResult(output);
    const final=String(result.result||'').trim();const parsed=parseAgentFinalJson(final)
    return {workDir:ctx.cwd,summary:parsed?.summary||(!parsed?.interaction?final:undefined),interaction:parsed?.interaction};

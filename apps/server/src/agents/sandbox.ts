@@ -1,6 +1,6 @@
 import path from 'node:path';
 import os from 'node:os';
-import {realpathSync} from 'node:fs';
+import {realpathSync,existsSync} from 'node:fs';
 const quote=(value:string)=>JSON.stringify(value);
 // Two details decide whether an agent CLI can run at all inside the outer
 // sandbox, and both are easy to miss:
@@ -27,3 +27,13 @@ export function sandboxProfile({cwd,writable=[],literals=[],controllerPort=Numbe
  return `(version 1)(allow default)(deny file-write*)(allow file-write* ${allow})${network}`;
 }
 export function homeStateDirs(home=os.homedir()){return [path.join(home,'.codex')]}
+
+// Environment handed to every agent CLI run so tools in the workspace (page
+// capture, SFX sourcing) find the shared browser or Python interpreter the
+// platform resolved. Only absolute paths that exist are passed.
+export function toolEnvironment(){
+ const env:Record<string,string>={};
+ if(process.env.CHROME_PATH&&existsSync(process.env.CHROME_PATH))env.CHROME_PATH=process.env.CHROME_PATH;
+ if(process.env.SKILL_NODE_PATHS)env.SKILL_NODE_PATHS=process.env.SKILL_NODE_PATHS;
+ return env;
+}

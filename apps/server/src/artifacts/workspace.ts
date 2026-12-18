@@ -5,6 +5,10 @@ export function sanitizeFolderName(value:any){
  return String(value||'').trim().replace(/[\\/:*?"<>|\x00-\x1f]/g,'_').replace(/^\.+/,'').trim();
 }
 export function projectDirectoryName(project:any){
+ // Projects sharing one material folder get their own suffixed workspace
+ // folder, stored at creation so later restarts keep the same path.
+ const explicit=sanitizeFolderName(project?.workspaceFolder);
+ if(explicit)return explicit;
  const source=sanitizeFolderName(project?.sourceFolder);
  if(source)return source;
  // Projects without a selected material folder (legacy/custom) keep their

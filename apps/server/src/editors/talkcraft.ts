@@ -1,6 +1,7 @@
 import {spawn,type ChildProcess} from 'node:child_process';
-import {access,readFile,readdir,realpath,stat} from 'node:fs/promises';
+import {access,readFile,readdir,realpath,stat,writeFile} from 'node:fs/promises';
 import {randomBytes} from 'node:crypto';
+import {createRequire} from 'node:module';
 import path from 'node:path';
 import os from 'node:os';
 import {run} from '../agents/process.ts';
@@ -26,8 +27,47 @@ export class TalkcraftWorkbenchAdapter {
  async check(){await access(path.join(this.root,'workbench/scripts/link-project.sh'));await access(path.join(this.root,'scripts/workbench_contract_lint.py'));return {id:this.id,path:path.join(this.root,'workbench'),port:this.port}}
  async checkCompatibility(projectDir:string){
   await this.check();
-  try{const report=await run('python3',[path.join(this.root,'scripts/workbench_contract_lint.py'),projectDir,'--allow-placeholder'],{timeout:15000});return {compatible:true,report}}
+  let report='';
+  try{report=await run('python3',[path.join(this.root,'scripts/workbench_contract_lint.py'),projectDir,'--allow-placeholder'],{timeout:15000})}
   catch(e:any){return {compatible:false,report:e.message}}
+  const syntax=await this.syntaxReport(projectDir);
+  if(syntax)return {compatible:false,report:`${report}\n${syntax}`};
+  return {compatible:true,report};
+ }
+ async syntaxReport(projectDir:string){
+  const nativeBase=(await fileExists(path.join(projectDir,'remotion/src')))?path.join(projectDir,'remotion'):projectDir;
+  const src=path.join(nativeBase,'src');
+  let files:string[]=[];
+  try{files=await readdir(src,{recursive:true} as any) as string[]}catch{return ''}
+  let esbuild:any;
+  try{esbuild=createRequire(path.join(this.root,'runtime/package.json'))('esbuild')}catch{return ''}
+  const errors:string[]=[];
+  for(const relative of files){
+   const ext=path.extname(relative).toLowerCase();
+   if(!['.ts','.tsx','.js','.jsx'].includes(ext))continue;
+   const file=path.join(src,relative);
+   const loader=ext==='.tsx'?'tsx':ext==='.jsx'?'jsx':ext==='.js'?'js':'ts';
+   try{await esbuild.transform(await readFile(file,'utf8'),{loader,jsx:'automatic',sourcefile:relative})}
+   catch(error:any){
+    const first=String(error?.errors?.[0]?.text||error?.message||error).split('\n')[0];
+    const line=error?.errors?.[0]?.location?.line;
+    errors.push(`${relative}${line?':'+line:''} 语法错误：${first}`);
+   }
+  }
+  return errors.length?'工程源码无法通过语法检查：\n'+errors.join('\n'):'';
+ }
+ // The Skill Workbench treats a source tree as linked to a project only when
+ // its nearest parent with package.json / remotion.config.* is found. Platform
+ // projects intentionally have no node_modules and may live under a repo that
+ // has its own package.json, so write a marker config in the native project
+ // root when the Agent did not provide one; otherwise Workbench binds to the
+ // monorepo and shows an empty timeline.
+ async ensureWorkbenchMarker(nativeBase:string){
+  if(await fileExists(path.join(nativeBase,'package.json')))return;
+  for(const ext of ['ts','js','mjs','cjs'])if(await fileExists(path.join(nativeBase,'remotion.config.'+ext)))return;
+  const marker=path.join(nativeBase,'remotion.config.ts');
+  const content=`import {Config} from '@remotion/cli/config';\nConfig.setVideoImageFormat('jpeg');\nConfig.setJpegQuality(95);\nConfig.setChromiumOpenGlRenderer('angle');\nConfig.setOverwriteOutput(true);\n`;
+  try{await writeFile(marker,content,{flag:'wx'})}catch(error:any){if(error.code!=='EEXIST')throw error}
  }
  // Cheap filesystem check used while an agent is still writing the skeleton;
  // the full lint runs once this passes.
@@ -56,10 +96,14 @@ export class TalkcraftWorkbenchAdapter {
   for(let i=0;i<10&&await this.live();i++)await pause(200);
   const signalAll=async(signal:NodeJS.Signals)=>{
    try{
-    const out=await run('lsof',['-ti',`tcp:${this.port}`],{timeout:5000});
+    // Only stop the process listening on the Workbench port. `lsof -i tcp:PORT`
+    // also matches clients with an open connection to that port (including
+    // this controller's own fetch health check), which would kill the server
+    // and the user's browser tab.
+    const out=await run('lsof',['-nP','-ti',`tcp:${this.port}`,'-sTCP:LISTEN'],{timeout:5000});
     for(const line of out.split(/\s+/).filter(Boolean)){
      const pid=Number(line);
-     if(Number.isInteger(pid)&&pid>0){try{process.kill(pid,signal)}catch{}}
+     if(Number.isInteger(pid)&&pid>0&&pid!==process.pid){try{process.kill(pid,signal)}catch{}}
     }
    }catch{}
   };
@@ -81,6 +125,7 @@ export class TalkcraftWorkbenchAdapter {
   const compatibility=await this.checkCompatibility(projectDir);
   if(!compatibility.compatible)throw new Error('Talkcraft 工程未通过 Workbench 契约检查：'+compatibility.report);
   const nativeRoot=await fileExists(path.join(projectDir,'remotion/src'))?path.join(projectDir,'remotion/src'):path.join(projectDir,'src');
+  await this.ensureWorkbenchMarker(path.dirname(nativeRoot));
   const source=await realpath(nativeRoot);
   const live=await this.live();
   const linked=live?await this.linkedSource().catch(()=>null):null;

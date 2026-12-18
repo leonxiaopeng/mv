@@ -12,6 +12,7 @@ export const statusForStage:Record<string,string>={
  storyboard:'PRODUCTION',
  production:'PRODUCTION',
  'editor-preview':'PRODUCTION',
+ 'workbench-preview':'DELIVERY_REVIEW',
  export:'DELIVERY_REVIEW',
 };
 export const reviewForStage:Record<string,string>={

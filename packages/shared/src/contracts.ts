@@ -7,22 +7,36 @@ export const hash=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex'
 // CLI transcripts are incomplete, so missing read events cannot prove a Skill
 // file was not opened. Keep the existence check and report read evidence without
 // turning a best-effort observation into a workflow failure.
+// Platform files injected into every task work directory. They are not Skill
+// resources, but Agents sometimes list them in skillSources; accept them when
+// the real file exists in the task workspace (roots last entry).
+const workspaceFiles=new Set(['motion-registry.json','asset-manifest.json','creative-plan.json','creative-script.json','plan.json','approved-plan.json','approved-storyboard.json','found-assets.json','agent-transcript.log','asset-finder.mjs','asset-finder.json']);
 export function verifySkillSources({claimed,observed,roots}:{claimed:string[];observed?:string[];roots:string[]}){
  const norm=(value:string)=>value.replace(/\\/g,'/');
  const seen=new Set((observed||[]).map(norm));
  const missing:string[]=[];
+ const absent:string[]=[];
+ const workspaceRoot=roots.at(-1);
  for(const source of claimed){
   const relative=norm(source).replace(/^\.?\//,'');
   const candidates=[...roots.map(root=>norm(path.join(root,relative))),norm(source)];
+  const base=path.basename(norm(source));
+  const workspaceFile=workspaceRoot&&workspaceFiles.has(base)?norm(path.join(workspaceRoot,base)):null;
+  if(workspaceFile&&!candidates.includes(workspaceFile))candidates.push(workspaceFile);
   const existing=candidates.find(candidate=>existsSync(candidate));
-  assert(existing,`大纲列出的 Skill 资源不存在：${source}。请写实际读取的相对路径，如 references/cinematography.md`);
+  // Source existence is advisory: the Agent may cite a resource path that is
+  // named differently or only available in its environment. Do not abort the
+  // plan; record it so the user sees the gap at review.
+  if(!existing){absent.push(source);continue}
   // Bare filenames (SKILL.md) must match the resolved file, otherwise another
   // Skill's SKILL.md could satisfy the evidence check.
   const matched=[...seen].some(entry=>entry===norm(source)||entry===norm(existing)||(relative.includes('/')&&entry.endsWith('/'+relative)));
   if(!matched)missing.push(source);
  }
- if(!observed)return {existence:'passed',readEvidence:'未记录（该执行器不提供读取记录）'};
- if(missing.length)return {existence:'passed',readEvidence:`运行记录未能核实 ${missing.length} 项读取：${missing.join('、')}`};
+ const absentNote=absent.length?`以下 Skill 资源未在本地找到（已保留记录，不阻断方案）：${absent.join('、')}`:'';
+ if(!observed)return absent.length?{existence:'warning',readEvidence:absentNote,missing:absent}:{existence:'passed',readEvidence:'未记录（该执行器不提供读取记录）'};
+ const parts=[absentNote,missing.length?`运行记录未能核实 ${missing.length} 项读取：${missing.join('、')}`:''].filter(Boolean);
+ if(parts.length)return {existence:absent.length?'warning':'passed',readEvidence:parts.join('；'),...(absent.length?{missing:absent}:{})};
  return {existence:'passed',readEvidence:`${claimed.length} 项全部在运行记录中找到`};
 }
 // The plan is the machine-checkable record of what the agent understood and

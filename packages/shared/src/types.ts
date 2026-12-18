@@ -1,6 +1,28 @@
 export type Stage = 'plan' | 'keyframes' | 'storyboard' | 'production';
-export type InteractionType='question'|'choice'|'approval'|'revision_request';
-export interface AgentInteraction {type:InteractionType;interactionId:string;question:string;options?:{label:string;value:string}[];multiple?:boolean;artifactRefs:string[];projectId:string;taskId:string;stage:string;status:'pending'|'answered'|'invalidated';version:string;createdAt:string;updatedAt:string;answer?:string|string[]}
+export type InteractionType='question'|'choice'|'approval'|'revision_request'|'clarification';
+export interface AgentQuestion {
+ /** Stable key used to match the answer; optional for legacy single-question records. */
+ id?: string;
+ question: string;
+ /** Short context explaining why this matters (why the Agent cannot decide alone). */
+ context?: string;
+ /** choice → radios; multi → checkboxes; question/clarification → free text. */
+ kind?: 'question' | 'choice' | 'multi';
+ options?: { label: string; value: string }[];
+ multiple?: boolean;
+ placeholder?: string;
+ /** The Agent may proceed with this default when the user skips the group. */
+ allowAgentDefault?: boolean;
+}
+export interface AgentInteraction {
+ type:InteractionType;interactionId:string;question:string;
+ options?:{label:string;value:string}[];multiple?:boolean;
+ /** Optional batch of distinct questions asked in one turn. Legacy records only carry question/options. */
+ questions?: AgentQuestion[];
+ artifactRefs:string[];projectId:string;taskId:string;stage:string;
+ status:'pending'|'answered'|'invalidated';version:string;createdAt:string;updatedAt:string;
+ answer?:string|string[]|Record<string,string|string[]>;
+}
 export interface VideoScene {id:string; startFrame:number; durationFrames:number; narration:string; design:string; assets:string[]; assetRefs?:string[]; assetRequests?:{kind:'image'|'video';description:string}[]; motionRefs?:MotionRef[]; motionSkill?:string; motionNote?:string; keyframes?:string[]|{path:string;label?:string}[]; implementation?:SceneImplementation}
 /** Two real implementation paths: the long-lived timeline engine, or a Skill's
  *  own Remotion project (fallback kept for native-source Skills). */
@@ -101,7 +123,7 @@ export interface VideoProjectManifest {schemaVersion:1;artifacts:Artifact[];stor
 export interface ArtifactAdapter {id:string;check():Promise<unknown>;discover(workDir:string):Promise<Artifact[]>;normalize(artifacts:Artifact[],context:{workDir:string;stage:Stage}):Promise<VideoProjectManifest>;validate(manifest:VideoProjectManifest):Promise<VideoProjectManifest>;collect(workDir:string,stage:Stage):Promise<VideoProjectManifest>;verify(manifest:VideoProjectManifest):Promise<boolean>}
 
 // —— 素材 ——
-export type AssetKind = 'audio'|'video'|'image'|'subtitle'|'code'|'document'|'other';
+export type AssetKind = 'audio'|'video'|'image'|'font'|'subtitle'|'code'|'document'|'other';
 export type AnalysisStatus = 'pending'|'probed'|'unreadable'|'described';
 export type LicenseStatus = 'unknown'|'clear'|'pending_review'|'accepted'|'user_owned';
 export interface AssetSource {
@@ -112,6 +134,7 @@ export interface AssetSource {
   query?:string;
   pageUrl?:string;
   author?:string;
+  iconify?:string;
 }
 export interface AssetLicense {status:LicenseStatus; note?:string; url?:string; attribution?:string}
 export interface AssetInference {text:string; by:'agent'|'user'; evidence:string; verified:boolean; at:string; planHash?:string}
@@ -133,6 +156,10 @@ export interface AssetMetadata {
   title?:string;
   query?:string;
   author?:string;
+  iconify?:string;
+  vectorSource?:boolean;
+  libraryAssetId?:string;
+  font?:{family:string;ext:string};
 }
 export interface AssetRecord {
   id:string;
@@ -157,10 +184,24 @@ export interface AssetManifest {schemaVersion:1; assets:AssetRecord[]; generated
 
 // —— Skill ——
 export interface SkillCapability {available:boolean; sources:string[]; detail:string; kind?:string; count?:number}
-export type SkillCapabilities = Record<'workflow'|'visual_design'|'storyboard'|'asset_guidance'|'motion_recipes'|'sound_design'|'native_editor', SkillCapability>;
+export type SkillCapabilities = Record<'workflow'|'visual_design'|'storyboard'|'asset_guidance'|'motion_recipes'|'sound_design'|'sound_sourcing'|'native_editor', SkillCapability>;
 export interface SkillResource {path:string; kind:string; title?:string; phases?:string[]}
 export interface SkillPhase {id:string; title:string; reads:string[]; outputs?:string[]; checkpoint?:string; description?:string; kind?:'auto'|'approval'; platform?:string}
 export interface SkillCheckpoint {id:string; title:string; stage:Stage; description:string}
+/** A Skill's optional long-running services and tools. Declared as data so the
+ * workflow navigates the initialisation order without naming any Skill. */
+export interface SkillRuntimeInfo {
+  /** Title for the delivery-stage fine-tuning workbench, when the Skill ships one. */
+  workbenchLabel?: string;
+  /** Returns the Skill's own workbench session for a project working directory. */
+  openWorkbench?(cwd:string):Promise<{url:string;openUrl?:string;editorId?:string}>;
+  /** Public browser capture CLI bundled next to the task workspace, if any. */
+  captureCommand?:string;
+  /** True when the Skill ships Freesound SFX sourcing (search/get/analyze). */
+  sfxSourcing?:boolean;
+  /** Creative modes the Skill defines, with whether this platform supports them. */
+  modes?:{id:string;label:string;supported:boolean;note?:string}[];
+}
 export interface SkillManifest {
   id:string;
   name:string;
@@ -177,13 +218,14 @@ export interface SkillManifest {
   upgradedFrom?:string;
   checkedAt?:string;
   sourceUpdatedAt?:string;
+  runtime?:SkillRuntimeInfo;
 }
 export interface MotionRecipe {id:string; name:string; category:string; description?:string; source:string; preview?:boolean; previewKind?:'image'|'html'; thumb?:boolean; license?:string; inputs?:string[]}
 export interface CompatibilityCheck {id:string; ok:boolean; detail:string}
 export interface CompatibilityReport {compatible:boolean; verified:boolean; checks:CompatibilityCheck[]; report:string; generatedAt:string}
 
 // —— 制作预设 ——
-export type PresetId='talkcraft-complete'|'shotcraft-complete'|'table-sop-complete'|'table-sop-talkcraft-motion';
+export type PresetId='talkcraft-complete'|'shotcraft-complete'|'table-sop-complete'|'table-sop-talkcraft-motion'|'chaipian-remake';
 export interface StyleTheme {id:string; name:string; colors:Record<string,string>}
 export interface ProductionPreset {
   id:PresetId;
@@ -195,6 +237,10 @@ export interface ProductionPreset {
   optional?:string[];
   motionSkillId?:string;
   nativeEditor:'preferred'|'generic';
+  /** When set, creating a project with this preset requires an existing
+   *  finished breakdown (拆片复刻) as the study reference. */
+  requiresReference?:boolean;
+  styleLibrary?:string|null;
   guidance:string[];
 }
 export interface CapabilityReport {
@@ -221,6 +267,8 @@ export interface ProviderCandidate {
   license?:{status:LicenseStatus; note?:string; url?:string; attribution?:string};
   author?:string;
   metadata?:Record<string,unknown>;
+  /** Quality hint from the provider: vector originals, native resolution. */
+  quality?:{vector?:boolean;width?:number;height?:number;durationSeconds?:number};
   validation?:{ok:boolean;detail:string};
 }
 export interface AssetProvider {
@@ -237,10 +285,22 @@ export interface AssetProvider {
 export interface AssetNeedState extends AssetNeed {matchedAssetId?:string; gap?:string}
 
 // —— 公共素材库 ——
-export type LibraryKind='image'|'video'|'audio'|'music'|'sfx'|'motion'|'document'|'other';
+export type LibraryKind='image'|'video'|'audio'|'music'|'sfx'|'font'|'motion'|'document'|'other';
 export type LibraryStatus='candidate'|'approved'|'rejected';
 export interface LibrarySource {
   origin:'generated'|'upload'|'provider'|'manual';
+  /** Where the working copy lives: project uploads, library cache, task workspace or project folder. */
+  store?:'project'|'library'|'workspace'|'project_dir';
+  provider?:string;
+  url?:string;
+  pageUrl?:string;
+  query?:string;
+  author?:string;
+  needId?:string;
+  /** License note observed at the source (e.g. an Iconify icon set). */
+  licenseNote?:string;
+  /** Absolute path of a workspace/project copy that a later task can reuse. */
+  sourceFile?:string;
   projectId?:string;
   projectTitle?:string;
   jobId?:string;
@@ -269,8 +329,14 @@ export interface LibraryAsset {
   height?:number;
   metadata?:Record<string,unknown>;
   sources:LibrarySource[];
+  /** Which project page/source an image came from (merged across records). */
+  provenance?:Record<string,unknown>;
   usageCount:number;
   createdAt:string;
   updatedAt:string;
   approvedAt?:string;
+  /** Best available copy among same-resource records (SVG over raster, …). */
+  quality?:{width?:number|null;height?:number|null;vector?:boolean;transparent?:boolean|null;best?:any};
+  /** @font-face rule for font assets. */
+  css?:string;
 }

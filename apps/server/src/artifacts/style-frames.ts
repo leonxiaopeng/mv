@@ -3,10 +3,11 @@ import os from 'node:os';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import path from 'node:path';
+import {contextPath} from '../workflow/context.ts';
 import {safeFile} from './collector.ts';
 import {resolveTheme} from '../../../../packages/themes/src/index.ts';
 
-const frameExts=new Set(['.png','.jpg','.jpeg','.webp','.gif','.svg']);
+const frameExts=new Set(['.png','.jpg','.jpeg','.webp','.gif','.svg','.avif','.bmp']);
 const execFileAsync=promisify(execFile);
 
 const xml=(value:any)=>String(value??'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
@@ -86,9 +87,42 @@ function frameThree({theme,direction,summary}:any){
 }
 
 const maxAgentFrameBytes=2*1024*1024;
+const previewSkipDirs=new Set(['node_modules','.git','public','assets','keyframes','previews','output','editor','workspace','review','.studio','.studio-render','.studio-thumbs','.runtime','.studio-tmp','.studio-home','player','dist','out','src']);
+const previewHint=/style|frame|preview|design|visual|concept|moodboard|cover|mockup|keyframe|风格|预览|设计|构图/i;
+async function scanPreviewDirs(cwd:string){
+ const found:{file:string;title?:string}[]=[];
+ const walk=async(relative:string,depth:number)=>{
+  if(depth>4)return;
+  let items:any[]=[];try{items=await readdir(path.join(cwd,relative),{withFileTypes:true})}catch{return}
+  const byStem=new Map<string,{file:string;ext:string;title:string}>();
+  for(const item of items.sort((a:any,b:any)=>a.name.localeCompare(b.name))){
+   if(item.name.startsWith('.')||previewSkipDirs.has(item.name))continue;
+   const child=relative?`${relative}/${item.name}`:item.name;
+   if(item.isDirectory()){
+    if(depth===0||previewHint.test(item.name))await walk(child,depth+1);
+    continue;
+   }
+   if(!item.isFile())continue;
+   const ext=path.extname(item.name).toLowerCase();if(!frameExts.has(ext))continue;
+   // Top-level images only count as preview artifacts when the filename itself
+   // describes a design/preview, so ordinary root outputs are never hijacked.
+   if(depth===0&&!previewHint.test(item.name))continue;
+   try{
+    const file=await safeFile(cwd,child);
+    const stem=path.basename(item.name,path.extname(item.name));
+    const existing=byStem.get(stem);
+    if(!existing||(!existing.ext.match(/^\.(png|jpe?g|webp|gif|avif|bmp)$/i)&&ext.match(/^\.(png|jpe?g|webp|gif|avif|bmp)$/i)))byStem.set(stem,{file,ext,title:stem});
+   }catch{}
+  }
+  for(const entry of byStem.values())found.push({file:entry.file,title:entry.title});
+ };
+ await walk('',0);
+ return found;
+}
 async function collectAgentFrames(cwd:string,plan:any){
  const entries:{file:string;title?:string;note?:string}[]=[];
- const declared=plan?.style?.frames||plan?.styleFrames;
+ const declared=plan?.style?.frames||plan?.styleFrames||plan?.designFrames||plan?.style?.previews||plan?.design?.frames||plan?.previews;
+ let defined=Array.isArray(declared)&&declared.length>0;
  if(Array.isArray(declared)){
   for(const item of declared){
    const relative=typeof item==='string'?item:item?.file||item?.path;
@@ -101,8 +135,9 @@ async function collectAgentFrames(cwd:string,plan:any){
   }
  }
  if(!entries.length){
-  for(const directory of ['style-frames','styleframes','design-frames']){
+  for(const directory of ['style-frames','styleframes','design-frames','design-previews','style-previews','preview-frames','plan-previews']){
    let items;try{items=await readdir(path.join(cwd,directory),{withFileTypes:true})}catch{continue}
+   if(items.some((item:any)=>item.isFile()&&!item.name.startsWith('.')&&frameExts.has(path.extname(item.name).toLowerCase())))defined=true;
    const byStem=new Map<string,{file:string;ext:string;title:string}>();
    for(const item of items.sort((a,b)=>a.name.localeCompare(b.name))){
     if(!item.isFile()||item.name.startsWith('.'))continue;
@@ -113,11 +148,16 @@ async function collectAgentFrames(cwd:string,plan:any){
      const existing=byStem.get(stem);
      // Many agents emit SVG + raster of the same frame. Prefer the raster and
      // never copy multi-megabyte SVGs (e.g. embedded fonts) into the review UI.
-     if(!existing||(!existing.ext.match(/^\.(png|jpe?g|webp|gif)$/i)&&ext.match(/^\.(png|jpe?g|webp|gif)$/i)))byStem.set(stem,{file,ext,title:stem});
+     if(!existing||(!existing.ext.match(/^\.(png|jpe?g|webp|gif|avif|bmp)$/i)&&ext.match(/^\.(png|jpe?g|webp|gif|avif|bmp)$/i)))byStem.set(stem,{file,ext,title:stem});
     }catch{}
    }
    for(const entry of byStem.values())entries.push({file:entry.file,title:entry.title});
   }
+ }
+ if(!entries.length){
+  const scanned=await scanPreviewDirs(cwd);
+  if(scanned.length)defined=true;
+  for(const entry of scanned)entries.push(entry);
  }
  const unique=new Set<string>();
  const result:{file:string;title?:string;note?:string}[]=[];
@@ -126,7 +166,7 @@ async function collectAgentFrames(cwd:string,plan:any){
   try{const info=await stat(entry.file);if(!info.isFile()||info.size===0||info.size>maxAgentFrameBytes)continue}catch{continue}
   unique.add(entry.file);result.push(entry);
  }
- return result.slice(0,6);
+ return {frames:result,defined};
 }
 
 const materialMimes:Record<string,string>={'.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg','.webp':'image/webp','.gif':'image/gif','.svg':'image/svg+xml'};
@@ -179,10 +219,10 @@ export async function sceneImages(cwd:string,scene:any,assetManifest:any,{limit=
   }else if(type==='video'||(!type&&['.mp4','.webm','.mov'].includes(ext))){
    for(const frame of (matched?.keyframes||[]).slice(0,1)){
     const name=path.basename(String(frame));
-    const file=path.join(cwd,'keyframes',name);
+    const file=contextPath(cwd,path.join('keyframes',name));
     if(seen.has(file))continue;
     const dataUri=await fileDataUri(file,'image/jpeg');
-    if(dataUri){seen.add(file);images.push({dataUri,label:`${path.basename(relative)} · 关键帧`,relative:path.join('keyframes',name),priority:priority+1})}
+    if(dataUri){seen.add(file);images.push({dataUri,label:`${path.basename(relative)} · 关键帧`,relative:contextPath('',path.join('keyframes',name)),priority:priority+1})}
    }
   }
  }
@@ -218,43 +258,21 @@ function sceneFrameSvg({theme,scene,projectTitle,images=[]}:any){
  ${linesSvg(visual,{x:96,y:646,size:15,lineHeight:22,fill:muted,font:theme.fonts.body})}
  </svg>`;
 }
-async function frameUsesUploadedMaterial(file:string){
- const ext=path.extname(file).toLowerCase();
- if(ext!=='.svg')return true;
- try{const content=await readFile(file,'utf8');return /data:image\//i.test(content)||/<image[^>]+href=["']data:image\//i.test(content)}catch{return false}
-}
-function planHasImageMaterial(plan:any,assetManifest:any){
- const assets=assetManifest?.assets||[];
- for(const scene of plan?.scenes||[]){
-  for(const entry of scene.assets||[]){
-   if(typeof entry!=='string')continue;
-   const matched=assets.find((asset:any)=>asset.relativePath===entry||asset.id===entry||(typeof asset.relativePath==='string'&&asset.relativePath.endsWith('/'+entry)));
-   if(matched?.type==='image')return true;
-   if(!matched&&/\.(png|jpe?g|webp|gif|svg)$/i.test(entry))return true;
-  }
- }
- return false;
-}
-
-export async function preparePlanStyleFrames({cwd,plan,project,jobId,previewsDir,assetManifest,forcePlatform=false}:{cwd:string;plan:any;project:any;jobId:string;previewsDir:string;assetManifest?:any;forcePlatform?:boolean}){
+export async function preparePlanStyleFrames({cwd,plan,project,jobId,previewsDir,assetManifest}:{cwd:string;plan:any;project:any;jobId:string;previewsDir:string;assetManifest?:any}){
  await mkdir(previewsDir,{recursive:true});
  const frames:any[]=[];
- let agentFrames=forcePlatform?[]:await collectAgentFrames(cwd,plan);
- let fallbackReason='';
- if(agentFrames.length&&planHasImageMaterial(plan,assetManifest)){
-  const checks=await Promise.all(agentFrames.map(item=>frameUsesUploadedMaterial(item.file)));
-  const materialFrames=agentFrames.filter((_,index)=>checks[index]);
-  if(materialFrames.length<agentFrames.length)fallbackReason=materialFrames.length?'部分 Skill 静态预览帧没有嵌入上传的真实素材，平台已忽略这些帧并用真实素材重新合成':'Skill 静态预览帧没有使用上传的真实素材（例如用自绘图形替代了上传的 IP/角色/产品/截图），平台已改用真实素材合成静态预览帧';
-  agentFrames=materialFrames;
- }
+ const collected=await collectAgentFrames(cwd,plan);
+ const agentFrames=collected.frames;
  for(const item of agentFrames){
   const ext=path.extname(item.file).toLowerCase().replace('.','');
   const index=frames.length;
   const target=path.join(previewsDir,`${jobId}-plan-style-${index+1}.${ext}`);
   try{await copyFile(item.file,target)}catch{continue}
-  frames.push({index,ext,title:item.title||path.basename(item.file),note:item.note||'由 AI / Skill 根据方案生成的风格帧',generatedBy:'agent'});
+  frames.push({index,ext,title:item.title||path.basename(item.file),note:item.note||'由所选 Skill 声明的静态预览设计产物',generatedBy:'agent',source:'skill'});
  }
  if(frames.length)return frames;
+ const fallbackReason=collected.defined?'Skill 声明的静态预览帧缺失或不可用':'Skill 未声明静态预览设计产物';
+ const fallbackLabel=`平台兜底（${fallbackReason}）`;
  const theme=pickTheme(plan);
  const direction=String(plan?.style?.direction||'视觉方向');
  const summary=String(plan?.understanding?.summary||'');
@@ -265,8 +283,8 @@ export async function preparePlanStyleFrames({cwd,plan,project,jobId,previewsDir
    const images=await sceneImages(cwd,scene,assetManifest);
    const target=path.join(previewsDir,`${jobId}-plan-style-${index+1}.svg`);
    await writeFile(target,sceneFrameSvg({theme,scene,projectTitle,images}));
-   const note=fallbackReason?`${fallbackReason}（本帧内嵌 ${images.length} 个真实素材）`:'平台依据 Skill 方案与真实上传素材合成的静态预览帧（供确认构图与风格，不是最终动效画面）';
-   frames.push({index,ext:'svg',sceneId:scene.id,title:`${scene.id} · ${scene.purpose||'镜头预览'}`,note,assetsUsed:images.map((image:any)=>image.relative),generatedBy:'platform'});
+   const note=`${fallbackLabel}：平台依据方案与真实上传素材合成的静态预览帧示意（不是 Skill 设计产物，也不是最终动效画面）`;
+   frames.push({index,ext:'svg',sceneId:scene.id,title:`${scene.id} · ${scene.purpose||'镜头预览'}`,note,assetsUsed:images.map((image:any)=>image.relative),generatedBy:'platform',fallback:true,fallbackReason});
   }
   return frames;
  }
@@ -280,7 +298,7 @@ export async function preparePlanStyleFrames({cwd,plan,project,jobId,previewsDir
  for(const [index,definition] of definitions.entries()){
   const target=path.join(previewsDir,`${jobId}-plan-style-${index+1}.svg`);
   await writeFile(target,definition.render());
-  frames.push({index,ext:'svg',title:definition.title,note:'平台依据方案风格参数生成的示意风格帧，供确认视觉方向；不是成片画面',generatedBy:'platform'});
+  frames.push({index,ext:'svg',title:definition.title,note:`${fallbackLabel}：平台依据方案风格参数生成的示意风格帧，供确认视觉方向；不是 Skill 设计产物，也不是成片画面`,generatedBy:'platform',fallback:true,fallbackReason});
  }
  return frames;
 }
@@ -313,7 +331,7 @@ export async function renderStylePreviewFrame({cwd,plan,project,assetManifest,st
  return sceneFrameSvg({theme,scene:previewScene,projectTitle:project?.title||'风格关键帧预览',images});
 }
 
-const keyframeExts=new Set(['.png','.jpg','.jpeg','.webp','.svg']);
+const keyframeExts=new Set(['.png','.jpg','.jpeg','.webp','.gif','.svg','.avif','.bmp']);
 const safeSceneSegment=(value:any)=>String(value??'scene').replace(/[^a-zA-Z0-9._-]+/g,'_').replace(/^\.+/,'').slice(0,60)||'scene';
 
 /** Keyframe confirmation is a fast gate before any Remotion work. Validate the
@@ -340,7 +358,7 @@ export async function ensureStoryboardKeyframes({cwd,artifact,project,assetManif
   }
   if(valid.length){scene.keyframes=valid;continue}
   const segment=safeSceneSegment(scene.id);
-  const relative=`design-keyframes/${segment}/01-平台示意关键帧.svg`;
+  const relative=`skills_producer/design-keyframes/${segment}/01-平台示意关键帧.svg`;
   const file=path.join(cwd,...relative.split('/'));
   await mkdir(path.dirname(file),{recursive:true});
   const images=await sceneImages(cwd,{assets:scene.assets||[]},assetManifest);

@@ -1,0 +1,43 @@
+diff -ruN a/src/App.tsx b/src/App.tsx
+--- a/src/App.tsx	2026-12-18 14:05:12
++++ b/src/App.tsx	2026-12-18 14:05:12
+@@ -211,6 +211,18 @@
+         </button>
+         <span className="tl-sep" />
+         <ExportButton />
++        {new URLSearchParams(window.location.search).has("studioProject") && (
++          <button
++            className="btn"
++            title="把当前工作台修改送回 AI Video Studio（由 Agent 应用回工程并重新渲染审核）"
++            onClick={() => {
++              if (!window.opener) { window.alert("请从 AI Video Studio 打开当前工程"); return; }
++              window.opener.postMessage({ type: "studio-save", project: useStore.getState().project }, "*");
++            }}
++          >
++            保存并返回 AI Video Studio
++          </button>
++        )}
+         <button className="btn" onClick={exportJson}>{t("exportJson")}</button>
+         <button className="btn" onClick={() => fileRef.current?.click()}>{t("import")}</button>
+         <button
+diff -ruN a/src/main.tsx b/src/main.tsx
+--- a/src/main.tsx	2026-12-18 14:05:12
++++ b/src/main.tsx	2026-12-18 14:05:12
+@@ -5,3 +5,17 @@
+ // 不包 <React.StrictMode>：工作台永远跑在 dev server 上（导出也走它），StrictMode 会把每个
+ // Remotion Player / 缩略图挂载两遍，首屏十几个 1080p 场景闪一轮，用户看到的就是"闪"。
+ ReactDOM.createRoot(document.getElementById("root")!).render(<App />);
++
++// AI Video Studio bridge: when opened by the platform with ?studioProject=…&studioToken=…,
++// expose the current workbench project to the studio tab through postMessage and
++// a save button is rendered in the top bar (App.tsx).
++import {useStore as __studioStore} from "./store";
++if (new URLSearchParams(window.location.search).has("studioProject")) {
++  window.addEventListener("message", (event: MessageEvent) => {
++    if (event.data?.type !== "studio-request-project") return;
++    (event.source as Window | null)?.postMessage(
++      { type: "studio-project", requestId: event.data.requestId, project: __studioStore.getState().project },
++      event.origin,
++    );
++  });
++}

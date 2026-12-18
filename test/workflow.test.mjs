@@ -69,9 +69,13 @@ test('autoProduce 不能绕过方案与分镜审批，旧项目标记也必须�
  assert.equal(result.revisions.production,undefined);
  assert.equal(result.approvals.length,1);
 });
-test('项目素材必须保持用户所选目录的相对路径',async t=>{
+test('项目素材可以在其他已上传素材文件夹中，但必须是安全的相对路径',async t=>{
  const {w,p}=await setup(t);
- assert.throws(()=>w.create({title:'bad',brief:'bad',sourceFolder:'用户素材',assets:[{name:'other.mp4',relativePath:'别的目录/other.mp4'}],config:p.config}),/所选上传目录/);
+ assert.throws(()=>w.create({title:'bad',brief:'bad',sourceFolder:'用户素材',assets:[{name:'other.mp4',relativePath:'other.mp4'}],config:p.config}),/所选上传目录/);
+ assert.throws(()=>w.create({title:'bad',brief:'bad',sourceFolder:'用户素材',assets:[{name:'other.mp4',relativePath:'../evil/other.mp4'}],config:p.config}),/越界/);
+ const other=w.create({title:'reuse',brief:'reuse',sourceFolder:'new-001',assets:[{name:'voice.wav',relativePath:'video-001/audio/voice.wav',path:'/tmp/voice.wav'}],config:p.config});
+ assert.equal(other.sourceFolder,'new-001');
+ assert.equal(other.assets[0].relativePath,'video-001/audio/voice.wav');
 });
 test('顶层 model 传递到各阶段任务，阶段自己的 model 优先',async t=>{
  const {w,agent}=await setup(t);
@@ -616,4 +620,25 @@ test('创建项目保存所选模板与参考图片，规划任务能看到模�
  assert.equal(received.task.template.skill,'alternative');
  assert.equal(received.task.styleReferences[0].path,'public/assets/style-references/ref1/ref.png');
  assert.equal(await readFile(path.join(received.cwd,'public/assets/style-references/ref1/ref.png'),'utf8'),'fake-png');
+});
+
+test('高清导出只做校验和渲染，不调用任何 AI 执行器',async t=>{
+ const {w,store,p,agent}=await setup(t);
+ await toDelivery(w,store,p);
+ const delivered=store.get(p.id);
+ let calls=0;
+ agent.execute=async()=>{calls++;throw new Error('导出不应调用 AI 执行器')};
+ const renders=[];
+ const original=w.renderer.render;
+ w.renderer.render=async(cwd,a,output,quality)=>{renders.push(quality);return original(cwd,a,output,quality)};
+ w.approve(p.id,'production',delivered.revisions.production.hash);
+ await w.tick();
+ const x=store.get(p.id);
+ assert.equal(x.status,'COMPLETED',x.error);
+ assert.equal(calls,0);
+ assert.deepEqual(renders,['final']);
+ assert.ok(x.outputJob);
+ const job=store.jobs(p.id).find(j=>j.stage==='export');
+ assert.match(job.log,/只做校验与渲染，不调用 AI/);
+ assert.match(job.log,/output\/final\.mp4/);
 });

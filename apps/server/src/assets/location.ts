@@ -14,12 +14,15 @@ export function projectUploadDir(project:any,uploadsRoot:string,projectDir?:stri
 
 /** Asset relative paths are rooted at uploadsRoot and keep the selected
  *  folder prefix (video-001/images/a.png). New material fetched for a project
- *  with a selected folder must live inside that same folder, not in a sibling
- *  UUID directory. */
+ *  with a selected folder lives inside that same folder. An explicit path that
+ *  already points into a sibling uploaded folder (reusing another project's
+ *  material) is preserved instead of being rewritten under the new folder. */
 export function normalizeProjectRelativePath(project:any,relativePath:string){
  const clean=assetPath(String(relativePath||'').replace(/\\/g,'/').replace(/^\.?\//,''));
  const folder=cleanFolder(project?.sourceFolder);
- if(folder&&!clean.startsWith(folder+'/'))return `${folder}/${clean}`;
+ if(!folder||clean.startsWith(folder+'/'))return clean;
+ // Unprefixed relative outputs such as found/web/... still belong to this project.
+ if(clean.startsWith('found/')||clean.startsWith('_manual/'))return `${folder}/${clean}`;
  return clean;
 }
 

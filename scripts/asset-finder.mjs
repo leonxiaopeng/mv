@@ -45,14 +45,16 @@ const extOf=(url)=>path.extname(new URL(url).pathname.split('?')[0]).toLowerCase
 const kindFrom=(mime,url)=>{const m=String(mime||'').split(';')[0].trim().toLowerCase();if(m.startsWith('image/'))return 'image';if(m.startsWith('video/'))return 'video';if(m.startsWith('audio/'))return 'audio';return kindByExt[extOf(url)]||null};
 const extFrom=(mime,url)=>{const m=String(mime||'').split(';')[0].trim().toLowerCase();return extByMime[m]||(kindByExt[extOf(url)]?extOf(url):null)};
 
-async function loadFound(cwd){try{const value=JSON.parse(await readFile(path.join(cwd,'found-assets.json'),'utf8'));return Array.isArray(value)?value:[]}catch{return []}}
-async function loadPrefix(cwd){try{const value=JSON.parse(await readFile(path.join(cwd,'.asset-finder.json'),'utf8'));const prefix=String(value?.prefix||'').replace(/\\/g,'/').replace(/^\/+|\/+$/g,'');if(!prefix||prefix.split('/').some(part=>part==='..'||part==='.'))return '';return prefix}catch{return ''}}
+const metaDir=cwd=>{const ctx=path.join(cwd,'skills_producer','context');return existsSync(ctx)?ctx:cwd};
+async function loadFound(cwd){try{const value=JSON.parse(await readFile(path.join(metaDir(cwd),'found-assets.json'),'utf8'));return Array.isArray(value)?value:[]}catch{return []}}
+async function loadPrefix(cwd){for(const name of ['asset-finder.json','.asset-finder.json']){try{const value=JSON.parse(await readFile(path.join(metaDir(cwd),name),'utf8'));const prefix=String(value?.prefix||'').replace(/\\/g,'/').replace(/^\/+|\/+$/g,'');if(!prefix||prefix.split('/').some(part=>part==='..'||part==='.'))return '';return prefix}catch{}}return ''}
 async function saveFound(cwd,record){
  const current=await loadFound(cwd);const next=current.filter(item=>item.relativePath!==record.relativePath);next.push(record);
- await writeFile(path.join(cwd,'found-assets.json'),JSON.stringify(next,null,2));
+ await mkdir(metaDir(cwd),{recursive:true});
+ await writeFile(path.join(metaDir(cwd),'found-assets.json'),JSON.stringify(next,null,2));
  return record;
 }
-export async function saveMedia(cwd,{buffer,mime,url,provider='web',kind,title,pageUrl,license,author,query,needId,width,height,ext}){
+export async function saveMedia(cwd,{buffer,mime,url,provider='web',kind,title,pageUrl,license,author,query,needId,width,height,ext,iconify,sourceMime}){
  const inferredKind=kind||kindFrom(mime,url);if(!inferredKind)throw new Error('无法判断素材类型：'+(mime||url));
  const finalExt=ext||extFrom(mime,url);if(!finalExt)throw new Error('无法判断素材扩展名：'+(mime||url));
  const hash=createHash('sha256').update(buffer).digest('hex').slice(0,8);
@@ -65,11 +67,12 @@ export async function saveMedia(cwd,{buffer,mime,url,provider='web',kind,title,p
   query:String(query||''),needId:needId?String(needId):undefined,author:author?String(author):undefined,
   license:license&&typeof license==='object'?{status:license.status||'pending_review',note:String(license.note||'外部素材：需确认授权与署名')}:{status:'pending_review',note:String(license||'外部素材：需确认授权与署名')},
   width:Number.isFinite(Number(width))?Number(width):undefined,height:Number.isFinite(Number(height))?Number(height):undefined,
+  ...(iconify?{iconify:String(iconify)}:{}),...(sourceMime?{sourceMime:String(sourceMime)}:{}),
   size:buffer.length,acquiredAt:new Date().toISOString(),
  };
  return saveFound(cwd,record);
 }
-async function downloadToFound(cwd,{url,provider,kind,title,pageUrl,license,author,query,needId,width,height,headers}){
+async function downloadToFound(cwd,{url,provider,kind,title,pageUrl,license,author,query,needId,width,height,headers,iconify}){
  const {response,finalUrl}=await fetchPublic(url,{headers});
  if(!response.ok)throw new Error(`下载失败：HTTP ${response.status} ${url}`);
  const contentType=response.headers.get('content-type')||'';
@@ -77,9 +80,18 @@ async function downloadToFound(cwd,{url,provider,kind,title,pageUrl,license,auth
  if(/^text\/html/.test(mime))throw new Error('目标是网页 HTML 而不是媒体文件；网页请用 capture 截图或提供直链媒体 URL');
  const len=Number(response.headers.get('content-length')||0);if(len>MAX_BYTES)throw new Error('素材超过 150MB 限制');
  const buffer=Buffer.from(await response.arrayBuffer());if(!buffer.length)throw new Error('下载内容为空');if(buffer.length>MAX_BYTES)throw new Error('素材超过 150MB 限制');
- const resolvedKind=kind||kindFrom(mime,finalUrl.href);const ext=extFrom(mime,finalUrl.href);
+ let resolvedKind=kind||kindFrom(mime,finalUrl.href);let ext=extFrom(mime,finalUrl.href);
+ // Iconify's ".svg" URL serves a PNG raster unless SVG is negotiated; ask for the vector original.
+ if(provider==='iconify'&&/^image\/svg/.test(mime)===false&&ext===null){ext='.png';resolvedKind=resolvedKind||'image'}
  if(!resolvedKind||!ext)throw new Error(`不支持的媒体类型：${mime||'未知'} ${finalUrl.href}`);
- return saveMedia(cwd,{buffer,mime,url:finalUrl.href,provider:provider||'web',kind:resolvedKind,title,pageUrl:pageUrl||url,license,author,query,needId,width,height,ext});
+ return saveMedia(cwd,{buffer,mime,url:finalUrl.href,provider:provider||'web',kind:resolvedKind,title,pageUrl:pageUrl||url,license,author,query,needId,width,height,ext,iconify:iconify||candidateIconify({provider,pageUrl,url})});
+}
+function candidateIconify({provider,pageUrl,url}){
+ const match=String(pageUrl||'').match(/icon-sets\.iconify\.design\/([^/]+)\/([^/?#]+)/);
+ if(match)return `${match[1]}:${decodeURIComponent(match[2])}`;
+ const api=String(url||'').match(/api\.iconify\.design\/([^/]+)\/([^/?#]+)\.(svg|png|webp)/);
+ if(api)return `${api[1]}:${decodeURIComponent(api[2])}`;
+ return provider==='iconify'?String(pageUrl||''):undefined;
 }
 const flagsToObj=(argv)=>{const positional=[],flags={};for(let i=0;i<argv.length;i++){const arg=argv[i];if(arg.startsWith('--')){const key=arg.slice(2);const next=argv[i+1];if(next===undefined||next.startsWith('--'))flags[key]=true;else{flags[key]=next;i++}}else positional.push(arg)}return {positional,flags}};
 
@@ -122,7 +134,8 @@ async function searchPixabay(query,{kind='image',limit=8}={}){
 async function searchIconify(query,{limit=12}={}){
  const {response}=await fetchPublic(`https://api.iconify.design/search?query=${encodeURIComponent(query)}&limit=${Math.min(Number(limit)||12,32)}`,{headers:{Accept:'application/json'}});
  if(!response.ok)throw new Error('Iconify 检索失败：HTTP '+response.status);const data=await response.json();
- return (data.icons||[]).map((icon,index)=>{const [prefix,name]=String(icon).split(':');return {index,id:'iconify:'+icon,provider:'iconify',kind:'image',title:icon,description:'Iconify 矢量图标/logo',url:`https://api.iconify.design/${prefix}/${name}.svg`,pageUrl:`https://icon-sets.iconify.design/${prefix}/${name}/`,previewUrl:`https://api.iconify.design/${prefix}/${name}.svg`,license:{status:'pending_review',note:`Iconify 图标集 ${prefix}（请核对具体集合授权；品牌 logo 仅作指代使用）`},query}});
+ return (data.icons||[]).map(icon=>{const [prefix,name]=String(icon).split(':');
+  return {index,id:'iconify:'+icon,provider:'iconify',kind:'image',title:icon,description:'Iconify 矢量图标/logo',url:`https://api.iconify.design/${prefix}/${name}.svg`,pageUrl:`https://icon-sets.iconify.design/${prefix}/${name}/`,previewUrl:`https://api.iconify.design/${prefix}/${name}.svg`,license:{status:'pending_review',note:`Iconify 图标集 ${prefix}（请核对具体集合授权；品牌 logo 仅作指代使用）`},query};});
 }
 export async function searchProvider(provider,query,options={}){
  const q=String(query||'').trim();if(!q)throw new Error('检索词不能为空');
@@ -190,7 +203,10 @@ export async function main(argv=process.argv.slice(2),cwd=process.cwd()){
   const raw=flags.indices??flags.index??'0';const indices=String(raw).split(',').map(value=>Number(value.trim())).filter(Number.isInteger);
   const saved=[];for(const index of indices){const candidate=candidates.find(item=>Number(item.index)===index)||candidates[index];if(!candidate)throw new Error('候选索引不存在：'+index);
    if(candidate.provider&&provider&&candidate.provider!==provider)throw new Error(`候选来源 ${candidate.provider} 与 --provider ${provider} 不一致`);
-   saved.push(await downloadToFound(cwd,{url:candidate.url,provider:candidate.provider||provider,kind:candidate.kind,title:candidate.title||path.basename(new URL(candidate.url).pathname),pageUrl:candidate.pageUrl,license:candidate.license,author:candidate.author,query:candidate.query||flags.query,needId:flags.need,width:candidate.width,height:candidate.height}));
+   const iconId=String(candidate.id||'').startsWith('iconify:')?String(candidate.id).slice('iconify:'.length):undefined;
+   // Icons are saved as the icon set's own SVG (vector); a PNG thumbnail is never preferred.
+   const url=iconId?`https://api.iconify.design/${iconId.replace(':','/')}.svg`:candidate.url;
+   saved.push(await downloadToFound(cwd,{url,provider:candidate.provider||provider,kind:candidate.kind,title:candidate.title||path.basename(new URL(candidate.url).pathname),pageUrl:candidate.pageUrl,license:candidate.license,author:candidate.author,query:candidate.query||flags.query,needId:flags.need,width:candidate.width,height:candidate.height,iconify:iconId,headers:iconId?{Accept:'image/svg+xml'}:undefined}));
   }
   console.log(JSON.stringify({ok:true,saved},null,2));return;
  }

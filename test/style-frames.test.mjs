@@ -8,7 +8,7 @@ import {validateCreativePlan} from '../packages/shared/src/contracts.ts';
 
 const plan=()=>({schemaVersion:2,understanding:{summary:'一支讲解多 Agent 协作的口播视频'},style:{direction:'深色科技感，蓝绿强调色'},assets:{existing:[],needs:[]},scenes:[{id:'s01',purpose:'开场标题',narration:'欢迎来到频道',visual:'标题进入'},{id:'s02',purpose:'核心观点',narration:'三个要点',visual:'图表'}]});
 
-test('规划阶段没有 AI 静态预览帧时按分镜草案生成平台静态预览帧',async t=>{
+test('Skill 未声明静态预览产物时平台才生成兜底静态预览帧',async t=>{
  const dir=await mkdtemp(path.join(os.tmpdir(),'style-frames-'));t.after(()=>rm(dir,{recursive:true,force:true}));
  const cwd=path.join(dir,'cwd'),previews=path.join(dir,'previews');await mkdir(cwd,{recursive:true});
  const frames=await preparePlanStyleFrames({cwd,plan:plan(),project:{title:'测试视频'},jobId:'job1',previewsDir:previews});
@@ -20,6 +20,9 @@ test('规划阶段没有 AI 静态预览帧时按分镜草案生成平台静态�
   const svg=await readFile(path.join(previews,`job1-plan-style-${index+1}.svg`),'utf8');
   assert.match(svg,/^<svg/);
   assert.match(svg,/测试视频|开场标题|核心观点|欢迎来到频道/);
+  assert.equal(frame.fallback,true);
+  assert.match(frame.note,/平台兜底/);
+  assert.match(frame.note,/Skill 未声明静态预览设计产物/);
   assert.match(frame.note,/静态预览帧/);
  }
 });
@@ -32,6 +35,7 @@ test('优先采用 Skill 在 style-frames/ 输出的风格帧',async t=>{
  const frames=await preparePlanStyleFrames({cwd,plan:plan(),project:{title:'测试视频'},jobId:'job2',previewsDir:previews});
  assert.equal(frames.length,1);
  assert.equal(frames[0].generatedBy,'agent');
+ assert.equal(frames[0].source,'skill');
  assert.equal(frames[0].ext,'svg');
  assert.equal(frames[0].title,'01-cover');
  const copied=await readFile(path.join(previews,'job2-plan-style-1.svg'),'utf8');
@@ -44,7 +48,8 @@ test('风格帧声明路径越界时忽略并回退到平台生成',async t=>{
  const withFrames={...plan(),style:{...plan().style,frames:[{file:'../outside.svg'}]}};
  const frames=await preparePlanStyleFrames({cwd,plan:withFrames,project:{title:'测试视频'},jobId:'job3',previewsDir:previews});
  assert.equal(frames.length,2);
- assert.ok(frames.every(frame=>frame.generatedBy==='platform'));
+ assert.ok(frames.every(frame=>frame.generatedBy==='platform'&&frame.fallback===true));
+ assert.ok(frames.every(frame=>/平台兜底/.test(frame.note)&&/不可用|缺失/.test(frame.note)));
 });
 
 test('静态预览帧可以内嵌分镜引用的真实图片素材',async t=>{
@@ -67,7 +72,7 @@ test('creative-plan 接受 Skill 整理的口播字幕 script 字段',()=>{
  assert.throws(()=>validateCreativePlan({...base,skillSources:['SKILL.md'],script:{text:123}}),/script.text/);
 });
 
-test('Skill 静态帧未嵌入真实素材时被忽略，平台用上传的真实素材重新合成',async t=>{
+test('Skill 声明的静态预览帧即使未内嵌上传素材也优先采用，不被平台兜底覆盖',async t=>{
  const dir=await mkdtemp(path.join(os.tmpdir(),'style-frames-'));t.after(()=>rm(dir,{recursive:true,force:true}));
  const cwd=path.join(dir,'cwd'),previews=path.join(dir,'previews');
  await mkdir(path.join(cwd,'public/assets/images'),{recursive:true});
@@ -77,13 +82,29 @@ test('Skill 静态帧未嵌入真实素材时被忽略，平台用上传的真�
  await writeFile(path.join(cwd,'style-frames/01-drawn.svg'),'<svg xmlns="http://www.w3.org/2000/svg"><circle cx="10" cy="10" r="8"/></svg>');
  const withAssets={...plan(),scenes:[{...plan().scenes[0],assets:['images/bg.png','images/cat.png']}],assets:{existing:['a1','a2'],needs:[]}};
  const manifest={assets:[{id:'a1',relativePath:'images/bg.png',type:'image'},{id:'a2',relativePath:'images/cat.png',type:'image'}]};
- const frames=await preparePlanStyleFrames({cwd,plan:withAssets,project:{title:'橘猫视频'},jobId:'job-reject',previewsDir:previews,assetManifest:manifest});
- assert.equal(frames[0].generatedBy,'platform');
- assert.match(frames[0].note,/没有使用上传的真实素材/);
- assert.ok(frames[0].assetsUsed.includes('images/cat.png'));
- const svg=await readFile(path.join(previews,'job-reject-plan-style-1.svg'),'utf8');
- assert.match(svg,/data:image\/png;base64,/);
- assert.match(svg,/cat\.png/);
+ const frames=await preparePlanStyleFrames({cwd,plan:withAssets,project:{title:'橘猫视频'},jobId:'job-skill-first',previewsDir:previews,assetManifest:manifest});
+ assert.equal(frames.length,1);
+ assert.equal(frames[0].generatedBy,'agent');
+ assert.equal(frames[0].source,'skill');
+ assert.equal(frames[0].fallback,undefined);
+ const svg=await readFile(path.join(previews,'job-skill-first-plan-style-1.svg'),'utf8');
+ assert.match(svg,/<circle/);
+ assert.doesNotMatch(svg,/data:image\/png;base64,/);
+});
+
+test('creative-plan 的 style.frames 显式声明优先于目录扫描并被采用',async t=>{
+ const dir=await mkdtemp(path.join(os.tmpdir(),'style-frames-'));t.after(()=>rm(dir,{recursive:true,force:true}));
+ const cwd=path.join(dir,'cwd'),previews=path.join(dir,'previews');
+ await mkdir(path.join(cwd,'custom-design'),{recursive:true});
+ await writeFile(path.join(cwd,'custom-design/hero.png'),'skill-declared-png');
+ const declared={...plan(),style:{...plan().style,frames:[{file:'custom-design/hero.png',title:'Skill 主视觉',note:'Skill 声明的设计产物'}]}};
+ const frames=await preparePlanStyleFrames({cwd,plan:declared,project:{title:'显式声明'},jobId:'job-declared',previewsDir:previews});
+ assert.equal(frames.length,1);
+ assert.equal(frames[0].generatedBy,'agent');
+ assert.equal(frames[0].source,'skill');
+ assert.equal(frames[0].title,'Skill 主视觉');
+ assert.equal(frames[0].ext,'png');
+ assert.equal(frames[0].note,'Skill 声明的设计产物');
 });
 
 test('Skill 静态帧真实嵌入了上传素材时保留 Agent 帧',async t=>{
@@ -117,4 +138,26 @@ test('忽略超大 SVG 预览帧，同名 PNG 与 SVG 同时存在时优先使�
  assert.equal(frames[0].generatedBy,'agent');
  assert.equal(frames[0].ext,'png');
  assert.equal(frames[0].title,'02-pair');
+});
+
+test('Skill 将静态预览帧放在自定义设计目录时平台自动发现并优先采用',async t=>{
+ const dir=await mkdtemp(path.join(os.tmpdir(),'style-frames-'));t.after(()=>rm(dir,{recursive:true,force:true}));
+ const cwd=path.join(dir,'cwd'),previews=path.join(dir,'previews');
+ await mkdir(path.join(cwd,'visual-design','moodboard'),{recursive:true});
+ await writeFile(path.join(cwd,'visual-design','moodboard','01-cover.png'),'skill-native-preview');
+ const frames=await preparePlanStyleFrames({cwd,plan:plan(),project:{title:'自定义目录'},jobId:'job-scan',previewsDir:previews});
+ assert.equal(frames.length,1);
+ assert.equal(frames[0].generatedBy,'agent');
+ assert.equal(frames[0].source,'skill');
+ assert.equal(frames[0].ext,'png');
+});
+
+test('Skill 输出超过六张静态预览帧时平台全部适配保留',async t=>{
+ const dir=await mkdtemp(path.join(os.tmpdir(),'style-frames-'));t.after(()=>rm(dir,{recursive:true,force:true}));
+ const cwd=path.join(dir,'cwd'),previews=path.join(dir,'previews');
+ await mkdir(path.join(cwd,'style-frames'),{recursive:true});
+ for(let index=0;index<8;index++)await writeFile(path.join(cwd,'style-frames',`0${index+1}.png`),`frame-${index}`);
+ const frames=await preparePlanStyleFrames({cwd,plan:plan(),project:{title:'多帧'},jobId:'job-many',previewsDir:previews});
+ assert.equal(frames.length,8);
+ assert.ok(frames.every(frame=>frame.generatedBy==='agent'&&frame.source==='skill'));
 });

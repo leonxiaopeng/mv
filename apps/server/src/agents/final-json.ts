@@ -28,11 +28,31 @@ function balancedObjects(text:string){
  return found;
 }
 
+function normalizeInteractionValue(value:any){
+ if(typeof value==='string')return value.trim()?{type:'question',question:value.trim()}:null;
+ if(!value||typeof value!=='object'||Array.isArray(value))return null;
+ return value;
+}
 export function parseAgentFinalJson(text?:string):any{
  const raw=String(text||'').trim();
  if(!raw)return null;
  const direct=raw.replace(/^```(?:json)?\s*|\s*```$/g,'').trim();
- try{const value=JSON.parse(direct);if(value&&typeof value==='object'&&!Array.isArray(value))return value}catch{}
+ try{
+  const value=JSON.parse(direct);
+  if(value&&typeof value==='object'&&!Array.isArray(value)){
+   if('interaction' in value)value.interaction=normalizeInteractionValue(value.interaction);
+   return value;
+  }
+  if(Array.isArray(value)&&value.every(item=>item&&typeof item==='object'&&typeof item.question==='string'))return {interaction:{type:'clarification',question:'',questions:value}};
+ }catch{}
  const objects=balancedObjects(raw);
- return objects.findLast((value:any)=>value.interaction)||objects.find((value:any)=>value.ready===true)||objects.find((value:any)=>typeof value.summary==='string')||objects[0]||null;
+ const withInteraction=objects.findLast((value:any)=>'interaction' in value);
+ if(withInteraction){
+  const normalized=normalizeInteractionValue(withInteraction.interaction);
+  return normalized?{...withInteraction,interaction:normalized}:null;
+ }
+ // Models sometimes emit the interaction object without wrapping it.
+ const bare=objects.findLast((value:any)=>(typeof value.question==='string'||Array.isArray(value.questions))&&(value.type||value.questions));
+ if(bare)return {interaction:bare};
+ return objects.find((value:any)=>value.ready===true)||objects.find((value:any)=>typeof value.summary==='string')||objects[0]||null;
 }

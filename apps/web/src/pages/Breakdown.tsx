@@ -10,7 +10,7 @@ async function uploadBreakdownFile(id:string,kind:'video'|'subtitle',file:File){
 const mediaUrl=(id:string,file:string)=>`/breakdown-media/${id}/${file.split('/').map(encodeURIComponent).join('/')}`;
 const groupLabel:Record<string,string>={frames:'每镜截帧',checks:'切点/连续帧核对',overview:'总览图',other:'其他图片'};
 
-function BreakdownDetail({record,onRun,onDelete}:{record:any;onRun:(id:string)=>Promise<void>;onDelete:(id:string)=>Promise<void>}){
+function BreakdownDetail({record,onRun,onDelete,onRemake}:{record:any;onRun:(id:string)=>Promise<void>;onDelete:(id:string)=>Promise<void>;onRemake?:(record:any)=>void}){
  const outputs=record.outputs;
  const running=record.stage==='running';
  const groups:Record<string,any[]>={};
@@ -23,7 +23,7 @@ function BreakdownDetail({record,onRun,onDelete}:{record:any;onRun:(id:string)=>
   {record.videoFile&&<div className="panel"><video src={mediaUrl(record.id,record.videoFile)} controls style={{width:'100%',maxHeight:420,borderRadius:8,background:'#080b10'}}/></div>}
   {record.error&&<div className="error">{record.error}</div>}
   {record.warnings?.length>0&&<div className="panel review-warnings"><strong>提示（{record.warnings.length}）</strong><ul>{record.warnings.map((warning:string,index:number)=><li key={index}>{warning}</li>)}</ul></div>}
-  <div className="actions"><button onClick={()=>onRun(record.id)} disabled={running||!record.videoFile}>{running?'拆片中…':'开始拆片'}</button><button className="secondary" disabled={running} onClick={()=>onDelete(record.id)}>删除拆片</button></div>
+  <div className="actions"><button onClick={()=>onRun(record.id)} disabled={running||!record.videoFile}>{running?'拆片中…':'开始拆片'}</button>{record.stage==='ready'&&Array.isArray(scenes)&&scenes.length>0&&onRemake&&<button className="primary-create" onClick={()=>onRemake(record)}>✂ 用我的素材复刻这个拆片</button>}<button className="secondary" disabled={running} onClick={()=>onDelete(record.id)}>删除拆片</button></div>
   {running&&<div className="indeterminate-bar" aria-hidden="true"><span/></div>}
   {record.log&&<details className="panel" open={running}><summary>拆片日志</summary><pre className="breakdown-log">{record.log}</pre></details>}
   {outputs?.cuts?.['切点.txt']&&<div className="panel"><h3>切点候选</h3><p>确认切点：{(outputs.cuts['切点.txt']||[]).join('、')||'无'} 秒</p>{(outputs.cuts['切点-疑似.txt']||[]).length>0&&<p>低门槛疑似（需看核对图确认）：{(outputs.cuts['切点-疑似.txt']||[]).join('、')} 秒</p>}<p className="muted">切点只是候选；是否成镜请以截帧与核对图为准。</p></div>}
@@ -34,7 +34,7 @@ function BreakdownDetail({record,onRun,onDelete}:{record:any;onRun:(id:string)=>
  </div>;
 }
 
-export function BreakdownPage({onError}:{onError:(error:any)=>void}){
+export function BreakdownPage({onError,onRemake}:{onError:(error:any)=>void;onRemake?:(record:any)=>void}){
  const [records,setRecords]=useState<any[]>([]),[selectedId,setSelectedId]=useState<string|null>(null),[record,setRecord]=useState<any>(null);
  const [title,setTitle]=useState(''),[video,setVideo]=useState<File|null>(null),[srt,setSrt]=useState<File|null>(null),[busy,setBusy]=useState(false),[status,setStatus]=useState('');
  const list=()=>api('/api/breakdowns').then(setRecords).catch(onError);
@@ -69,7 +69,7 @@ export function BreakdownPage({onError}:{onError:(error:any)=>void}){
    <div className="breakdown-form"><label className="field-label">标题<input value={title} onChange={e=>setTitle(e.target.value)} placeholder="例如：某期视频的画面分析"/></label><label className="field-label">参考视频<input type="file" accept="video/*,.mp4,.mov,.webm,.mkv,.m4v" onChange={e=>setVideo(e.target.files?.[0]||null)}/></label><label className="field-label">外挂字幕 SRT（可选，不传则尝试本地 Whisper）<input type="file" accept=".srt" onChange={e=>setSrt(e.target.files?.[0]||null)}/></label><button disabled={busy||!title.trim()||!video} onClick={createAndRun}>{busy?(status||'处理中…'):'上传并开始拆片'}</button></div>
   </div>
   <div className="breakdown-layout"><div className="panel breakdown-list"><h3>拆片记录 <span>{records.length}</span></h3>{records.length?records.map((item:any)=><button key={item.id} className={`breakdown-item ${selectedId===item.id?'active':''}`} onClick={()=>setSelectedId(item.id)}><strong>{item.title}</strong><small>{item.status} · {new Date(item.createdAt).toLocaleString()}</small></button>):<p className="muted">暂无拆片记录</p>}</div>
-   <section>{record?<BreakdownDetail record={record} onRun={run} onDelete={remove}/>:<div className="panel"><p className="muted">选择左侧记录查看拆片结果，或新建一条拆片。</p></div>}</section>
+   <section>{record?<BreakdownDetail record={record} onRun={run} onDelete={remove} onRemake={onRemake}/>:<div className="panel"><p className="muted">选择左侧记录查看拆片结果，或新建一条拆片。</p></div>}</section>
   </div>
  </div>;
 }

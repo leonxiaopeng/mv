@@ -1,8 +1,20 @@
 import {access,readFile} from 'node:fs/promises';
 import path from 'node:path';
 import {existsSync} from 'node:fs';
-import {home,NativeSkillAdapter,type NativeSkillSpec} from './native.ts';
-import type {MotionRecipe} from '../../../../packages/shared/src/types.ts';
+import {home,NativeSkillAdapter,toolInstalled,optionalToolNotes,type NativeSkillSpec} from './native.ts';
+import {ShotcraftWorkbenchAdapter} from '../editors/shotcraft.ts';
+import {createRequire} from 'node:module';
+import type {MotionRecipe,SkillRuntimeInfo} from '../../../../packages/shared/src/types.ts';
+
+// Creative modes defined by SKILL.md. The platform maps its own review gates
+// onto each mode; "共同创作" needs confirmation nodes the platform does not
+// model yet, so it is reported as declared-but-unsupported instead of silently
+// falling back to another mode.
+export const shotcraftModes=[
+ {id:'template',label:'直接使用模板（Ink Press）',supported:true,note:'保持模板镜头结构，逐镜头替换为目标产品的素材与文案'},
+ {id:'free',label:'自主自由创作',supported:true,note:'Agent 自主决定方向、分镜与素材，连续推进；用户审核在平台方案/分镜/首镜/成片节点'},
+ {id:'guided',label:'共同创作',supported:false,note:'需要按 Skill 节点逐级确认产品简报、视觉方向、镜头映射与最终分镜；平台尚未建模这些中间确认节点，请改用自主自由创作或模板模式'},
+];
 
 async function shotcraftRecipes(root:string):Promise<MotionRecipe[]>{
  const library=JSON.parse(await readFile(path.join(root,'gallery/api/library.json'),'utf8'));
@@ -11,13 +23,25 @@ async function shotcraftRecipes(root:string):Promise<MotionRecipe[]>{
   name:card.name,
   category:card.category||'镜头',
   description:card.summary,
-  source:card.source,
+  // The card markdown carries the intent, parameters, pitfalls and the exact
+  // demo implementation; the gallery copy is a mirror of references/shots.
+  source:existsSync(path.join(root,'references/shots',(card.category||'')+'/'+card.name+'.md'))?path.posix.join('references/shots',card.category||'',card.name+'.md'):card.source,
   preview:existsSync(path.join(root,'gallery/media/poster',card.name+'.jpg')),
   previewKind:'image' as const,
   thumb:existsSync(path.join(root,'gallery/media/poster',card.name+'.jpg')),
   inputs:card.tags,
-  license:card.license,
+  raw:card,
  }));
+}
+
+// Package specifier for the page-capture tool, preferring an install next to
+// the Skill or in the controller. The CLI resolves it from a temp dir through
+// this absolute path, so agents never need to install puppeteer themselves.
+function captureModule(root:string):string|null{
+ for(const base of [path.join(root,'package.json'),path.join(process.cwd(),'package.json'),import.meta.url]){
+  try{return createRequire(base).resolve('puppeteer-core')}catch{}
+ }
+ return null;
 }
 
 // video-shotcraft builds cinematic product videos from real page captures with
@@ -28,7 +52,8 @@ export const shotcraftSpec:NativeSkillSpec={
   env:'SHOTCRAFT_PATH',
   candidates:[home('.agents/skills/video-shotcraft'),home('.claude/skills/video-shotcraft')],
   required:['SKILL.md','references/pipeline.md','references/guided-free-creation.md','template/TEMPLATE.md','references/shots'],
-  optional:{'截图工具':'puppeteer'},
+  optional:{'截图工具':'playwright-core'}, // informational; the bundled capture script needs the browser only
+  soundSources:['assets/scripts/sfx-source.py'],
   capabilities:{
     workflow:[['SKILL.md'],['references/pipeline.md']],
     visual_design:[['references/aesthetic-rules.md'],['references/guided-free-creation.md']],
@@ -47,6 +72,7 @@ export const shotcraftSpec:NativeSkillSpec={
 };
 
 export class ShotcraftAdapter extends NativeSkillAdapter{
+  workbench:ShotcraftWorkbenchAdapter|null=null;
   constructor(options:any={}){super(shotcraftSpec,options)}
   async motionPreview(id:string){if(!/^[a-z0-9-]+$/.test(id)||(await this.motionLibrary()).every((card:any)=>card.id!==id))throw new Error('动效不存在');return {file:path.join(await this.locate(),'gallery/media/poster',id+'.jpg'),mime:'image/jpeg'}}
   async motionThumb(id:string){return this.motionPreview(id)}
@@ -84,6 +110,47 @@ export class ShotcraftAdapter extends NativeSkillAdapter{
     try{await access(path.join(result.path,'template/src/index.ts'))}catch{
       try{await access(path.join(result.path,'template/src/index.tsx'))}catch{throw new Error('video-shotcraft 模板缺少 src/index.ts 入口')}
     }
+    // The page capture pipeline (SKILL.md 核心理念 1, pipeline 阶段 4) needs a
+    // real browser. Report whether the bundled capture helper can run.
+    const notes:string[]=[...(result.notes||[])];
+    if(!captureModule(result.path)||!browserExecutable())notes.push('页面截图不可用：缺少 puppeteer-core 或 Chrome/Chromium，Agent 将改用已有截图或录屏');
+    if(notes.length)result.notes=notes;
     return result;
   }
+  async runtime():Promise<SkillRuntimeInfo>{
+    const root=await this.locate();
+    this.workbench||=new ShotcraftWorkbenchAdapter({root});
+    const sfx=toolInstalled('python3',[]);
+    return {
+      workbenchLabel:'Shotcraft 动效工作台',
+      openWorkbench:(cwd:string)=>this.workbench!.open(cwd),
+      captureCommand:captureModule(root)&&browserExecutable()?'node skills_producer/context/page-capture.mjs --url <页面地址> --out <相对路径> [--width 1920 --height 1080 --scale 2 --full] [--selectors "css选择器,..."] [--layout layout.json]':'unavailable',
+      sfxSourcing:sfx&&existsSync(path.join(root,'assets/scripts/sfx-source.py')),
+      modes:shotcraftModes,
+    };
+  }
+  // Full card markdown for the gallery detail panel; read from the Skill at
+  // request time so platform copies can never drift from the source.
+  async motionDoc(id:string){
+    if(!/^[a-z0-9-]+$/.test(id))throw new Error('动效不存在');
+    const root=await this.locate();
+    const library=JSON.parse(await readFile(path.join(root,'gallery/api/library.json'),'utf8'));
+    const card=library.cards.find((item:any)=>item.name===id);
+    if(!card)throw new Error('动效不存在');
+    const doc=path.join(root,'references/shots',card.category||'',id+'.md');
+    const markdown=await readFile(doc,'utf8').catch(()=>null);
+    const reference=markdown?.match(/##\s*参考实现[\s\S]*$/)?.[0]?.trim()||null;
+    // The demo source the card points at is the tuned implementation; expose
+    // it read-only so the workbench can show what an Agent actually adapts.
+    let demoSource:string|null=null,demoPath:string|null=null;
+    const demoRelative=reference?.match(/^\s*([a-zA-Z0-9_./-]+\.tsx?)\s*$/m)?.[1]||null;
+    if(demoRelative&&!demoRelative.includes('..')){
+      demoPath=demoRelative;
+      demoSource=await readFile(path.join(root,demoRelative),'utf8').catch(()=>null);
+    }
+    const styles=(card.styles||[]).map((style:any)=>({key:style.key,label:style.label,description:style.description,media:style.media?.url||null,mediaType:style.media?.type||null}));
+    return {id,name:card.name,category:card.category,summary:card.summary,use:card.use,duration:card.duration,energy:card.energy,tags:card.tags||[],styles,docPath:`references/shots/${card.category||''}/${id}.md`,markdown,reference,demoPath,demoSource};
+  }
+  async readDirs(){return [await this.locate()]}
 }
+export const browserExecutable=()=>[process.env.CHROME_PATH,process.env.REMOTION_CHROME_EXECUTABLE,process.env.ASSET_CAPTURE_CHROME,'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome','/Applications/Chromium.app/Contents/MacOS/Chromium'].find(file=>file&&existsSync(file))||null;

@@ -155,6 +155,22 @@ export class WebpageCaptureProvider implements AssetProvider{
  }
 }
 
+// Several free-photo sources serve smaller size variants ("photo-12345-640x480.jpg")
+// next to the original ("photo-12345.jpg"). Derive the original URL; callers
+// still verify it (200 + image type + not smaller) before using it.
+export function preferredOriginalUrl(src:string,quality:{width?:number;height?:number}={}){
+ let parsed:URL;try{parsed=new URL(src)}catch{return null}
+ const ext=path.extname(parsed.pathname).toLowerCase();
+ if(!['.jpg','.jpeg','.png','.webp'].includes(ext))return null;
+ const base=path.basename(parsed.pathname,ext);
+ const match=base.match(/^(.*?)[-_](\d{2,5})x(\d{2,5})$/);
+ if(!match)return null;
+ const w=Number(match[2]),h=Number(match[3]);
+ if(!(w<=Number(quality.width||0)&&h<=Number(quality.height||0)))return null;
+ parsed.pathname=path.posix.join(path.posix.dirname(parsed.pathname),match[1]+ext);
+ return parsed.href;
+}
+
 // Openverse aggregates openly licensed images/audio with machine-readable
 // licenses. Downloads are still license-checked; anything non-commercial or
 // unknown is recorded as "pending review", never silently accepted.
@@ -175,23 +191,38 @@ export class OpenverseAssetProvider implements AssetProvider{
    id:'openverse:'+item.id,provider:this.id,kind:type==='audio'?'audio':'image',title:item.title||item.id,
    description:[item.creator,item.source].filter(Boolean).join(' · '),url:item.url,pageUrl:item.foreign_landing_url,previewUrl:item.thumbnail,author:item.creator,
    license:{status:'pending_review',note:`${item.license||'未知'} ${item.license_version||''}${item.license_url?' · '+item.license_url:''}`,url:item.license_url,attribution:item.attribution},
-   metadata:{license:item.license,width:item.width,height:item.height,duration:item.duration,source:item.source},
+   metadata:{license:item.license,width:item.width,height:item.height,duration:item.duration,source:item.source,query:q},
+   quality:{width:item.width,height:item.height,durationSeconds:item.duration},
   }));
  }
  async preview(candidate:ProviderCandidate){return {kind:candidate.kind==='audio'?'video' as any:candidate.kind,url:candidate.previewUrl||candidate.url}}
  async acquire(candidate,{projectId,project:projectArg,needId,uploadsRoot}){
   const url=assertAllowed(candidate.url);
-  const response=await fetch(url,{headers:{'User-Agent':userAgent},signal:AbortSignal.timeout(60000)});
+  const {response,url:finalUrl}=await fetchAllowed(url,{headers:{'User-Agent':userAgent},signal:AbortSignal.timeout(60000)});
   assert(response.ok,'下载失败：HTTP '+response.status);
-  const buffer=Buffer.from(await response.arrayBuffer());assert(buffer.length,'下载内容为空');
-  const mime=(response.headers.get('content-type')||'').split(';')[0].trim();
-  const kind=kindFromMime(mime||(candidate.kind==='audio'?'audio/mpeg':'image/jpeg'),candidate.url);
-  const ext=path.extname(new URL(candidate.url).pathname)||extensionFor(mime,'.bin');
-  const location=projectAssetLocation({project:{...(projectArg||{}),id:projectId},uploadsRoot,relativePath:path.posix.join('found','openverse',kind,sanitizeName(String(candidate.id.split(':').pop()))+ext)});
+  let buffer=Buffer.from(await response.arrayBuffer());assert(buffer.length,'下载内容为空');
+  let mime=(response.headers.get('content-type')||'').split(';')[0].trim();
+  let chosenUrl=finalUrl.href;
+  // The search result can point at a small thumbnail while the provider knows
+  // a much larger original exists (e.g. "photo-12345-640x480.jpg" vs the
+  // original). Try the original-size URL and keep it only when it is bigger.
+  const quality=candidate.quality||{};
+  if(candidate.kind!=='audio'&&quality.width&&quality.height&&Math.max(quality.width,quality.height)>=900){
+   const original=preferredOriginalUrl(candidate.url,candidate.quality||{});
+   if(original){
+    try{const {response:orig,url:origFinal}=await fetchAllowed(original,{headers:{'User-Agent':userAgent},signal:AbortSignal.timeout(60000)});if(orig.ok){const next=Buffer.from(await orig.arrayBuffer());const origMime=(orig.headers.get('content-type')||'').split(';')[0].trim();if(next.length>=buffer.length&&/^image\//.test(origMime)){buffer=next;mime=origMime;chosenUrl=origFinal.href;}}}catch{}
+   }
+  }
+  const html=/^text\/html/.test(mime);
+  const kind=html?'document':kindFromMime(mime||(candidate.kind==='audio'?'audio/mpeg':'image/jpeg'),chosenUrl);
+  const ext=html?'.txt':(path.extname(new URL(chosenUrl).pathname)||extensionFor(mime||'image/jpeg','.bin'));
+  const nameBase=sanitizeName(String(candidate.id.split(':').pop()));
+  const location=projectAssetLocation({project:{...(projectArg||{}),id:projectId},uploadsRoot,relativePath:path.posix.join('found','openverse',kind,(path.basename(nameBase,path.extname(nameBase))||nameBase)+ext)});
   const relativePath=location.relativePath,file=location.path;
   const {mkdir,writeFile}=await import('node:fs/promises');
-  await mkdir(path.dirname(file),{recursive:true});await writeFile(file,buffer);
-  return analyzeAsset({name:path.basename(relativePath),relativePath,path:file,needId,source:{kind:'provider',provider:this.id,url:candidate.url,pageUrl:candidate.pageUrl,author:candidate.author,fetchedAt:new Date().toISOString()},license:candidate.license});
+  await mkdir(path.dirname(file),{recursive:true});await writeFile(file,html?Buffer.from(stripHtml(buffer.toString('utf8'))):buffer);
+  const license=html?{status:'pending_review',note:'公开网页正文（检索结果指向网页）：引用时需注明来源、作者与授权'}:candidate.license;
+  return analyzeAsset({name:path.basename(relativePath),relativePath,path:file,needId,source:{kind:'provider',provider:this.id,url:candidate.url,pageUrl:candidate.pageUrl,author:candidate.author,query:String(candidate.metadata?.query||''),fetchedAt:new Date().toISOString()},license});
  }
  async validate(candidate:ProviderCandidate){
   if(!candidate.license?.note)return {ok:false,detail:'缺少授权信息，不能直接采用'};

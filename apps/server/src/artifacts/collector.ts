@@ -3,7 +3,7 @@ import {createReadStream} from 'node:fs';
 import {createHash} from 'node:crypto';
 import path from 'node:path';
 import {assert,validateArtifact,hash} from '../../../../packages/shared/src/contracts.ts';
-const excluded=new Set(['node_modules','.git','player','.studio-render','previews','output','editor','workspace','scenes','.studio','review']);
+const excluded=new Set(['node_modules','.git','player','.studio-render','.studio-tmp','.studio-home','.studio-cache','previews','output','out','editor','workspace','.studio','review','.runtime','ai_runtime']);
 // Paths the platform writes into every task directory; they are not the agent's
 // output and must not enter the artifact hash.
 const injected=new Set(['motion-registry.json','asset-manifest.json','keyframes','isolation.sb','agent-transcript.log','approved-plan.json','creative-plan.json','plan.json','approved-storyboard.json','creative-script.json','asset-finder.mjs','.asset-finder.json','found-assets.json','manifest.json','render-manifest.json']);
@@ -17,6 +17,7 @@ export class IndexedArtifactAdapter {
   const walk=async(dir:string)=>{for(const item of await readdir(path.join(workDir,dir),{withFileTypes:true})){
    if(excluded.has(item.name)||(dir===''&&injected.has(item.name)))continue;
    const relative=path.join(dir,item.name);
+   if(relative==='skills_producer/context'||relative.startsWith('skills_producer/context/'))continue;
    if(item.isSymbolicLink()){
     // Skill templates commonly mirror public assets with symlinks inside the
     // work directory. The symlink itself is not an artifact (its target files
@@ -49,7 +50,18 @@ export class IndexedArtifactAdapter {
  if(timelineIndex)await safeFile(workDir,timelineIndex);
  const storyboard=validateArtifact(JSON.parse(await readFile(await safeFile(workDir,index.storyboard),'utf8')),engine==='timeline'?'storyboard':stage);
  let source:any=null;if(index.remotion){const root=path.resolve(workDir,index.remotion.root||'.');assert(root===path.resolve(workDir)||root.startsWith(path.resolve(workDir)+path.sep),'Remotion 根目录越界');await safeFile(root,index.remotion.entry);if(index.remotion.componentModule)await safeFile(root,index.remotion.componentModule);source={...index.remotion,root:path.relative(workDir,root)||'.'};storyboard.entry=source.entry;storyboard.compositionId=source.compositionId}
- if(index.preview)await safeFile(workDir,index.preview);
+ let preview:string|null=index.preview||null;
+ if(preview){
+  try{await safeFile(workDir,preview)}catch(error:any){
+   if(error?.code!=='ENOENT')throw error;
+   // `preview` is an optional index entry: the Skill may declare where its own
+   // render would go before the platform renders from the native source. A
+   // missing optional preview must not block collection when there is still a
+   // buildable Remotion project or timeline to render.
+   if(!source&&engine!=='timeline')throw new Error('索引的 preview 文件不存在，且没有可渲染的 Remotion 工程或时间轴：'+preview);
+   preview=null;
+  }
+ }
  const shotbookRelative=typeof index.shotbook==='string'?index.shotbook:(typeof storyboard.shotbook==='string'?storyboard.shotbook:null);
  if(shotbookRelative)await safeFile(workDir,shotbookRelative);
  if(storyboard.shotbook&&!shotbookRelative)throw new Error('storyboard 指向的 SHOTBOOK 不存在：'+storyboard.shotbook);
@@ -63,16 +75,8 @@ export class IndexedArtifactAdapter {
    motionSources[cardId]=relative;
   }
  }
- // Keep storyboard scene descriptions to one concise line: agents sometimes
- // append long analysis/self-check essays that pollute review UI and prompts.
- for(const scene of storyboard.scenes||[]){
-  if(typeof scene.design!=='string')continue;
-  const text=scene.design.replace(/\s+/g,' ').trim();
-  if(text.length>160){const first=text.split(/[。；;\n]/).map(part=>part.trim()).filter(Boolean)[0]||text;scene.design=first.length>160?first.slice(0,160).trimEnd()+'…':first}
-  else scene.design=text;
- }
- assert(index.preview||source||engine==='timeline','没有可播放预览、可构建的 Remotion 工程或时间轴');
- return {schemaVersion:1,artifacts,storyboard,source,preview:index.preview||null,timeline:timelineIndex,shotbook:shotbookRelative,motionSources,engine,workDir,stage};
+ assert(preview||source||engine==='timeline','没有可播放预览、可构建的 Remotion 工程或时间轴');
+ return {schemaVersion:1,artifacts,storyboard,source,preview,timeline:timelineIndex,shotbook:shotbookRelative,motionSources,engine,workDir,stage};
  }
  async validate(manifest:any){validateArtifact(manifest.storyboard,manifest.engine==='timeline'?'storyboard':manifest.stage);for(const item of manifest.artifacts)await safeFile(manifest.workDir,item.path);return manifest}
  async collect(workDir:string,stage:string){return this.validate(await this.normalize(await this.discover(workDir),{workDir,stage}))}

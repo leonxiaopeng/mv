@@ -25,10 +25,11 @@ export class BreakdownService{
  runCommand:any;
  running:Set<string>;
  records:Map<string,any>;
+ writes:Map<string,Promise<void>>;
  constructor({root,skillRoot,agents={},defaultAgent=null,runCommand=runProcess}:{root:string;skillRoot:string;agents?:Record<string,any>;defaultAgent?:string|null;runCommand?:any}){
   this.root=root;this.skillRoot=skillRoot;this.agents=agents;
   this.defaultAgent=defaultAgent||process.env.BREAKDOWN_AGENT||(agents.codex?'codex':Object.keys(agents)[0]||null);
-  this.runCommand=runCommand;this.running=new Set();this.records=new Map();
+  this.runCommand=runCommand;this.running=new Set();this.records=new Map();this.writes=new Map();
  }
  dirFor(id:string){return path.join(this.root,id)}
  recordFile(id:string){return path.join(this.dirFor(id),'breakdown.json')}
@@ -36,8 +37,16 @@ export class BreakdownService{
   record.updatedAt=new Date().toISOString();
   await mkdir(this.dirFor(record.id),{recursive:true});
   const file=this.recordFile(record.id),tmp=`${file}.${process.pid}.${randomUUID()}.tmp`;
-  await writeFile(tmp,JSON.stringify(record,null,2));
-  await rename(tmp,file);
+  // Serialize writes per record: log callbacks fire `save` without awaiting,
+  // and a later rename must not be overwritten by an older snapshot.
+  const previous=this.writes.get(record.id)||Promise.resolve();
+  const snapshot=JSON.stringify(record,null,2);
+  const write=previous.catch(()=>{}).then(async()=>{
+   await writeFile(tmp,snapshot);
+   await rename(tmp,file);
+  });
+  this.writes.set(record.id,write);
+  try{await write}finally{if(this.writes.get(record.id)===write)this.writes.delete(record.id)}
   this.records.set(record.id,record);
   return record;
  }
@@ -206,7 +215,10 @@ export class BreakdownService{
    let entries:any[]=[];try{entries=await readdir(folder,{withFileTypes:true})}catch{return}
    entries=entries.sort((a:any,b:any)=>a.name.localeCompare(b.name));
    for(const entry of entries){
-    if(entry.name.startsWith('.')||entry.name==='breakdown.json')continue;
+    // Record files are written through temporary `.tmp` siblings during save();
+    // the onLog callback can fire while `save` is mid-rename, so never stat
+    // those temp files as outputs.
+    if(entry.name.startsWith('.')||entry.name==='breakdown.json'||entry.name.endsWith('.tmp'))continue;
     const child=path.posix.join(relative,entry.name),full=path.join(folder,entry.name);
     if(entry.isDirectory()){await walk(child);continue}
     if(!entry.isFile())continue;

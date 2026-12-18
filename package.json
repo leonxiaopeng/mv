@@ -10,6 +10,7 @@
     "start": "node apps/server/src/index.ts",
     "typecheck": "node node_modules/typescript/bin/tsc --noEmit && node node_modules/typescript/bin/tsc -p apps/web/tsconfig.json --noEmit",
     "migrate": "node scripts/migrate.mjs",
+    "cleanup": "node scripts/cleanup-projects.mjs",
     "setup": "node scripts/link-runtime.mjs"
   },
   "engines": {
@@ -18,5 +19,9 @@
   "workspaces": [
     "apps/*",
     "packages/*"
-  ]
+  ],
+  "devDependencies": {
+    "esbuild": "^0.28.1",
+    "puppeteer-core": "^26.3.0"
+  }
 }

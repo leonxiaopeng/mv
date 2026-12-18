@@ -12,6 +12,11 @@ export interface PresetDefinition {
   optional?:string[];
   motionSkillId?:string;
   nativeEditor:'preferred'|'generic';
+  requiresReference?:boolean;
+  // External whole-film style library offered on the create page. Only the
+  // Table-VideoSOP presets declare it; Talkcraft and Shotcraft keep their own
+  // style systems and leave it null.
+  styleLibrary?:string|null;
   guidance:string[];
 }
 
@@ -25,6 +30,7 @@ export const presets:Record<string,PresetDefinition>={
     requires:['workflow','storyboard','motion_recipes','visual_design'],
     optional:['sound_design','native_editor','asset_guidance'],
     nativeEditor:'preferred',
+    styleLibrary:null,
     guidance:['优先使用 Talkcraft 原生制作规范与 SHOTBOOK 分镜','允许复用现成动效配方卡','优先复用 Talkcraft Workbench 做后期调整'],
   },
   'shotcraft-complete':{
@@ -32,11 +38,12 @@ export const presets:Record<string,PresetDefinition>={
     title:'Shotcraft 电影感产品视频',
     skillId:'video-shotcraft',
     experimental:false,
-    description:'使用 Shotcraft 的镜头配方卡、页面截图流程与 Ink Press 模板制作电影感产品视频。',
+    description:'使用 Shotcraft 的镜头配方卡、真实页面截图流程、声音设计与 Ink Press 模板制作电影感产品视频；成片后可在 Shotcraft 动效工作台手动微调。',
     requires:['workflow','visual_design','storyboard','asset_guidance','motion_recipes'],
-    optional:['sound_design'],
-    nativeEditor:'generic',
-    guidance:['优先读取 Shotcraft 的镜头卡与 Ink Press 模板','真实页面截图缺失时明确说明，不用模板演示图冒充素材','按 Skill 文档推进；关键选择需要用户拍板时用统一交互协议确认'],
+    optional:['sound_design','sound_sourcing','native_editor'],
+    nativeEditor:'preferred',
+    styleLibrary:null,
+    guidance:['优先读取 Shotcraft 的镜头卡与 Ink Press 模板','真实页面截图缺失时明确说明，不用模板演示图冒充素材','支持模板 / 自主自由创作两种整片模式；共同创作模式的逐级确认节点平台尚未支持，不要冒充已确认','声音设计优先使用 Skill 自带的 Freesound 选材工具（sfx-source.py）与 BGM 卡拍方法','成片审核后可在 Shotcraft 动效工作台手动微调并回传平台重新渲染'],
   },
   'table-sop-complete':{
     id:'table-sop-complete',
@@ -47,6 +54,7 @@ export const presets:Record<string,PresetDefinition>={
     requires:['workflow','visual_design','storyboard','asset_guidance'],
     optional:['motion_recipes','sound_design'],
     nativeEditor:'generic',
+    styleLibrary:'lemo-opuscar',
     guidance:['使用 SOP、DESIGN.md 与文字镜头剧本规则','由 Agent 自行生成 Remotion 动画','不强制依赖 Talkcraft，使用通用预览与审核'],
   },
   'table-sop-talkcraft-motion':{
@@ -59,7 +67,21 @@ export const presets:Record<string,PresetDefinition>={
     optional:['asset_guidance','sound_design'],
     motionSkillId:'video-talkcraft',
     nativeEditor:'generic',
+    styleLibrary:'lemo-opuscar',
     guidance:['规划与 DESIGN 由 Table-VideoSOP 负责','动效可参考 Talkcraft 配方卡，但必须先通过兼容性检查','仍由 Agent 用 Remotion 实现，不启动 Workbench'],
+  },
+  'chaipian-remake':{
+    id:'chaipian-remake',
+    title:'拆片复刻 · 用我的素材复刻拆片结构',
+    skillId:'video-talkcraft',
+    experimental:true,
+    description:'选一次已完成的拆片（chaipian）作为参考，上传自己的口播/音频、字幕、图片与视频素材，按参考的镜头结构、节奏和画面做法生成新片；成片审核后可在工作台继续修改。',
+    requires:['workflow','storyboard','motion_recipes','visual_design'],
+    optional:['sound_design','native_editor','asset_guidance'],
+    nativeEditor:'preferred',
+    styleLibrary:null,
+    requiresReference:true,
+    guidance:['先读拆片成果：拍摄结构、关系摆法、字处理和节奏按参考复刻，口播、文字、角色、画面和声音全部换成用户自己的','用户的口播音频与字幕是新的口播事实来源，参考口播只用来理解画面做法','以共享时间轴引擎交审（storyboard.json + timeline.json），动效只用公共组件并填写参数，缺合适组件写候选而不是新建','成片审核后在工作台继续修改'],
   },
 };
 

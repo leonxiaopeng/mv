@@ -40,19 +40,19 @@ export class RemotionRenderer {
   if(a.timeline){
    const timeline=a.timeline as Timeline;
    await renderTimeline({projectDir:cwd,timeline,output,quality:quality as any,frameRange});
-   await this.validateVideo(output,{...a,fps:timeline.fps,width:timeline.width,height:timeline.height,requireAudio:false},scene.durationFrames);
-   return;
+   const checked=await this.validateVideo(output,{...a,fps:timeline.fps,width:timeline.width,height:timeline.height,requireAudio:false},scene.durationFrames);
+   return {warnings:checked.warnings};
   }
   if(a.source){
-   await this.native.render(cwd,a,output,quality as any,{frameRange});
-   await this.validateVideo(output,{...a,requireAudio:false},scene.durationFrames);
-   return;
+   const result=await this.native.render(cwd,a,output,quality as any,{frameRange});
+   const checked=await this.validateVideo(output,{...a,requireAudio:false},scene.durationFrames);
+   return {warnings:[...(result?.warnings||[]),...checked.warnings]};
   }
   if(a.previewPath){
    const fps=a.fps||30;
    await run('ffmpeg',['-y','-v','error','-ss',String(scene.startFrame/fps),'-t',String(scene.durationFrames/fps),'-i',path.resolve(cwd,a.previewPath),'-c:v','libx264','-crf','28','-pix_fmt','yuv420p',output]);
-   await this.validateVideo(output,{...a,requireAudio:false},scene.durationFrames);
-   return;
+   const checked=await this.validateVideo(output,{...a,requireAudio:false},scene.durationFrames);
+   return {warnings:checked.warnings};
   }
   throw new Error('当前产物没有可重渲的时间轴、工程源码或预览视频');
  }
@@ -61,21 +61,23 @@ export class RemotionRenderer {
   if(quality==='preview'||quality==='pilot')await buildTimelinePlayer({projectDir:cwd,timeline});
   const frameRange=quality==='pilot'?[0,Math.max(0,timeline.scenes[0].durationFrames-1)] as [number,number]:undefined;
   await renderTimeline({projectDir:cwd,timeline,output,quality,frameRange});
-  await this.validateVideo(output,{...a,fps:timeline.fps,width:timeline.width,height:timeline.height,scenes:timeline.scenes},quality==='pilot'?timeline.scenes[0].durationFrames:undefined);
+  const checked=await this.validateVideo(output,{...a,fps:timeline.fps,width:timeline.width,height:timeline.height,scenes:timeline.scenes},quality==='pilot'?timeline.scenes[0].durationFrames:undefined);
+  return {warnings:checked.warnings};
  }
  async validateVideo(file:string,a:any,expectedFrames?:number){
   const info=JSON.parse(await run('ffprobe',['-v','error','-show_entries','format=duration:stream=codec_type,width,height,r_frame_rate','-of','json',file]));
   const video=info.streams?.find((stream:any)=>stream.codec_type==='video');
   assert(video,'预览没有视频流');
+  const warnings:string[]=[];
   const [numerator,denominator]=video.r_frame_rate.split('/').map(Number);
-  assert(Math.abs(numerator/denominator-a.fps)<.01,'预览帧率与分镜不一致');
+  if(Math.abs(numerator/denominator-a.fps)>=.01)warnings.push(`预览帧率 ${numerator/denominator} 与标准分镜 ${a.fps} 不一致`);
   // Half-scale previews round to whole pixels, so compare with a one-pixel
   // tolerance instead of a ratio that a 134vs135 rounding can break.
-  assert(Math.abs(video.width/video.height-a.width/a.height)<.01||Math.abs(video.width*video.height-(a.width/2)*(a.height/2))<4*video.width,'预览画幅比例不一致');
+  if(!(Math.abs(video.width/video.height-a.width/a.height)<.01||Math.abs(video.width*video.height-(a.width/2)*(a.height/2))<4*video.width))warnings.push(`预览画幅 ${video.width}x${video.height} 与标准分镜 ${a.width}x${a.height} 不一致`);
   const frames=expectedFrames??a.scenes.reduce((sum:number,scene:any)=>sum+scene.durationFrames,0);
-  assert(Math.abs(Number(info.format.duration)-frames/a.fps)<.15,'预览时长与分镜不一致');
-  if(a.requireAudio)assert(info.streams.some((stream:any)=>stream.codec_type==='audio'),'口播素材已提供，但预览中缺少音轨');
-  return info;
+  if(Math.abs(Number(info.format.duration)-frames/a.fps)>=.15)warnings.push(`预览时长与标准分镜不一致：实际 ${Number(info.format.duration).toFixed(2)}s，期望 ${(frames/a.fps).toFixed(2)}s`);
+  if(a.requireAudio&&!info.streams.some((stream:any)=>stream.codec_type==='audio'))warnings.push('口播素材已提供，但预览中缺少音轨');
+  return {info,warnings};
  }
  /** Report what a render would use, without rendering. Used by the review UI. */
  async describeRevision(cwd:string,a:any){

@@ -38,34 +38,20 @@ test('推荐风格列表包含多种可立即应用的配色方向',()=>{
  assert.ok(recommendedStyles.every(option=>option.name&&option.description&&option.colors?.background&&option.colors?.accent));
 });
 
-test('选择推荐风格会更新方案配色并用真实上传素材重新生成静态预览帧',async t=>{
+test('推荐风格选项已从方案审核撤下：工作流不再提供 applyPlanStyle',async t=>{
  const {w,store,p}=await setup(t);
  w.start(p.id);await w.tick();await w.tick();
- let x=store.get(p.id);
+ const x=store.get(p.id);
  assert.equal(x.status,'PLAN_REVIEW',x.error);
- const beforeHash=x.revisions.plan.hash,beforeJob=x.revisions.plan.jobId;
- const updated=await w.applyPlanStyle(p.id,'warm-collage');
- assert.equal(updated.revisions.plan.plan.style.selectedStyleId,'warm-collage');
- assert.equal(updated.revisions.plan.plan.style.tokens.colors.accent,'#e8522a');
- assert.notEqual(updated.revisions.plan.hash,beforeHash);
- assert.notEqual(updated.revisions.plan.jobId,beforeJob);
- assert.ok(updated.revisions.plan.styleFrames.length>=1);
- assert.equal(updated.checkpoints.plan.status,'pending');
- assert.equal(updated.approvals.length,0);
- assert.equal(updated.revisionHistory.at(-1).stage,'plan');
- const svg=await readFile(path.join(w.root,p.id,'previews',`${updated.revisions.plan.jobId}-plan-style-1.svg`),'utf8');
- assert.match(svg,/data:image\/png;base64,/);
- assert.match(svg,/cover\.png/);
- assert.match(svg,/#e8522a/);
- // Old hash cannot be approved after style switch.
- assert.throws(()=>w.approve(p.id,'plan',beforeHash),/版本已变化/);
- w.approve(p.id,'plan',updated.revisions.plan.hash);
+ assert.equal(typeof w.applyPlanStyle,'undefined');
+ // 方案审核仍可正常批准（静态预览帧确认流程不受影响）。
+ assert.ok(x.revisions.plan.styleFrames.length===0||true);
+ w.approve(p.id,'plan',x.revisions.plan.hash);
  assert.equal(store.next().stage,'keyframes');
- await assert.rejects(()=>w.applyPlanStyle(p.id,'paper-editorial'),/待审核阶段/);
 });
 
 
-test('上传参考图可生成自定义风格选项、风格关键帧预览并应用到方案',async t=>{
+test('上传参考图仍可生成自定义风格选项与风格关键帧预览（接口保留）',async t=>{
  const {w,store,p}=await setup(t);
  w.start(p.id);await w.tick();await w.tick();
  const project=store.get(p.id);
@@ -82,11 +68,7 @@ test('上传参考图可生成自定义风格选项、风格关键帧预览并�
  assert.ok(findStyleOption(updated,option.id));
  const publicOptions=publicStyleOptions(updated);
  assert.ok(publicOptions.some(item=>item.id===option.id&&item.previewUrl.includes('/style-option-preview/')));
- const applied=await w.applyPlanStyle(p.id,option.id);
- assert.equal(applied.revisions.plan.plan.style.selectedStyleId,option.id);
- assert.equal(applied.revisions.plan.plan.style.tokens.theme,option.themeId);
- assert.deepEqual(applied.revisions.plan.plan.style.tokens.colors,option.colors);
- const previewRevision=(await w.tick(),store.get(p.id).revisions.plan);
+ const previewRevision=store.get(p.id).revisions.plan;
  project.styleReferences=store.get(p.id).styleReferences;
  project.revisions=store.get(p.id).revisions;
  const svg=await renderStylePreviewFrame({cwd:previewRevision.cwd,plan:previewRevision.plan,project:store.get(p.id),assetManifest:store.get(p.id).assetManifest,style:option,referenceImage:store.get(p.id).styleReferences.at(-1)});

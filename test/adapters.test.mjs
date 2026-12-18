@@ -13,23 +13,22 @@ import {codexSandboxProfile,prepareCodexHome,minimalCodexConfig} from '../apps/s
 import {sandboxProfile} from '../apps/server/src/agents/sandbox.ts';
 const spec={id:'fixture-skill',env:'FIXTURE_SKILL_PATH',candidates:['/nonexistent/skill'],required:['SKILL.md','references/rules.md'],intro:'测试 Skill'};
 async function fixture(t){const root=await mkdtemp(path.join(os.tmpdir(),'skill-'));t.after(()=>rm(root,{recursive:true,force:true}));await mkdir(path.join(root,'references'),{recursive:true});await writeFile(path.join(root,'SKILL.md'),'# skill');await writeFile(path.join(root,'references/rules.md'),'# rules');return root}
-test('原生 Skill 适配器定位真实目录并生成阶段任务',async t=>{const root=await fixture(t);const adapter=new NativeSkillAdapter(spec,{root});const check=await adapter.check();assert.equal(check.path,root);assert.deepEqual(check.stages,['plan','keyframes','storyboard','production']);assert.deepEqual(await adapter.readDirs(),[root]);const prompt=await adapter.prepareTask({id:'j1',stage:'production',brief:'说明',assets:['a.wav'],approvedStoryboard:{scenes:[]}});assert.match(prompt,/references\/rules\.md|SKILL\.md/);assert.match(prompt,/一次完成整片所有镜头/);assert.match(prompt,/approved-storyboard\.json|已批准分镜/);assert.match(prompt,/禁止：安装或更新依赖/);assert.match(prompt,/creative-plan\.json/);assert.match(prompt,/统一交互协议/);const repairPrompt=await adapter.prepareTask({id:'j2',stage:'production',sceneId:'s1',brief:'说明',assets:['a.wav'],approvedStoryboard:{scenes:[]}});assert.match(repairPrompt,/单镜返修/);assert.match(repairPrompt,/其他镜头/);const artifact={schemaVersion:1,fps:30,width:1920,height:1080,entry:'src/index.tsx',compositionId:'Video',scenes:[{id:'s1',startFrame:0,durationFrames:30,narration:'',design:'',assets:[],implementation:{engine:'remotion',componentId:'S1'}}]};assert.equal(adapter.validateOutput(artifact,'production'),artifact)});
-test('任务提示不内嵌完整素材清单，并要求快速产出关键帧',async t=>{
+test('原生 Skill 适配器定位真实目录并生成阶段任务',async t=>{const root=await fixture(t);const adapter=new NativeSkillAdapter(spec,{root});const check=await adapter.check();assert.equal(check.path,root);assert.deepEqual(check.stages,['plan','keyframes','storyboard','production']);assert.deepEqual(await adapter.readDirs(),[root]);const prompt=await adapter.prepareTask({id:'j1',stage:'production',brief:'说明',assets:['a.wav'],approvedStoryboard:{scenes:[]}});assert.match(prompt,/references\/rules\.md|SKILL\.md/);assert.match(prompt,/一次完成整片所有镜头/);assert.match(prompt,/approved-storyboard\.json|已批准分镜/);assert.match(prompt,/禁止安装或更新依赖/);assert.match(prompt,/creative-plan\.json/);assert.match(prompt,/统一交互协议/);const repairPrompt=await adapter.prepareTask({id:'j2',stage:'production',sceneId:'s1',brief:'说明',assets:['a.wav'],approvedStoryboard:{scenes:[]}});assert.match(repairPrompt,/单镜返修/);assert.match(repairPrompt,/其他镜头/);const artifact={schemaVersion:1,fps:30,width:1920,height:1080,entry:'src/index.tsx',compositionId:'Video',scenes:[{id:'s1',startFrame:0,durationFrames:30,narration:'',design:'',assets:[],implementation:{engine:'remotion',componentId:'S1'}}]};assert.equal(adapter.validateOutput(artifact,'production'),artifact)});
+test('任务提示不内嵌完整素材清单，也不再用平台预算覆盖 Skill 流程',async t=>{
  const root=await fixture(t);const adapter=new NativeSkillAdapter(spec,{root});
  const prompt=await adapter.prepareTask({id:'j1',stage:'plan',brief:'说明',assets:['a.wav'],analysis:{marker:'SHOULD_NOT_EMBED'},assetManifest:{marker:'SHOULD_NOT_EMBED'},conversation:[{role:'user',text:'SHOULD_NOT_EMBED'}]});
  assert.ok(!prompt.includes('SHOULD_NOT_EMBED'));
- assert.match(prompt,/尽快/);
- assert.match(prompt,/确认关键帧/);
+ assert.match(prompt,/按 Skill 的 SKILL\.md/);
  assert.match(prompt,/不需要逐文件写识别声明/);
- assert.match(prompt,/真实上传素材/);
  assert.match(prompt,/assetNotes/);
- assert.match(prompt,/快速创作预演草稿/);
- assert.match(prompt,/不要生成任何 style-frames/);
- assert.match(prompt,/工具预算/);
- assert.match(prompt,/素材多样性自检/);
+ assert.match(prompt,/creative-plan\.json/);
+ assert.match(prompt,/语义段落/);
  assert.match(prompt,/视频文件/);
+ assert.doesNotMatch(prompt,/快速创作预演草稿/);
+ assert.doesNotMatch(prompt,/工具预算/);
+ assert.doesNotMatch(prompt,/素材多样性自检/);
 });
-test('关键帧阶段提示禁止触碰 Remotion，首镜阶段要求读取压缩缩略图',async t=>{
+test('关键帧阶段提示禁止触碰 Remotion，首镜阶段保留 Skill 流程与缩略图提示',async t=>{
  const root=await fixture(t);const adapter=new NativeSkillAdapter(spec,{root});
  const keyframes=await adapter.prepareTask({id:'j-key',stage:'keyframes',brief:'说明',assets:['a.wav']});
  assert.match(keyframes,/不要写任何 TSX\/JSX\/Remotion/);
@@ -37,10 +36,10 @@ test('关键帧阶段提示禁止触碰 Remotion，首镜阶段要求读取压�
  assert.match(keyframes,/storyboard\.json/);
  assert.match(keyframes,/asset-manifest\.json/);
  assert.match(keyframes,/不要把同一套背景/);
- assert.match(keyframes,/视频关键帧/);
- assert.match(keyframes,/纯 MG/);
+ assert.match(keyframes,/按所选 Skill 的 SKILL\.md 与规则/);
  const pilot=await adapter.prepareTask({id:'j-shot',stage:'storyboard',brief:'说明',assets:['a.wav']});
- assert.match(pilot,/首镜实现阶段/);
+ assert.match(pilot,/首镜实现/);
+ assert.match(pilot,/按所选 Skill 的流程/);
  assert.match(pilot,/approved-storyboard\.json/);
  assert.match(pilot,/\.thumb\.jpg/);
 });
@@ -149,7 +148,9 @@ test('Talkcraft 阶段任务要求原生 Remotion、SHOTBOOK 与真实卡片来�
  assert.match(key,/SHOTBOOK/);
  assert.match(key,/shotbook\.md/);
  assert.match(key,/cards-index\.json/);
- assert.match(key,/不要读取卡片源码 tsx/);
+ assert.doesNotMatch(key,/不要读取卡片源码/);
+ assert.match(key,/可按 Skill 规范读取对应卡片源码/);
+ assert.doesNotMatch(key,/不要一次读完整库/);
  const shot=await adapter.prepareTask({id:'s',stage:'storyboard',brief:'说明',assets:[]});
  assert.match(shot,/原生 Remotion 工程/);
  assert.match(shot,/平台.*自动接入并打开|自动接入并打开/);
@@ -162,4 +163,12 @@ test('Talkcraft 阶段任务要求原生 Remotion、SHOTBOOK 与真实卡片来�
  const prod=await adapter.prepareTask({id:'r',stage:'production',brief:'说明',assets:[]});
  assert.match(prod,/motionSources/);
  assert.match(prod,/平台时间轴组件名/);
+});
+
+test('Codex 默认模型如实读取 ~/.codex/config.toml，无法读取时回退 CLI 默认',async t=>{
+ const {readCodexDefaultModel}=await import('../apps/server/src/agents/codex-runner.ts');
+ const root=await mkdtemp(path.join(os.tmpdir(),'codex-model-'));t.after(()=>rm(root,{recursive:true,force:true}));
+ assert.deepEqual(await readCodexDefaultModel(root),{model:null,source:'cli-default'});
+ await writeFile(path.join(root,'config.toml'),'model = "gpt-5.6-luna"\nmodel_reasoning_effort = "medium"\n[profiles.x]\nmodel = "ignored"\n');
+ assert.deepEqual(await readCodexDefaultModel(root),{model:'gpt-5.6-luna',source:'~/.codex/config.toml'});
 });

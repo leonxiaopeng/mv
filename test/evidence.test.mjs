@@ -46,8 +46,15 @@ test('Skill 依据必须真实存在；缺少读取记录时明确标注未记�
  const root=await mkdtemp(path.join(os.tmpdir(),'evidence-'));t.after(()=>rm(root,{recursive:true,force:true}));
  await mkdir(path.join(root,'references'),{recursive:true});await writeFile(path.join(root,'references','cinematography.md'),'#');
  assert.deepEqual(verifySkillSources({claimed:['references/cinematography.md'],roots:[root]}),{existence:'passed',readEvidence:'未记录（该执行器不提供读取记录）'});
- assert.throws(()=>verifySkillSources({claimed:['references/missing.md'],roots:[root]}),/不存在/);
+ const missing=verifySkillSources({claimed:['references/missing.md'],roots:[root]});
+ assert.equal(missing.existence,'warning');
+ assert.match(missing.readEvidence,/不存在|未在本地找到/);
  const observed=[path.join(root,'references','cinematography.md')];
  assert.match(verifySkillSources({claimed:['references/cinematography.md'],observed,roots:[root]}).readEvidence,/1 项/);
  assert.match(verifySkillSources({claimed:['references/cinematography.md'],observed:['/elsewhere/SKILL.md'],roots:[root]}).readEvidence,/未能核实 1 项读取/);
+ // 平台注入到任务工作目录的文件不是 Skill 资源；Agent 误写进 skillSources 时按任务目录真实文件接受。
+ const workdir=path.join(root,'workdir');await mkdir(workdir,{recursive:true});await writeFile(path.join(workdir,'motion-registry.json'),'{}');
+ assert.equal(verifySkillSources({claimed:['/skills/table-video/motion-registry.json'],roots:[root,workdir]}).existence,'passed');
+ const missingSkill=verifySkillSources({claimed:['/skills/table-video/missing.json'],roots:[root,workdir]});
+ assert.equal(missingSkill.existence,'warning');
 });

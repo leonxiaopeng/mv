@@ -89,7 +89,7 @@ export function ProjectProgress({project:p}:{project:any}){
   {currentJob&&<div className={`current-job ${currentJob.status}`} role="status">
    <div className="current-job-line">
     <span className="pulse-dot" aria-hidden="true"/>
-    <strong>{p.skillWorkflow?.phases?.find((phase:any)=>phase.platform===currentJob.stage)?.title||jobStageLabels[currentJob.stage]||currentJob.stage}</strong>
+    <strong>{currentJob.stage==='export'&&!p.skillWorkflow?.phases?.some((phase:any)=>phase.platform==='export')?jobStageLabels.export:p.skillWorkflow?.phases?.find((phase:any)=>phase.platform===currentJob.stage)?.title||jobStageLabels[currentJob.stage]||currentJob.stage}</strong>
     <span className={`job-pill ${currentJob.status}`}>{jobStatusLabels[currentJob.status]||currentJob.status}</span>
     {currentJob.sceneId&&<span className="muted">镜头 {currentJob.sceneId}</span>}
     {currentJob.createdAt&&<span className="job-elapsed">{currentJob.status==='running'||currentJob.status==='waiting'?`已用 ${Math.floor(Math.max(0,now-new Date(currentJob.createdAt).getTime())/1000/60)}:${String(Math.floor(Math.max(0,now-new Date(currentJob.createdAt).getTime())/1000)%60).padStart(2,'0')}`:`耗时 ${currentJob.finishedAt?(()=>{const seconds=Math.max(0,(new Date(currentJob.finishedAt).getTime()-new Date(currentJob.createdAt).getTime())/1000);return `${Math.floor(seconds/60)}:${String(Math.floor(seconds%60)).padStart(2,'0')}`})():'—'}`}</span>}

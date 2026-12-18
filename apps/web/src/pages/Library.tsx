@@ -1,17 +1,21 @@
 import React,{useEffect,useState} from 'react';
 import {api} from '../api/client';
 
-const kindLabels:Record<string,string>={image:'图片',video:'视频',audio:'音频',music:'音乐',sfx:'音效',motion:'动效',document:'文档',other:'其他'};
+const kindLabels:Record<string,string>={image:'图片',video:'视频',audio:'音频',music:'音乐',sfx:'音效',font:'字体',motion:'动效',document:'文档',other:'其他'};
 const statusLabels:Record<string,string>={candidate:'待审核',approved:'已入库',rejected:'已拒绝'};
 const originLabels:Record<string,string>={generated:'任务生成',upload:'用户上传',provider:'素材检索',manual:'手动补充'};
-const tabs=[['','全部'],['image','图片'],['video','视频'],['audio','音频'],['document','文档']] as const;
+const tabs=[['','全部'],['image','图片'],['video','视频'],['audio','音频'],['font','字体'],['document','文档']] as const;
 
 const formatSize=(bytes:number)=>{if(!Number.isFinite(bytes))return '—';if(bytes<1024)return `${bytes} B`;if(bytes<1024*1024)return `${(bytes/1024).toFixed(1)} KB`;if(bytes<1024*1024*1024)return `${(bytes/1024/1024).toFixed(1)} MB`;return `${(bytes/1024/1024/1024).toFixed(2)} GB`};
 const formatDuration=(seconds:number)=>{if(!Number.isFinite(seconds))return '';const whole=Math.round(seconds);return `${Math.floor(whole/60)}:${String(whole%60).padStart(2,'0')}`};
 
 function AssetPreview({asset,large=false}:{asset:any;large?:boolean}){
  const src=`/api/library/${asset.id}/file`;
- if(asset.kind==='image')return <img className={large?'library-preview-large':''} src={src} alt={asset.title}/>;
+ if(asset.kind==='font')return <div className="library-font-sample" style={{fontFamily:`"${asset.metadata?.family||'sans-serif'}"`}}>Aa 字体样张 123</div>;
+ if(asset.kind==='image'){
+  if(!large&&asset.thumbnail)return <img src={`/api/library/${asset.id}/thumb`} alt={asset.title} loading="lazy"/>;
+  return <img className={large?'library-preview-large':''} src={src} alt={asset.title}/>;
+ }
  if(asset.kind==='video')return <video className={large?'library-preview-large':''} src={src} controls preload="metadata"/>;
  if(['audio','music','sfx'].includes(asset.kind))return <div className={`library-audio ${large?'large':''}`}><div className="library-audio-icon">{asset.kind==='sfx'?'✦':asset.kind==='music'?'♫':'◉'}</div><audio src={src} controls preload="metadata"/></div>;
  return <div className="library-icon-fallback">{asset.kind==='document'?'▤':asset.kind==='motion'?'◈':'▣'}</div>;
@@ -22,6 +26,12 @@ export function LibraryPage({onError}:{onError:(e:any)=>void}){
  const [kind,setKind]=useState(''),[status,setStatus]=useState(''),[query,setQuery]=useState('');
  const [loading,setLoading]=useState(true),[selected,setSelected]=useState<any>(null);
  const [edit,setEdit]=useState<any>({title:'',description:'',tags:''}),[busy,setBusy]=useState(false);
+ const [copyProject,setCopyProject]=useState(''),[projects,setProjects]=useState<any[]>([]),[exportResult,setExportResult]=useState<any>(null);
+ useEffect(()=>{api('/api/projects').then((list:any)=>setProjects(Array.isArray(list)?list:[])).catch(()=>{})},[]);
+ const copyToProject=async()=>{
+  if(!selected||!copyProject)return;setBusy(true);
+  try{const result=await api(`/api/library/${selected.id}/export`,{projectId:copyProject});setExportResult(result);await load()}catch(e){onError(e)}finally{setBusy(false)}
+ };
  const load=async()=>{
   setLoading(true);
   try{
@@ -49,7 +59,7 @@ export function LibraryPage({onError}:{onError:(e:any)=>void}){
  };
  return <div className="library-page">
   <div className="analysis-head library-head">
-   <div><span className="eyebrow">ASSET LIBRARY</span><h2>素材库</h2><p className="muted">持续积累 AI 生成的图片、视频、音乐与音效。新入库素材先进入“待审核”，通过后才会被后续项目复用。</p></div>
+   <div><span className="eyebrow">ASSET LIBRARY</span><h2>素材库</h2><p className="muted">持续积累每个项目创作过程中检索、下载和生成的图片/logo、视频、音乐、音效与字体。新入库素材先进入“待审核”，后续任务会自动读取公共素材库索引优先复用，可在此审核或复制到项目。</p></div>
    <div className="library-total"><strong>{counts.total||0}</strong><span>个素材</span></div>
   </div>
   <div className="library-stats">
@@ -79,7 +89,7 @@ export function LibraryPage({onError}:{onError:(e:any)=>void}){
        <strong title={asset.title}>{asset.title}</strong>
        <small>{formatSize(asset.size)}{asset.durationSeconds?` · ${formatDuration(asset.durationSeconds)}`:''}{asset.width&&asset.height?` · ${asset.width}×${asset.height}`:''}</small>
        {asset.tags?.length?<div className="library-tags">{asset.tags.slice(0,3).map((tag:string)=><span key={tag}>{tag}</span>)}</div>:null}
-       <small className="library-source">{asset.sources?.[0]?.projectTitle||asset.sources?.[0]?.origin||'未知来源'}</small>
+       <small className="library-source">{asset.provenance?.provider||asset.sources?.[0]?.provider||asset.sources?.[0]?.projectTitle||asset.sources?.[0]?.origin||'未知来源'}</small>
       </div>
      </button>)}</div>
     :<div className="panel library-empty"><span className="library-empty-icon">◈</span><h3>素材库还是空的</h3><p className="muted">项目完成分镜或制作任务后，任务工作目录里新生成的图片、视频、音乐、音效会自动作为“待审核”素材进入这里。同一文件会按内容哈希自动去重。</p></div>}
@@ -104,9 +114,20 @@ export function LibraryPage({onError}:{onError:(e:any)=>void}){
      <details open><summary>来源与元信息</summary>
       <p className="muted">SHA-256：{selected.sha256?.slice(0,16)}…</p>
       <p className="muted">授权：{selected.license?.note||selected.license?.status||'未知'}</p>
+      {selected.css&&<p className="muted">字体 CSS：<code style={{wordBreak:'break-all'}}>{selected.css}</code></p>}
+      {selected.provenance&&<p className="muted">原始来源：{[selected.provenance.provider,selected.provenance.sourceUrl||selected.provenance.pageUrl].filter(Boolean).join(' · ')}</p>}
+      {selected.quality?.best&&selected.quality.best.id!==selected.id&&<p className="muted">更高质量版本已存在：{selected.quality.best.title}（{selected.quality.best.mime}）</p>}
       {selected.metadata?.codec&&<p className="muted">编码：{selected.metadata.codec}{selected.metadata.sampleRate?` · ${selected.metadata.sampleRate}Hz`:''}{selected.metadata.channels?` · ${selected.metadata.channels}声道`:''}</p>}
       {(selected.sources||[]).map((source:any,index:number)=><p key={index} className="library-provenance"><strong>{originLabels[source.origin]||source.origin}</strong> · {source.projectTitle||source.projectId||'—'} {source.stage?`· ${source.stage}`:''} {source.sceneId?`· ${source.sceneId}`:''}<br/><small className="muted">{source.relativePath||''}{source.skillId?` · ${source.skillId}`:''}{source.agentId?` · ${source.agentId}`:''}</small></p>)}
      </details>
+     <div style={{display:'flex',gap:8,alignItems:'center',marginTop:8,flexWrap:'wrap'}}>
+      <select aria-label="选择项目" value={copyProject} onChange={e=>{setCopyProject(e.target.value);setExportResult(null)}}>
+       <option value="">选择项目…</option>
+       {projects.map((project:any)=><option key={project.id} value={project.id}>{project.title||project.id}</option>)}
+      </select>
+      <button disabled={busy||!copyProject} onClick={copyToProject}>复用到此项目</button>
+     </div>
+     {exportResult&&<p className="muted">已复制到：{exportResult.asset?.relativePath}</p>}
      <button className="link library-delete" onClick={remove} disabled={busy}>从素材库删除</button>
     </section>:<section className="panel library-detail-empty"><span className="eyebrow">DETAIL</span><h3>选择一个素材</h3><p className="muted">点击左侧卡片查看预览、来源与元信息，可以审核通过、拒绝或修改标签。</p></section>}
    </aside>

@@ -93,3 +93,33 @@ test('删除项目只清理项目工作区，不删除用户上传的源目录',
  assert.equal(await readFile(audio,'utf8'),'real-voice-bytes');
  await access(uploadDir);
 });
+
+test('同一素材文件夹允许创建多个项目并分配独立项目目录',async t=>{
+ const {w,store,p}=await setup(t);
+ const second=w.create({title:'second',brief:'second',sourceFolder:'video-001',assets:p.assets,config:p.config});
+ assert.notEqual(w.projectDirFor(second),w.projectDirFor(p));
+ assert.equal(path.basename(w.projectDirFor(p)),'video-001');
+ assert.equal(path.basename(w.projectDirFor(second)),'video-001-2');
+ store.save(p);store.save(second);
+ const third=w.create({title:'third',brief:'third',sourceFolder:'video-001',assets:p.assets,config:p.config});
+ assert.equal(path.basename(w.projectDirFor(third)),'video-001-3');
+});
+
+test('迁移旧项目时保留已分配的 workspaceFolder 并为老项目补齐目录名',async t=>{
+ const {w,store,p}=await setup(t);
+ const second=w.create({title:'second',brief:'second',sourceFolder:'video-001',assets:p.assets,config:p.config});
+ const legacy=store.get(second.id);
+ delete legacy.workspaceFolder;
+ legacy.id='legacy-project';
+ legacy.title='旧项目';
+ store.save(legacy);
+ const secondDir=w.projectDirFor(second);
+ await mkdir(secondDir,{recursive:true});
+ await mkdir(path.join(w.root,'legacy-project'),{recursive:true});
+ await writeFile(path.join(w.root,'legacy-project','marker.txt'),'legacy');
+ await w.migrateProjectDirectories();
+ const migrated=store.get('legacy-project');
+ assert.equal(w.projectDirFor(second),secondDir);
+ assert.equal(migrated.workspace.path,path.join(w.root,'video-001'));
+ assert.equal(await readFile(path.join(w.root,'video-001','marker.txt'),'utf8'),'legacy');
+});

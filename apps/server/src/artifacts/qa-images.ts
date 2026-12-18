@@ -4,7 +4,7 @@ import path from 'node:path';
 import {run} from '../agents/process.ts';
 
 const rasterExts=new Set(['.png','.jpg','.jpeg','.webp']);
-const skippedDirs=new Set(['node_modules','.git','public','keyframes','design-keyframes','.studio-render','.studio-thumbs','player']);
+const skippedDirs=new Set(['node_modules','.git','public','keyframes','design-keyframes','skills_producer','ai_runtime','.studio-render','.studio-thumbs','player']);
 
 /** QA stills are verification images, not deliverable assets. Only compress
  *  images in QA/stills directories so user material and final design frames
@@ -13,7 +13,7 @@ export function isQaImagePath(relative:string){
  const normalized=relative.replace(/\\/g,'/').replace(/^\.?\//,'');
  if(!rasterExts.has(path.extname(normalized).toLowerCase()))return false;
  const segments=normalized.split('/').slice(0,-1).map(part=>part.toLowerCase());
- if(segments.some(part=>['public','assets','keyframes','design-keyframes','node_modules'].includes(part)))return false;
+ if(segments.some(part=>['public','assets','keyframes','design-keyframes','node_modules','skills_producer','ai_runtime'].includes(part)))return false;
  return segments.some(part=>part==='qa'||part==='stills'||part==='.qa');
 }
 

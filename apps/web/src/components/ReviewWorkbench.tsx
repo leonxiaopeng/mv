@@ -6,6 +6,7 @@ type Shape={type:Tool;points:{x:number;y:number}[]};
 const TOOLS:[Tool,string][]=[['ellipse','1 椭圆圈'],['arrow','2 箭头'],['rect','3 矩形'],['pen','4 自由笔']];
 const SPEEDS=[0.5,1,1.5];
 const DISPLAY_STATUS:Record<string,string>={待处理:'待改',再改:'待改',失败:'待改',改中:'改中',待看:'待看',通过:'通过'};
+const REVIEW_AGENT_NAMES:Record<string,string>={codex:'Codex',claude:'Claude'};
 const clamp=(value:number,min:number,max:number)=>Math.min(max,Math.max(min,value));
 const fmt=(seconds:number)=>{const safe=Number.isFinite(seconds)?Math.max(0,seconds):0;return `${String(Math.floor(safe/60)).padStart(2,'0')}:${(safe%60).toFixed(3).padStart(6,'0')}`};
 const mediaUrl=(projectId:string,file:string)=>`/review-media/${projectId}/${file.split('/').map(encodeURIComponent).join('/')}`;
@@ -50,7 +51,7 @@ export function ReviewWorkbench({project,revision,stage,stageLabel,action,histor
  const versions=(project.review?.versions?.[scene.id]||[]).filter((version:any)=>version.status!=='已回退');
  const currentVersionId=project.review?.currentVersions?.[scene.id]||versions.at(-1)?.id||'base';
  const fullPreviewUrl=`/media/${project.id}/${revision.jobId}?v=${encodeURIComponent(revision.previewRefreshedAt||revision.jobId||'')}`;
- const entries:any[]=[{id:'base',label:'原始',file:null,videoUrl:fullPreviewUrl,source:'全片预览'},...versions.map((version:any)=>({id:version.id,label:version.id,file:version.file,videoUrl:mediaUrl(project.id,version.file),source:version.noteId||''}))];
+ const entries:any[]=[{id:'base',label:'原始',file:null,videoUrl:fullPreviewUrl,source:'全片预览'},...versions.map((version:any,index:number)=>({id:version.id,label:`v${version.version||index+1}`,file:version.file,videoUrl:mediaUrl(project.id,version.file),source:version.noteId||''}))];
  const [selectedVersion,setSelectedVersion]=useState(currentVersionId);
  const prevCurrentVersion=useRef(currentVersionId);
  const currentIndex=Math.max(0,entries.findIndex((entry:any)=>entry.id===selectedVersion));
@@ -61,11 +62,18 @@ export function ReviewWorkbench({project,revision,stage,stageLabel,action,histor
  const sideEntry=split&&previousEntry?previousEntry:null;
  const isKeyframeEntry=(entry:any)=>entry?.id==='base'&&stage==='storyboard'&&selectedIndex>0;
  const mainIsKeyframe=isKeyframeEntry(mainEntry);
+ const [masterDuration,setMasterDuration]=useState(0);
+ // Storyboard previews may only cover the first shot. When a later shot has its
+ // own repair clip and the hidden full-film master cannot reach that shot, let
+ // the visible per-shot clip drive playback instead of the master clock.
+ const masterCoversScene=masterDuration>0&&masterDuration+0.05>=sceneEnd;
+ const clipClock=Boolean(mainEntry&&mainEntry.id!=='base'&&mainEntry.file&&!mainIsKeyframe&&!masterCoversScene);
  const [playing,setPlaying]=useState(false),[currentTime,setCurrentTime]=useState(0),[loopShot,setLoopShot]=useState(false),[speed,setSpeed]=useState(1);
  const [tool,setTool]=useState<Tool>('ellipse'),[strokes,setStrokes]=useState<Shape[]>([]),[drawing,setDrawing]=useState<Shape|null>(null);
  const [noteText,setNoteText]=useState(''),[globalScope,setGlobalScope]=useState(false),[assignee,setAssignee]=useState(()=>{try{return localStorage.getItem('studio-review-assignee')||'manual'}catch{return 'manual'}});
  const [filter,setFilter]=useState('all'),[reopenTarget,setReopenTarget]=useState<{kind:'shot'|'note';id:string}|null>(null),[reopenText,setReopenText]=useState('');
  const [busy,setBusy]=useState(false),[toastText,setToastText]=useState(''),[banner,setBanner]=useState(''),[mediaError,setMediaError]=useState(false),[hoverNoteId,setHoverNoteId]=useState<string|null>(null),[masterReady,setMasterReady]=useState(false);
+ const [pipelineState,setPipelineState]=useState<any>(project.review?.pipeline||null),[now,setNow]=useState(Date.now());
  const [motionLibrary,setMotionLibrary]=useState<{skill:string;cards:any[];labels:Record<string,string>}|null>(null);
  const [pickerOpen,setPickerOpen]=useState(false),[pickerCard,setPickerCard]=useState<any>(null),[noteCard,setNoteCard]=useState<any>(null),[cardQuery,setCardQuery]=useState(''),[cardCategory,setCardCategory]=useState('');
  const [assetPickerOpen,setAssetPickerOpen]=useState(false),[assetQuery,setAssetQuery]=useState(''),[assetType,setAssetType]=useState(''),[noteAssets,setNoteAssets]=useState<any[]>([]),[draggingAsset,setDraggingAsset]=useState<any>(null),[dropActive,setDropActive]=useState(false);
@@ -105,6 +113,52 @@ export function ReviewWorkbench({project,revision,stage,stageLabel,action,histor
   return explicit==='通过'?'通过':explicit==='待改'?'待改':'none';
  };
 
+ const pipeline=pipelineState||project.review?.pipeline||null;
+ const pipelineShot=(sceneId:string)=>pipeline?.shots?.find((item:any)=>item.id===sceneId)||null;
+ const scenePipeline=pipelineShot(scene?.id);
+ const pipelineText=(()=>{
+  const c=pipeline?.counts;if(!c)return '';
+  const parts=[`镜头 ${c.total}`];
+  for(const key of ['通过','待看','改中','待改'])if(c[key])parts.push(`${key} ${c[key]}`);
+  if(c.stale)parts.push(`过期 ${c.stale}`);
+  if(c.missing)parts.push(`缺失 ${c.missing}`);
+  return parts.join(' · ');
+ })();
+ const noteProgress=(note:any)=>{
+  if(!note?.progressStage||note.status==='通过')return '';
+  const stamp=note.stageAt||note.claimedAt;
+  const ago=(value:any)=>{
+   const ms=Date.parse(value||'');
+   if(!Number.isFinite(ms))return '';
+   const minutes=Math.max(0,Math.round((now-ms)/60000));
+   return minutes<1?'刚刚':`${minutes} 分钟前`;
+  };
+  let text=`${note.owner?`${note.owner} · `:''}${note.progressStage}${stamp?`（${ago(stamp)}）`:''}`;
+  if(note.eta&&note.status==='改中'){
+   const eta=Date.parse(note.eta);
+   if(Number.isFinite(eta)){
+    const left=Math.round((eta-now)/60000);
+    text+=left>0?` · 预计还要 ${left} 分钟`:' · 已超预计时间';
+   }
+  }
+  if(note.claimedAt&&note.doneAt){
+   const spent=Math.max(1,Math.round((Date.parse(note.doneAt)-Date.parse(note.claimedAt))/60000));
+   if(Number.isFinite(spent))text+=` · 共用 ${spent} 分钟`;
+  }
+  return text;
+ };
+ const noteWorking=(note:any)=>{
+  const agent=['codex','claude'].includes(note?.assignee)?note.assignee:(note?.owner==='Claude'?'claude':note?.owner==='Codex'?'codex':'manual');
+  return Boolean(REVIEW_AGENT_NAMES[agent])&&note?.status==='改中'&&note?.owner===REVIEW_AGENT_NAMES[agent]&&!/没做成|返修失败/.test(note?.progressStage||'');
+ };
+ const versionLabelFor=(sceneId:string,versionId:string)=>{
+  if(versionId==='base')return '原始';
+  const list=project.review?.versions?.[sceneId]||[];
+  const found=list.find((version:any)=>version.id===versionId);
+  const number=Number(found?.version??String(versionId).replace(/^V/i,''));
+  return Number.isFinite(number)&&number>0?`v${number}`:String(versionId);
+ };
+
  // Keep the viewed version on the latest repair version unless the user
  // explicitly pinned an older one; show a banner when a new version arrives.
  const versionsKey=`${scene.id}:${versions.map((version:any)=>version.id).join(',')}`;
@@ -116,7 +170,7 @@ export function ReviewWorkbench({project,revision,stage,stageLabel,action,histor
    const latest=versions.at(-1),beforeLatest=versions.at(-2)?.id||'base';
    if(!versions.some((version:any)=>version.id===selectedVersion))setSelectedVersion(latest.id);
    else setSelectedVersion(current=>current==='base'||current===beforeLatest?latest.id:current);
-   setBanner(`${scene.id} 已更新到 ${latest.id}`);
+   setBanner(`${scene.id} 已更新到 v${latest.version||versions.length}`);
    clearTimeout(bannerTimer.current);bannerTimer.current=setTimeout(()=>setBanner(''),7000);
   }else if(previousScene===scene.id&&versions.length<previousCount){
    if(selectedVersion!=='base'&&!versions.some((version:any)=>version.id===selectedVersion))setSelectedVersion(versions.at(-1)?.id||'base');
@@ -143,6 +197,19 @@ export function ReviewWorkbench({project,revision,stage,stageLabel,action,histor
   }).catch(()=>{});
   return()=>{live=false};
  },[project.id]);
+
+ useEffect(()=>{if(project.review?.pipeline)setPipelineState(project.review.pipeline)},[project.review?.pipeline]);
+ useEffect(()=>{
+  let live=true;
+  const load=()=>api('/api/projects/'+project.id+'/review/pipeline').then((value:any)=>{if(live)setPipelineState(value)}).catch(()=>{});
+  const timer=setInterval(load,5000);
+  load();
+  return()=>{live=false;clearInterval(timer)};
+ },[project.id,revision?.jobId,revision?.hash]);
+ useEffect(()=>{
+  const timer=setInterval(()=>setNow(Date.now()),30000);
+  return()=>clearInterval(timer);
+ },[]);
 
 
  const motionCards=motionLibrary?.cards||[];
@@ -219,8 +286,10 @@ export function ReviewWorkbench({project,revision,stage,stageLabel,action,histor
  };
  const syncVisible=(time?:number)=>{
   const master=masterRef.current;
-  const t=time!==undefined?time:(playing&&master&&!master.paused?master.currentTime:currentTimeRef.current);
-  syncVideo(videoRef.current,mainEntry,t,playing);
+  const video=videoRef.current;
+  const usingClip=clipClock&&playing&&Boolean(video)&&!video!.paused;
+  const t=time!==undefined?time:(usingClip?sceneStart+video!.currentTime:playing&&master&&!master.paused?master.currentTime:currentTimeRef.current);
+  if(!(usingClip&&time===undefined))syncVideo(video,mainEntry,t,playing);
   if(sideEntry)syncVideo(sideVideoRef.current,sideEntry,t,playing);
  };
  syncRef.current=()=>syncVisible();
@@ -238,18 +307,23 @@ export function ReviewWorkbench({project,revision,stage,stageLabel,action,histor
   const observer=new ResizeObserver(()=>resizeCanvas());observer.observe(mainPaneRef.current);
   return()=>observer.disconnect();
  },[mainIsKeyframe,split]);
+ useEffect(()=>{setMasterDuration(0);setMasterReady(false)},[fullPreviewUrl]);
 
- stateRef.current={playing,loopShot,scenes,fps,duration,selectedIndex};
+ stateRef.current={playing,loopShot,scenes,fps,duration,selectedIndex,clipClock};
  useEffect(()=>{
   let raf=0,last=0;
   const step=(now:number)=>{
-   const master=masterRef.current,s=stateRef.current;
-   if(master&&s.playing&&!master.paused){
-    let t=master.currentTime;const sc=s.scenes[s.selectedIndex];
-    if(sc){
-     const start=sc.startFrame/s.fps,end=(sc.startFrame+sc.durationFrames)/s.fps;
-     if(s.loopShot&&t>=end-1/(s.fps*2)){master.currentTime=start;t=start}
-    }
+   const master=masterRef.current,video=videoRef.current,s=stateRef.current;
+   const sc=s.scenes[s.selectedIndex];
+   const start=sc?sc.startFrame/s.fps:0,end=sc?(sc.startFrame+sc.durationFrames)/s.fps:s.duration;
+   if(s.playing&&s.clipClock&&video&&!video.paused){
+    let local=video.currentTime;const maxLocal=Math.max(0,(end-start)-1/s.fps);
+    if(s.loopShot&&local>=maxLocal-1/(s.fps*2)){video.currentTime=0;local=0}
+    else if(!s.loopShot&&local>=maxLocal-1/(s.fps*2)){video.pause();setPlaying(false)}
+    if(now-last>33){last=now;setCurrentTime(start+clamp(local,0,maxLocal))}
+   }else if(master&&s.playing&&!master.paused){
+    let t=master.currentTime;
+    if(sc&&s.loopShot&&t>=end-1/(s.fps*2)){master.currentTime=start;t=start}
     if(t>=s.duration-1/(s.fps*2)){master.pause();setPlaying(false)}
     const nextIndex=s.scenes.findIndex((item:any)=>t>=item.startFrame/s.fps&&t<(item.startFrame+item.durationFrames)/s.fps);
     if(nextIndex>=0&&nextIndex!==s.selectedIndex)setSelectedIndex(nextIndex);
@@ -283,15 +357,27 @@ export function ReviewWorkbench({project,revision,stage,stageLabel,action,histor
  };
  const togglePlay=async()=>{
   const master=masterRef.current;if(!master)return;
-  if(playing){master.pause();setPlaying(false);syncVisible();return}
+  if(playing){master.pause();videoRef.current?.pause();sideVideoRef.current?.pause();setPlaying(false);syncVisible();return}
   if(mainIsKeyframe){toast('此镜只有关键帧，暂无动画样片');return}
+  if(clipClock){
+   const video=videoRef.current;
+   if(!video||video.readyState<2){toast('当前镜头片段尚未载入');return}
+   try{
+    const maxLocal=Math.max(0,(scene.durationFrames-1)/fps);
+    const local=clamp(currentTime-sceneStart,0,maxLocal);
+    if(Math.abs(video.currentTime-local)>1/fps)video.currentTime=local;
+    video.playbackRate=speed;await video.play();
+    master.pause();setPlaying(true);
+   }catch(e:any){toast(e.message||'播放失败')}
+   return;
+  }
   if(mediaError||!masterReady){toast('预览视频尚未生成或无法载入');return}
   try{
    if(Math.abs(master.currentTime-clamp(currentTime,0,duration-1/fps))>1/fps)master.currentTime=clamp(currentTime,0,Math.max(0,(master.duration||duration)-1/fps));
    master.playbackRate=speed;await master.play();setPlaying(true);syncVisible();
   }catch(e:any){toast(e.message||'播放失败')}
  };
- const pause=()=>{const master=masterRef.current;if(master&&!master.paused)master.pause();setPlaying(false);syncVisible()};
+ const pause=()=>{const master=masterRef.current;if(master&&!master.paused)master.pause();if(videoRef.current&&!videoRef.current.paused)videoRef.current.pause();if(sideVideoRef.current&&!sideVideoRef.current.paused)sideVideoRef.current.pause();setPlaying(false);syncVisible()};
  const frameStep=(delta:number)=>{pause();goToTime((Math.round(currentTime*fps)+delta)/fps)};
  const changeShot=(delta:number)=>{pause();const index=clamp(selectedIndex+delta,0,scenes.length-1);goToTime(scenes[index].startFrame/fps)};
  const seekFromTimeline=(event:React.PointerEvent<HTMLDivElement>)=>{
@@ -351,7 +437,7 @@ export function ReviewWorkbench({project,revision,stage,stageLabel,action,histor
   return false;
  };
  const switchVersion=async(versionId:string)=>{
-  const ok=await runAction(`review/versions/${encodeURIComponent(scene.id)}/${encodeURIComponent(versionId)}/current`,{},`已切换到 ${versionId==='base'?'原始版本':versionId}`);
+  const ok=await runAction(`review/versions/${encodeURIComponent(scene.id)}/${encodeURIComponent(versionId)}/current`,{},`已切换到 ${versionLabelFor(scene.id,versionId)}${versionId==='base'?'版本':''}`);
   if(ok)setSelectedVersion(versionId);
   return ok;
  };
@@ -361,40 +447,42 @@ export function ReviewWorkbench({project,revision,stage,stageLabel,action,histor
   pause();setBusy(true);
   const card=noteCard,selectedAssets=noteAssets;
   try{
-   let markedImage:any=null;const video=videoRef.current;
+   let markedImage:any=null,frameImage:any=null;const video=videoRef.current;
    if(video&&!mainIsKeyframe&&video.readyState>=2&&video.videoWidth){
     const out=document.createElement('canvas');out.width=video.videoWidth;out.height=video.videoHeight;
     const context=out.getContext('2d');
-    if(context){context.drawImage(video,0,0,out.width,out.height);for(const shape of strokes)paintShape(context,shape);markedImage=out.toDataURL('image/png')}
+    if(context){context.drawImage(video,0,0,out.width,out.height);frameImage=out.toDataURL('image/png');for(const shape of strokes)paintShape(context,shape);markedImage=out.toDataURL('image/png')}
    }
    const time=currentTime;
    const fallbackParts=[];
    if(card)fallbackParts.push(`套用动效卡「${card.name||card.id}」`);
    if(selectedAssets.length)fallbackParts.push(`使用素材：${selectedAssets.map((asset:any)=>asset.name||fileName(asset.relativePath)).join('、')}`);
    const text=noteText.trim()||fallbackParts.join('；');
-   const ok=await action('review/notes',{stage,sceneId:scene.id,text,timeSeconds:time,frame:Math.round(time*fps),markedImage,shapes:strokes,scope:globalScope?'global':'shot',dispatch:assignee==='codex',motionCard:card?{skill:motionLibrary?.skill||card.skill||'',id:card.id,name:card.name}:null,assets:selectedAssets.map((asset:any)=>({relativePath:asset.relativePath,role:asset.role,startSeconds:asset.startSeconds,endSeconds:asset.endSeconds}))});
+   const assignedAgent=['codex','claude'].includes(assignee)?assignee:'manual';
+   const ok=await action('review/notes',{stage,sceneId:scene.id,text,timeSeconds:time,frame:Math.round(time*fps),markedImage,frameImage,shapes:strokes,scope:globalScope?'global':'shot',assignee:assignedAgent,dispatch:assignedAgent!=='manual',motionCard:card?{skill:motionLibrary?.skill||card.skill||'',id:card.id,name:card.name}:null,assets:selectedAssets.map((asset:any)=>({relativePath:asset.relativePath,role:asset.role,startSeconds:asset.startSeconds,endSeconds:asset.endSeconds}))});
    if(!ok)throw Error('发送审片意见失败');
    setNoteText('');setStrokes([]);setDrawing(null);setNoteCard(null);setPickerOpen(false);setPickerCard(null);
    setNoteAssets([]);setAssetPickerOpen(false);setDraggingAsset(null);setDropActive(false);
    const sentParts=[];
    if(card)sentParts.push(`动效卡「${card.name||card.id}」`);
    if(selectedAssets.length)sentParts.push(`${selectedAssets.length} 个素材`);
-   toast(sentParts.length?`已发送${sentParts.join(' + ')}${assignee==='codex'?' · 交给 Codex':''}`:'已发送审片意见'+(assignee==='codex'?' · 交给 Codex':''));
+   const assigneeLabel=REVIEW_AGENT_NAMES[assignedAgent];
+   toast(sentParts.length?`已发送${sentParts.join(' + ')}${assigneeLabel?` · 交给 ${assigneeLabel}`:''}`:'已发送审片意见'+(assigneeLabel?` · 交给 ${assigneeLabel}`:''));
   }catch(e:any){toast(e.message)}finally{setBusy(false)}
  };
  const respondNote=async(note:any,actionName:'approve'|'reopen',text='')=>{
   await runAction(`review/notes/${note.id}/respond`,{action:actionName,text},actionName==='approve'?`${note.id} 已通过`:'已标记再改');
   if(actionName==='reopen'){setReopenTarget(null);setReopenText('')}
  };
- const dispatchNote=async(note:any)=>{await runAction(`review/notes/${note.id}/dispatch`,{},`${note.id} 已交给 Codex`)};
+ const dispatchNote=async(note:any,agent:string='codex')=>{await runAction(`review/notes/${note.id}/dispatch`,{agent},`${note.id} 已交给 ${REVIEW_AGENT_NAMES[agent]||agent}`)};
  const approveShot=async()=>{await runAction(`review/shots/${scene.id}/status`,{stage,status:'通过'},`镜头 ${scene.id} 已通过`)};
  const startReopen=(target:{kind:'shot'|'note';id:string})=>{pause();setReopenTarget(target);setReopenText('');requestAnimationFrame(()=>reopenInputRef.current?.focus())};
  const submitReopen=async()=>{
   const text=reopenText.trim();if(!text){toast('请写补充要求');return}
   if(!reopenTarget)return;
   const ok=reopenTarget.kind==='note'
-   ?await runAction(`review/notes/${reopenTarget.id}/respond`,{action:'reopen',text},'已补充再改要求')
-   :await runAction(`review/shots/${scene.id}/status`,{stage,status:'再改',text,timeSeconds:currentTime,frame:Math.round(currentTime*fps)},'已补充再改要求');
+   ?await runAction(`review/notes/${reopenTarget.id}/respond`,{action:'reopen',text,autoDispatch:true},'已补充再改要求')
+   :await runAction(`review/shots/${scene.id}/status`,{stage,status:'再改',text,timeSeconds:currentTime,frame:Math.round(currentTime*fps),assignee:['codex','claude'].includes(assignee)?assignee:'manual',autoDispatch:true},'已补充再改要求');
   if(ok){setReopenTarget(null);setReopenText('')}
  };
  const jumpToNote=(note:any)=>{
@@ -449,6 +537,7 @@ export function ReviewWorkbench({project,revision,stage,stageLabel,action,histor
    <strong>审片台</strong>
    <span className="nmt-stage">{stageLabel||(stage==='storyboard'?'分镜与首镜样片':'成片审片')}</span>
    <span className="nmt-rev-meta">{scenes.length} 镜 · {fmt(duration)} · {stage==='storyboard'?'首镜样片 + 关键帧':'完整动画'}</span>
+   {pipelineText&&<span className={`nmt-pipeline ${pipeline?.counts?.stale||pipeline?.counts?.missing?'warn':''}`} title="按盘上片段与源码实时推导">{pipelineText}</span>}
    {history.length>0&&<select className="nmt-rev" aria-label="查看返修版本" value={viewingOld?viewJobId:''} onChange={event=>onSelectRevision?.(event.target.value)}><option value="">当前版本 · {revision.hash?.slice(0,8)}</option>{history.map((entry:any,index:number)=><option key={entry.revision.jobId} value={entry.revision.jobId}>历史版本 {index+1} · {entry.revision.hash.slice(0,8)}</option>)}</select>}
    <span className="nmt-banner" role="status">{banner}</span>
    <span className="nmt-hint">空格播放 · ← → 逐帧 · ↑ ↓ 换镜 · C 对比</span>
@@ -456,6 +545,7 @@ export function ReviewWorkbench({project,revision,stage,stageLabel,action,histor
    {onApprove?<button className="nmt-release" disabled={!canApprove||lockedNow||busy} onClick={onApprove}>{approveLabel}</button>:null}
   </div>
   {warnings.length>0&&<div className="nmt-warnings"><strong>审核提示（{warnings.length}）</strong><ul>{warnings.map((warning:string,index:number)=><li key={index}>{warning}</li>)}</ul></div>}
+  {project.template?.style?.styleId&&<div className="nmt-style-ref"><img src={`/api/style-libraries/${encodeURIComponent(project.template.style.library)}/styles/${encodeURIComponent(project.template.style.styleId)}/poster`} alt={project.template.style.nameCn||project.template.style.name}/><div><strong>整片风格参考：{project.template.style.nameCn||project.template.style.name}{project.template.style.nameCn&&project.template.style.name?' · '+project.template.style.name:''}</strong><p className="muted">{project.template.style.libraryTitle||project.template.style.library} · 样片《{project.template.style.filmCn||project.template.style.film||'—'}》 · 左图是该风格样片的静帧，请对照审片画面检查材质、配色、字体与运动是否一致。</p></div></div>}
   <div className="nmt-main">
    <section className="nmt-workspace">
     <div id="nmt-screen" ref={screenRef} tabIndex={0} aria-label="审片画面，按空格播放或暂停" className={`nmt-screen ${split&&previousEntry?'nmt-split':''}`}>
@@ -472,8 +562,8 @@ export function ReviewWorkbench({project,revision,stage,stageLabel,action,histor
      {!masterReady&&!mediaError&&<div className="nmt-loading">载入片段…</div>}
     </div>
     <video ref={masterRef} className="nmt-master" src={fullPreviewUrl} preload="auto" playsInline
-     onLoadedMetadata={event=>{setMasterReady(true);setMediaError(false);const master=event.currentTarget;master.currentTime=clamp(currentTime,0,Math.max(0,(master.duration||duration)-1/fps));syncVisible();resizeCanvas()}}
-     onError={()=>{setMediaError(true);setMasterReady(false)}}
+     onLoadedMetadata={event=>{setMasterReady(true);setMediaError(false);const master=event.currentTarget;setMasterDuration(Number.isFinite(master.duration)?master.duration:0);master.currentTime=clamp(currentTime,0,Math.max(0,(master.duration||duration)-1/fps));syncVisible();resizeCanvas()}}
+     onError={()=>{setMediaError(true);setMasterReady(false);setMasterDuration(0)}}
      onEnded={()=>{setPlaying(false);syncVisible()}}/>
     <div className="nmt-transport">
      <button onClick={()=>void togglePlay()} disabled={lockedNow||mainIsKeyframe}>{playing?'暂停':'播放'}</button>
@@ -488,7 +578,8 @@ export function ReviewWorkbench({project,revision,stage,stageLabel,action,histor
      <div className="nmt-segments">{scenes.map((item:any,index:number)=>{
       const status=statusOfScene(item),vers=project.review?.versions?.[item.id]||[];
       const shownVersion=project.review?.currentVersions?.[item.id]||vers.at(-1)?.id;
-      return <div key={item.id} className={`nmt-segment ${index===selectedIndex?'active':''}`} data-status={status} style={{width:`${(item.durationFrames/totalFrames)*100}%`}} title={`${item.id}  ${fmt(item.startFrame/fps)} ~ ${fmt((item.startFrame+item.durationFrames)/fps)}\n${item.narration||''}`}>{vers.length>0&&<small>{shownVersion}</small>}</div>;
+      const ps=pipelineShot(item.id);
+      return <div key={item.id} className={`nmt-segment ${index===selectedIndex?'active':''} ${ps?.stale||ps?.missing?'stale':''}`} data-status={status} style={{width:`${(item.durationFrames/totalFrames)*100}%`}} title={`${item.id}  ${fmt(item.startFrame/fps)} ~ ${fmt((item.startFrame+item.durationFrames)/fps)}${ps?.stale?`\n⚠ 源码已改，当前 ${versionLabelFor(item.id,ps.current)} 可能过期，需重渲`:''}${ps?.missing?'\n⚠ 当前片段文件缺失':''}\n${item.narration||''}`}>{vers.length>0&&<small>{versionLabelFor(item.id,shownVersion)}</small>}</div>;
      })}</div>
      <div className="nmt-playhead" style={{left:`${(currentTime/duration)*100}%`}}/>
     </div>
@@ -501,7 +592,7 @@ export function ReviewWorkbench({project,revision,stage,stageLabel,action,histor
       {userAssets.length>0&&<button type="button" className={`nmt-asset-toggle ${noteAssets.length?'selected':''}`} disabled={lockedNow} aria-expanded={assetPickerOpen} title="从项目素材选择或拖入意见框，要求这一镜使用这些素材" onClick={()=>{if(assetPickerOpen)setAssetPickerOpen(false);else openAssetPicker()}}>▤ 素材<em>{noteAssets.length?`已选 ${noteAssets.length}`:userAssets.length}</em></button>}
       {motionLibrary&&motionCards.length>0&&<button type="button" className={`nmt-motion-toggle ${noteCard?'selected':''}`} disabled={lockedNow} aria-expanded={pickerOpen} title={motionLibrary.labels?.cardTitle||'从当前 Skill 选择动效卡'} onClick={()=>{if(pickerOpen)setPickerOpen(false);else openPicker()}}>✦ 动效卡<em>{noteCard?'已选':motionCards.length}</em></button>}
       <label className="nmt-global"><input type="checkbox" checked={globalScope} onChange={event=>setGlobalScope(event.target.checked)}/>全片同类都改</label>
-      <label className="nmt-assignee">交给 <select value={assignee} onChange={event=>{setAssignee(event.target.value);try{localStorage.setItem('studio-review-assignee',event.target.value)}catch{}}}><option value="manual">手动</option><option value="codex">Codex</option></select></label>
+      <label className="nmt-assignee">交给 <select value={assignee} onChange={event=>{setAssignee(event.target.value);try{localStorage.setItem('studio-review-assignee',event.target.value)}catch{}}}><option value="manual">手动</option><option value="codex">Codex</option><option value="claude">Claude</option></select></label>
      </span>
     </div>
     {pickerOpen&&motionLibrary&&<div className="nmt-card-picker">
@@ -545,7 +636,7 @@ export function ReviewWorkbench({project,revision,stage,stageLabel,action,histor
        <select aria-label="素材类型" value={assetType} onChange={event=>setAssetType(event.target.value)}><option value="">全部类型</option>{assetTypeOptions.map(type=><option key={type} value={type}>{assetTypeLabels[type]||type}</option>)}</select>
        <button type="button" onClick={()=>setAssetPickerOpen(false)}>收起</button>
       </div>
-      <p className="nmt-asset-picker-tip">拖动素材到下方意见框，或点击卡片加入本条意见；发送后 Codex 会在当前镜真实使用这些素材。</p>
+      <p className="nmt-asset-picker-tip">拖动素材到下方意见框，或点击卡片加入本条意见；发送后 Agent 会在当前镜真实使用这些素材。</p>
       <div className="nmt-asset-grid">
        {filteredUserAssets.length===0&&<p className="nmt-hint-line">没有匹配的素材</p>}
        {filteredUserAssets.map((asset:any)=>{
@@ -590,7 +681,7 @@ export function ReviewWorkbench({project,revision,stage,stageLabel,action,histor
       <textarea ref={noteInputRef} rows={3} value={noteText} onChange={event=>setNoteText(event.target.value)} placeholder={noteCard||noteAssets.length?'补充要求（可选）：例：把素材放到开头两秒，保留标题动效…':'写下修改要求，回车发送，Shift+回车换行'} aria-label="修改意见" disabled={lockedNow} onKeyDown={event=>{if(event.key==='Enter'&&!event.shiftKey&&!(event.nativeEvent as any).isComposing){event.preventDefault();void sendNote()}}}/>
       <button type="submit" disabled={busy||lockedNow}>{busy?'发送中…':noteCard?'套用并发送 ↵':noteAssets.length?'带素材发送 ↵':'发送意见 ↵'}</button>
      </form>
-     <p className="nmt-hint-line">在画面上按下即可暂停圈注；可附加素材和动效卡让 Codex 套用到当前镜。意见发送后保持暂停，按空格继续。{lockedNow?' 当前任务进行中或正在查看历史版本，暂不可提交。':''}</p>
+     <p className="nmt-hint-line">在画面上按下即可暂停圈注；可附加素材和动效卡让 Agent 套用到当前镜。意见发送后保持暂停，按空格继续。{lockedNow?' 当前任务进行中或正在查看历史版本，暂不可提交。':''}</p>
     </div>
    </section>
    <div className="nmt-side">
@@ -598,13 +689,14 @@ export function ReviewWorkbench({project,revision,stage,stageLabel,action,histor
      <h2>当前镜</h2>
      <div className="nmt-shot-heading"><span className="nmt-shot-id">{scene.id}</span><span className="nmt-shot-status" data-status={shotStatus}>{statusLabel}</span></div>
      <p className="nmt-shot-time">{fmt(sceneStart)} ~ {fmt(sceneEnd)} · {scene.durationFrames} 帧</p>
+     {scenePipeline&&<p className={`nmt-freshness ${scenePipeline.missing||scenePipeline.stale?'stale':'ok'}`}>{scenePipeline.missing?'片段文件缺失：需要重渲':scenePipeline.stale?`源码已改${scenePipeline.changedSources?.length?`（${scenePipeline.changedSources.map((item:any)=>item.file).join('、')}）`:''}，当前 ${versionLabelFor(scene.id,scenePipeline.current)} 可能过期，需重渲`:'当前片段与源码一致'}</p>}
      <p className="nmt-shot-vo">{scene.narration||'（本镜无口播）'}</p>
      {sceneMotionRefs.length>0&&<div className="nmt-shot-motion"><span>当前动效卡</span>{sceneMotionRefs.map((id:string)=><em key={id} title={id}>{motionCardName(id)}</em>)}</div>}
      {scene.motionNote&&<p className="nmt-shot-motion-note">{scene.motionNote}</p>}
      <div className="nmt-versions">{entries.map((entry:any)=><button key={entry.id} className={`${selectedVersion===entry.id?'selected':''} ${currentVersionId===entry.id?'current':''}`} title={`${entry.source}${currentVersionId===entry.id?'（当前版本）':''}`} onClick={()=>{setSelectedVersion(entry.id);requestAnimationFrame(()=>{syncVisible();resizeCanvas()})}}>{entry.id==='base'?'原始':entry.label}{currentVersionId===entry.id?' · 当前':''}</button>)}
       {selectedVersion!==currentVersionId&&!lockedNow&&<button type="button" className="nmt-rollback" disabled={busy} title="把这一版设为当前版本；之后可随时切回其他版本" onClick={()=>void switchVersion(selectedVersion)}>设为当前版本</button>}
      </div>
-     {selectedVersion!==currentVersionId&&<p className="nmt-hint-line">正在预览 {selectedVersion==='base'?'原始版本':selectedVersion}；点击“设为当前版本”才会让成片使用这一版，当前版本为 {currentVersionId==='base'?'原始版本':currentVersionId}。</p>}
+     {selectedVersion!==currentVersionId&&<p className="nmt-hint-line">正在预览 {versionLabelFor(scene.id,selectedVersion)}{selectedVersion==='base'?'版本':''}；点击“设为当前版本”才会让成片使用这一版，当前版本为 {versionLabelFor(scene.id,currentVersionId)}{currentVersionId==='base'?'版本':''}。</p>}
      {shotStatus==='待看'&&!lockedNow&&<div className="nmt-review-actions"><button className="nmt-approve" disabled={busy} onClick={()=>void approveShot()}>通过</button><button className="nmt-revise" disabled={busy} onClick={()=>startReopen({kind:'shot',id:scene.id})}>再改</button></div>}
     </section>
     <section className="nmt-notes-panel">
@@ -613,17 +705,18 @@ export function ReviewWorkbench({project,revision,stage,stageLabel,action,histor
      <div className="nmt-notes-list">
       {visibleNotes.length===0&&<p className="nmt-hint-line">暂无意见</p>}
       {visibleNotes.map((note:any)=>{
-       const displayStatus=noteDisplayStatus(note),lastLog=note.log?.at(-1);
+       const displayStatus=noteDisplayStatus(note);
        return <article key={note.id} className="nmt-note" data-status={displayStatus} tabIndex={0} onClick={()=>jumpToNote(note)} onKeyDown={event=>{if(event.key==='Enter'){event.preventDefault();jumpToNote(note)}}}>
         <div className="nmt-note-head"><i className="nmt-status-dot"/><span>{note.id} · {note.sceneId} · {fmt(note.timeSeconds||0)} · {displayStatus}{note.scope==='global'?' · 全片同类':''}</span></div>
         {note.motionCard&&<div className="nmt-note-card"><span>✦ 动效卡</span><strong>{note.motionCard.name||note.motionCard.id}</strong>{note.motionCard.category&&<small>{note.motionCard.category}</small>}</div>}
         {note.assets?.length>0&&<div className="nmt-note-assets"><span>▤ 素材</span>{note.assets.map((asset:any)=><em key={asset.relativePath} title={asset.relativePath}>{asset.name||fileName(asset.relativePath)}{asset.role?` · ${assetRoleLabel(asset.role)}`:''}{asset.startSeconds!==null&&asset.startSeconds!==undefined||asset.endSeconds!==null&&asset.endSeconds!==undefined?` · ${asset.startSeconds??0}-${asset.endSeconds??'尾'}s`:''}</em>)}</div>}
-        {note.status==='改中'&&lastLog&&<div className="nmt-progress">{lastLog.owner?`${lastLog.owner} · `:''}{lastLog.stage}</div>}
+        {noteProgress(note)&&<div className="nmt-progress">{noteProgress(note)}</div>}
         <p>{note.text||'（圈注）'}</p>
-        {(note.replies||[]).map((reply:any,index:number)=><p className="nmt-reply" key={index}>{reply.from==='codex'?'Codex：':reply.from==='user'?'补充：':'回复：'}{reply.text}</p>)}
+        {(note.replies||[]).map((reply:any,index:number)=><p className="nmt-reply" key={index}>{REVIEW_AGENT_NAMES[reply.from]?`${REVIEW_AGENT_NAMES[reply.from]}：`:reply.from==='user'?'补充：':'回复：'}{reply.text}</p>)}
         {note.markedImage&&<img src={mediaUrl(project.id,note.markedImage)} loading="lazy" alt={`${note.id} 带圈注截图`}/>}
+        {note.originalImage&&<details className="nmt-note-original"><summary>查看同一帧未圈注原图</summary><img src={mediaUrl(project.id,note.originalImage)} loading="lazy" alt={`${note.id} 原图`}/></details>}
         {!lockedNow&&note.status==='待看'&&<div className="nmt-note-actions"><button onClick={event=>{event.stopPropagation();void respondNote(note,'approve')}}>通过</button><button onClick={event=>{event.stopPropagation();jumpToNote(note);startReopen({kind:'note',id:note.id})}}>再改</button></div>}
-        {!lockedNow&&['待处理','再改','失败'].includes(note.status)&&<div className="nmt-note-actions"><button onClick={event=>{event.stopPropagation();void dispatchNote(note)}}>转给 Codex</button></div>}
+        {!lockedNow&&['改中','待处理','再改','失败'].includes(note.status)&&!noteWorking(note)&&<div className="nmt-note-actions">{Object.entries(REVIEW_AGENT_NAMES).map(([agentName,label])=><button key={agentName} onClick={event=>{event.stopPropagation();void dispatchNote(note,agentName)}}>转给 {label}</button>)}</div>}
        </article>;
       })}
      </div>

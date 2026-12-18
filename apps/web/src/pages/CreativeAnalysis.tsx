@@ -1,5 +1,5 @@
 import React,{useEffect,useState} from 'react';
-import {api,uploadManual,uploadReferenceImages} from '../api/client';
+import {api,uploadManual} from '../api/client';
 import {AssetNeeds} from '../components/AssetNeeds';
 import {CapabilityPanel} from '../components/CapabilityPanel';
 import {AgentActivity} from '../components/AgentActivity';
@@ -61,7 +61,6 @@ function SceneAssetTile({project,asset}:{project:any;asset:any}){
 export function CreativeAnalysis({project,action,capabilities}:{project:any;action:(name:string,data?:any)=>Promise<boolean>;capabilities:any}){
  const [plan,setPlan]=useState<any>(null),[error,setError]=useState(''),[feedback,setFeedback]=useState(''),[busy,setBusy]=useState(false),[tab,setTab]=useState<'assets'|'plan'|'needs'|'script'>('plan');
  const [styleConfirmed,setStyleConfirmed]=useState(false);
- const [referenceFiles,setReferenceFiles]=useState<File[]>([]);
  const refresh=()=>api('/api/projects/'+project.id+'/creative-plan').then(setPlan).catch(e=>setError(e.message));
  useEffect(()=>{refresh()},[project.id,project.revisions?.plan?.jobId,project.revisions?.plan?.hash,project.scriptUpdatedAt,project.status]);
  useEffect(()=>{setStyleConfirmed(false)},[plan?.revision?.hash,plan?.revision?.jobId]);
@@ -72,17 +71,17 @@ export function CreativeAnalysis({project,action,capabilities}:{project:any;acti
  const checkpoint=plan?.checkpoint||project.checkpoints?.plan;
  const styleFrames=plan?.revision?.styleFrames||project.revisions?.plan?.styleFrames||[];
  const report=project.capabilityReport;
- const styleOptions=plan?.styleOptions||[];
- const selectedStyleId=data?.style?.selectedStyleId||plan?.selectedStyleId||null;
  const script=plan?.script||data?.script||null;
  const allAssets=manifest?.assets||[];
  const sceneAssetGroups=(data?.scenes||[]).map((scene:any,index:number)=>({scene,index,assets:matchSceneAssets(scene,allAssets)}));
+ const reference=plan?.reference||null;
+ const relationLabels:Record<string,string>={match:'对应',merge:'合并',split:'拆分',insert:'新增',drop:'删去'};
  const groupedAssetIds=new Set(sceneAssetGroups.flatMap((group:any)=>group.assets.map((asset:any)=>asset.id)));
  const unassignedAssets=allAssets.filter((asset:any)=>!groupedAssetIds.has(asset.id));
  const preset=(capabilities?.presets||[]).find((item:any)=>item.id===project.preset);
  if(error&&!data)return <div className="panel error">{error}</div>;
  if(!data){
-  const statusMessage=project.status==='ANALYZING'?'正在提取素材信息（FFprobe、字幕、关键帧）…':project.status==='PLANNING'?'Skill 正在生成快速预演草稿：口播稿/字幕、素材用途与粗粒度镜头；静态预览帧由平台同步合成…':project.status==='WAITING_INPUT'?'Skill / Agent 正在等待你的补充回答，请在弹窗中回答，或在上方“创作对话”中回复。':project.status==='FAILED'?project.error||'规划失败':'等待分析结果';
+  const statusMessage=project.status==='ANALYZING'?'正在提取素材信息（FFprobe、字幕、关键帧）…':project.status==='PLANNING'?'Skill 正在生成快速预演草稿：口播稿/字幕、素材用途与粗粒度镜头；静态预览帧优先采用 Skill 设计产物，未定义时由平台兜底…':project.status==='WAITING_INPUT'?'Skill / Agent 正在等待你的补充回答，请在弹窗中回答，或在上方“创作对话”中回复。':project.status==='FAILED'?project.error||'规划失败':'等待分析结果';
   const latestJob=[...(project.jobs||[])].reverse().find((job:any)=>['running','queued','waiting','failed'].includes(job.status))||(project.jobs||[]).at(-1);
   return <div className="creative-analysis"><div className="panel plan-waiting"><span className="eyebrow">AI PREPRODUCTION</span><h3>AI 素材整理与创作预演</h3><p className="muted">{statusMessage}</p>{latestJob&&<AgentActivity job={latestJob} limit={6}/>}</div></div>;
  }
@@ -90,8 +89,6 @@ export function CreativeAnalysis({project,action,capabilities}:{project:any;acti
  const approve=async()=>{setBusy(true);try{await action('plan/approve',{hash:plan?.revision?.hash||project.revisions.plan.hash,styleConfirmed:true})}finally{setBusy(false)}};
  const replan=async()=>{if(!feedback.trim())return;setBusy(true);try{if(await action('replan',{feedback}))setFeedback('')}finally{setBusy(false)}};
  const updateNote=async(assetId:string,text:string)=>{try{await api(`/api/projects/${project.id}/assets/note`,{assetId,description:text});refresh()}catch(e:any){setError(e.message)}};
- const applyStyle=async(styleId:string)=>{setBusy(true);setError('');try{if(await action('plan/style',{styleId}))refresh()}catch(e:any){setError(e.message)}finally{setBusy(false)}};
- const uploadStyleReference=async()=>{const file=referenceFiles[0];if(!file)return;setBusy(true);setError('');try{const uploaded=await uploadReferenceImages([file]);if(uploaded[0]&&await action('plan/style-reference',{image:uploaded[0]})){setReferenceFiles([]);refresh()}}catch(e:any){setError(e.message)}finally{setBusy(false)}};
  return <div className="creative-analysis">
   <div className="analysis-head">
    <div><span className="eyebrow">AI PREPRODUCTION</span><h2>AI 素材整理与创作预演 · {project.title}</h2><p className="muted">{project.brief}</p></div>
@@ -109,6 +106,7 @@ export function CreativeAnalysis({project,action,capabilities}:{project:any;acti
      <button role="tab" aria-selected={tab==='needs'} className={tab==='needs'?'active':''} onClick={()=>setTab('needs')}>素材需求 {needs.length}</button>
     </div>
     {tab==='plan'&&<>
+     {data.warnings?.length>0&&<section className="panel"><span className="eyebrow">NOTICE</span><h3>平台提示</h3><ul>{data.warnings.map((warning:string,index:number)=><li key={index}>{warning}</li>)}</ul></section>}
      <section className="panel">
       <span className="eyebrow">UNDERSTANDING</span><h3>素材理解</h3><p>{data.understanding.summary}</p>
       {data.understanding.narrationAsset&&<p><span className="badge">主口播</span> {data.understanding.narrationAsset}</p>}
@@ -117,35 +115,36 @@ export function CreativeAnalysis({project,action,capabilities}:{project:any;acti
       <span className="eyebrow">STYLE</span><h3>视觉方向建议</h3><p>{data.style.direction}</p>
       {data.style.selectedStyleName&&<p><span className="badge ok">当前选择风格</span> {data.style.selectedStyleName}</p>}
       {data.style.references?.length?<p className="muted">参考：{data.style.references.join('、')}</p>:null}
+      {project.template?.style?.styleId&&<div className="style-reference-chip">
+       <img src={`/api/style-libraries/${encodeURIComponent(project.template.style.library)}/styles/${encodeURIComponent(project.template.style.styleId)}/poster`} alt={project.template.style.nameCn||project.template.style.name}/>
+       <div><strong>已选整片风格：{project.template.style.nameCn||project.template.style.name}{project.template.style.nameCn&&project.template.style.name?' · '+project.template.style.name:''}</strong>
+        <p className="muted">{project.template.style.libraryTitle||project.template.style.library} · 样片《{project.template.style.filmCn||project.template.style.film||'—'}》 · 分类 {project.template.style.category||'—'}</p>
+        <p className="muted">海报上的画面是该风格的样片静帧；请对照下方静态预览帧和画面设计，检查是否用了这个风格的材质、配色、字体与运动。</p></div>
+      </div>}
      </section>
-     {styleOptions.length>0&&<section className="panel style-options">
-      <div className="style-review-header"><div><span className="eyebrow">STYLE IDEAS</span><h3>推荐风格 · 点选即可重新生成预览</h3></div><span className="badge">保留你的真实素材</span></div>
-      <p className="muted">选择喜欢的风格后，平台会把风格配色写入方案并立即用你上传的真实素材重新合成静态预览帧；不会替你批准方案。</p>
-      <div className="style-option-grid">{styleOptions.map((option:any)=>{const selected=selectedStyleId===option.id;const previewSrc=(option.previewUrl||`/style-option-preview/${project.id}/${encodeURIComponent(option.id)}`)+`?v=${encodeURIComponent(plan?.revision?.hash||'')}`;return <article key={option.id} className={`style-option ${selected?'selected':''}`}>
-       <div className="style-option-preview"><img src={previewSrc} alt={`${option.name} 风格关键帧截图`} loading="lazy"/><span className="style-preview-caption">真实素材 · 关键帧风格预览</span></div>
-       <strong>{option.name}{selected?' · 当前':''}</strong>
-       <p>{option.description}</p>
-       <div className="style-tags">{(option.tags||[]).map((tag:string)=><span key={tag} className="chip">{tag}</span>)}</div>
-       <button className="secondary" disabled={busy||!reviewing||selected} onClick={()=>applyStyle(option.id)}>{selected?'当前风格':'用此风格生成预览'}</button>
-      </article>})}</div>
-      <div className="style-reference-box">
-       <div><strong>上传参考图，生成专属风格预览</strong><p className="muted">平台会从参考图提取配色与气质，并结合你的真实素材生成一张风格关键帧截图；不会修改原始素材，也不需要重新调用 AI 重写方案。</p></div>
-       <div className="style-reference-actions">
-        <label className="file-button"><input type="file" accept="image/png,image/jpeg,image/webp,image/gif" onChange={e=>setReferenceFiles(Array.from(e.target.files||[]).slice(0,1))}/>选择参考图</label>
-        {referenceFiles[0]&&<span className="muted">{referenceFiles[0].name}</span>}
-        <button className="secondary" disabled={busy||!reviewing||!referenceFiles.length} onClick={uploadStyleReference}>{busy?'生成中…':'根据参考图生成风格预览'}</button>
-       </div>
-      </div>
-      {error&&<p className="fail">{error}</p>}
-     </section>}
      <section className="panel plan-style-frames">
       <div className="style-review-header"><div><span className="eyebrow">STATIC PREVIEW</span><h3>静态预览帧</h3></div><span className="badge">确认后进入关键帧与分镜确认</span></div>
-      <p className="muted">这些静态预览帧由 Skill 方案结合上传的真实素材生成，或由平台依据方案与真实素材规范化合成，用于确认配色、构图、画面气质与镜头草案；若 Skill 帧未使用真实素材，平台会改用真实素材重新合成。</p>
+      <p className="muted">这些静态预览帧优先读取 Skill 声明的设计产物；仅当 Skill 未定义或未产出可用产物时，平台才依据方案与上传的真实素材生成兜底预览帧，并在每张卡片上明确标注“平台兜底”。用于确认配色、构图、画面气质与镜头草案。</p>
       {styleFrames.length?<div className="plan-style-grid">{styleFrames.map((frame:any,index:number)=><figure key={index}>
        <img src={`/plan-style-frame/${project.id}/${plan?.revision?.jobId||project.revisions?.plan?.jobId}/${index}`} alt={frame.title||`静态预览帧 ${index+1}`}/>
-       <figcaption><strong>{frame.title||`静态预览帧 ${index+1}`}</strong>{frame.note?<span>{frame.note}</span>:null}<small className={frame.generatedBy==='agent'?'ok':'muted'}>{frame.generatedBy==='agent'?'Skill / AI 产出':'平台依据 Skill 方案规范化渲染'}</small></figcaption>
+       <figcaption><strong>{frame.title||`静态预览帧 ${index+1}`}</strong>{frame.note?<span>{frame.note}</span>:null}<small className={frame.generatedBy==='agent'?'ok':'fail'}>{frame.generatedBy==='agent'?'Skill 声明的设计产物':`平台兜底${frame.fallbackReason?`（${frame.fallbackReason}）`:''}`}</small></figcaption>
       </figure>)}</div>:<p className="muted">当前方案没有静态预览帧记录（旧项目或生成失败）；可以让 AI 重新规划后再确认视觉方向。</p>}
      </section>
+     {reference?.alignment?.length?<section className="panel remake-alignment">
+      <div className="asset-manager-head"><div><span className="eyebrow">CHAIPIAN REMAKE · 复刻对齐表</span><h3>参考拆片对齐 · {reference.meta?.title}</h3></div><span className="badge">{reference.meta?.sceneCount||0} 个参考镜 → {reference.alignment.length} 个新镜头</span></div>
+      <p className="muted">每一行是新方案的一个镜头：它对应参考拆片的哪几镜、借鉴了什么做法、配上你的哪段口播和素材、改成了什么新画面。调整（合并 / 拆分 / 新增）必须写明原因，方案才能通过。</p>
+      <div className="breakdown-table-wrap"><table className="breakdown-table remake-alignment-table"><thead><tr><th>新镜头</th><th>参考镜</th><th>参考做法</th><th>关系 / 调整原因</th><th>你的口播</th><th>你的素材</th><th>新画面做法</th></tr></thead><tbody>
+       {reference.alignment.map((row:any)=><tr key={row.sceneId}>
+        <td><strong>{row.sceneId}</strong>{row.durationSeconds?<small className="muted"> · {row.durationSeconds}s</small>:null}</td>
+        <td>{row.referenceScenes.length?row.referenceScenes.map((ref:any)=><div key={ref.id}><strong>{ref.id}</strong>{ref.role?<small className="muted"> {ref.role}</small>:null}{ref.start!==undefined?<small className="muted"> {Number(ref.start).toFixed(1)}–{Number(ref.end).toFixed(1)}s</small>:null}</div>):<span className="muted">—</span>}</td>
+        <td>{row.referenceScenes.length?row.referenceScenes.map((ref:any)=><div key={ref.id} className="muted">{ref.point||'—'}{ref.motion?<div>{ref.motion}</div>:null}</div>):<span className="muted">—</span>}</td>
+        <td>{row.relation?<span className={'chip relation-'+row.relation}>{relationLabels[row.relation]||row.relation}</span>:<span className="muted">未写明</span>}{row.reason&&<div className="muted">{row.reason}</div>}</td>
+        <td>{row.narration||'（无口播）'}</td>
+        <td>{row.assets.length?row.assets.map((asset:string)=><div key={asset} className="chip">{asset}</div>):<span className="muted">无现成文件</span>}{row.assetRefs.length?row.assetRefs.map((ref:string)=>{const need=needs.find((item:any)=>item.id===ref);return <div key={ref} className={'chip need-'+need?.status}>{need?.description||ref}</div>}):null}</td>
+        <td><strong>{row.purpose}</strong><div className="muted">{row.visual}</div></td>
+       </tr>)}
+      </tbody></table></div>
+     </section>:null}
      <section className="panel">
       <span className="eyebrow">PLAN SCENES</span><h3>方案镜头草案 · {data.scenes.length} 镜</h3>
       {data.scenes.map((scene:any)=><article key={scene.id} className="plan-card">

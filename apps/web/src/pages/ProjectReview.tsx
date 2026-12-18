@@ -95,7 +95,7 @@ export function ProjectReview({project:p,action,onDelete,capabilities}:{project:
  return <>
   <div className="project-heading"><div><span className="eyebrow">PROJECT WORKSPACE</span><h2>{p.title}</h2><p className="muted">{p.brief}</p>
    {p.workspace?.path&&<p className="workspace-path muted">项目工作区：<code>{p.workspace.path}</code></p>}
-   {(p.template?.card||p.template?.theme||p.styleReferences?.length>0)&&<p className="muted">Skill 风格参考：{p.template?.theme?.name||p.template?.card?.name||'未指定'}{p.template?.theme&&p.template?.card?' + '+p.template.card.name:''}{p.styleReferences?.length?` · 参考图片 ${p.styleReferences.length} 张`:''}</p>}
+   {(p.template?.style||p.template?.card||p.template?.theme)&&<p className="muted">风格参考：{p.template?.style?`整片风格《${p.template.style.nameCn||p.template.style.name}》（${p.template.style.libraryTitle||p.template.style.library}）`:p.template?.theme?.name||p.template?.card?.name||'未指定'}{p.template?.theme&&p.template?.card?' + '+p.template.card.name:''}</p>}
   </div>
    <div className="project-heading-side">
     <span className={`badge status-badge status-${String(p.status||'').toLowerCase()}`}>{projectStatusLabel(p)}</span>

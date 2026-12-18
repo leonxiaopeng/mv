@@ -4,7 +4,8 @@ import os from 'node:os';
 import {run} from './process.ts';
 import {parseAgentFinalJson} from './final-json.ts';
 import {assert} from '../../../../packages/shared/src/contracts.ts';
-import {sandboxProfile} from './sandbox.ts';
+import {sandboxProfile,toolEnvironment} from './sandbox.ts';
+import {runtimePath,ensureRuntimeDir} from '../workflow/context.ts';
 export function codexSandboxProfile({cwd,codexHome,controllerPort=Number(process.env.PORT||5173)}:{cwd:string;codexHome:string;controllerPort?:number}){
  return sandboxProfile({cwd,writable:[codexHome],controllerPort});
 }
@@ -34,6 +35,30 @@ export function minimalCodexConfig(source:string){
  }
  return out.join('\n').trim()+'\n';
 }
+export function codexTopLevelString(source:string,key:string){
+ let section='';
+ for(const line of source.replace(/\r\n?/g,'\n').split('\n')){
+  const header=line.match(/^\s*(\[\[?[^\]]+\]\]?)\s*$/);
+  if(header){section=header[1];continue}
+  if(section!=='')continue;
+  const match=line.match(new RegExp('^\\s*'+key+'\\s*=\\s*"([^"]*)"'));
+  if(match)return match[1].trim();
+ }
+ return null;
+}
+export async function readCodexDefaultModel(realHome=path.join(os.homedir(),'.codex')){
+ try{
+  const source=await readFile(path.join(realHome,'config.toml'),'utf8');
+  const model=codexTopLevelString(source,'model');
+  if(model)return {model,source:'~/.codex/config.toml'};
+ }catch{}
+ try{
+  const cache=JSON.parse(await readFile(path.join(realHome,'models_cache.json'),'utf8'));
+  const slug=typeof cache?.default_model==='string'?cache.default_model:typeof cache?.model==='string'?cache.model:null;
+  if(slug)return {model:slug,source:'Codex CLI 默认模型'};
+ }catch{}
+ return {model:null,source:'cli-default'};
+}
 export async function prepareCodexHome(realHome:string,target:string){
  await mkdir(target,{recursive:true});
  await mkdir(path.join(target,'tmp'),{recursive:true});
@@ -60,7 +85,7 @@ export class CodexAdapter {
  id='codex';
  async check(){
   if(process.env.CODEX_SANDBOX_NETWORK_DISABLED==='1')throw new Error('当前服务继承了 Codex 的禁网沙箱（CODEX_SANDBOX_NETWORK_DISABLED=1），无法连接模型。请在普通终端中启动 npm run dev，再重试任务。');
-  await run('codex',['--version'],{timeout:10000});await access('/usr/bin/sandbox-exec');return {id:this.id,available:true,defaultModel:null,defaultModelSource:'cli-default'};
+  await run('codex',['--version'],{timeout:10000});await access('/usr/bin/sandbox-exec');const model=await readCodexDefaultModel();return {id:this.id,available:true,defaultModel:model.model,defaultModelSource:model.source};
  }
  async execute(task,ctx){
  await this.check();
@@ -76,15 +101,17 @@ export class CodexAdapter {
  const taskTmp=path.join(workDir,'.studio-tmp'),taskHome=path.join(workDir,'.studio-home');
  await mkdir(taskTmp,{recursive:true});await mkdir(taskHome,{recursive:true});
  const profile=codexSandboxProfile({cwd:workDir,codexHome,controllerPort});
- await writeFile(path.join(ctx.cwd,'isolation.sb'),profile);
- const output=path.join(ctx.cwd,'agent-final.txt');
+ await ensureRuntimeDir(ctx.cwd);
+ const isolationFile=runtimePath(ctx.cwd,'isolation.sb');
+ await writeFile(isolationFile,profile);
+ const output=runtimePath(ctx.cwd,'agent-final.txt');
  const resume=typeof task.sessionId==='string'&&/^[\w-]{8,100}$/.test(task.sessionId);
- const args=['-f',path.join(ctx.cwd,'isolation.sb'),'codex','exec',...(resume?['resume','--skip-git-repo-check',task.sessionId]:['--ignore-user-config','--skip-git-repo-check','--sandbox','workspace-write','--config','approvals_reviewer="auto_review"','-C',ctx.cwd]),'--json','-o',output];
+ const args=['-f',isolationFile,'codex','exec',...(resume?['resume','--skip-git-repo-check',task.sessionId]:['--ignore-user-config','--skip-git-repo-check','--sandbox','workspace-write','--config','approvals_reviewer="auto_review"','-C',ctx.cwd]),'--json','-o',output];
  if(task.model)args.push('--model',task.model);for(const image of Array.isArray(task.images)?task.images:[])if(typeof image==='string'&&image)args.push('-i',image);args.push('-');
  let sessionId=task.sessionId,partial='',usage:any=null;
  const onLog=(chunk:string)=>{ctx.onLog(chunk);partial+=chunk;const lines=partial.split('\n');partial=lines.pop()||'';for(const line of lines){try{const event=JSON.parse(line);if(event.type==='thread.started')sessionId=event.thread_id||event.threadId;if(event.type==='turn.completed'&&event.usage)usage=event.usage}catch{}}};
- const instruction=`\n交互协议：若必须询问用户，请结束本轮并且最终只输出 JSON：{"interaction":{"type":"question|choice|approval|revision_request","interactionId":"新 UUID","question":"问题文本","options":[{"label":"显示文本","value":"值"}],"artifactRefs":[]},"summary":"进度摘要"}。无需询问时正常完成任务并输出摘要。不得自行回答用户问题或代替用户批准。`;
- await run('/usr/bin/sandbox-exec',args,{...ctx,onLog,env:{...process.env,CODEX_HOME:codexHome,TMPDIR:taskTmp,TMP:taskTmp,TEMP:taskTmp,CFFIXED_USER_HOME:taskHome,XDG_CACHE_HOME:path.join(workDir,'.studio-cache'),XDG_CONFIG_HOME:path.join(taskHome,'.config')},input:ctx.prompt+instruction});
+ const instruction=`\n交互协议：需要用户输入时，可以结束本轮并最终只输出 JSON，结构兼容以下几种写法：{"interaction":{"type":"question|choice|clarification|approval|revision_request","interactionId":"新 UUID","question":"问题总述","questions":[{"id":"q1","kind":"question|choice|multi","question":"具体问题","context":"为什么需要用户决定","options":[{"label":"显示文本","value":"值"}],"multiple":false,"placeholder":"补充提示","allowAgentDefault":true}],"options":[{"label":"显示文本","value":"值"}],"multiple":false,"artifactRefs":[]},"summary":"进度摘要"}。交互形式由你按需要决定：可以是单个问题，也可以用 questions 一次问多个；选项可单选、多选，也可以要用户自由回答。无需询问时正常完成任务并输出摘要。不得自行回答用户问题或代替用户批准。`;
+ await run('/usr/bin/sandbox-exec',args,{...ctx,onLog,env:{...process.env,CODEX_HOME:codexHome,TMPDIR:taskTmp,TMP:taskTmp,TEMP:taskTmp,CFFIXED_USER_HOME:taskHome,XDG_CACHE_HOME:path.join(workDir,'.studio-cache'),XDG_CONFIG_HOME:path.join(taskHome,'.config'),...toolEnvironment()},input:ctx.prompt+instruction});
  const final=(await readFile(output,'utf8')).trim();
  const parsed=parseAgentFinalJson(final)
  return {workDir:ctx.cwd,summary:parsed?.summary||(!parsed?.interaction?final:undefined),interaction:parsed?.interaction,sessionId,usage};

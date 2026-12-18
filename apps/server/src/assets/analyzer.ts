@@ -1,6 +1,7 @@
 import {createHash} from 'node:crypto';
 import {access,mkdir,readFile,stat,writeFile} from 'node:fs/promises';
 import path from 'node:path';
+import {contextPath,ensureContextDir} from '../workflow/context.ts';
 import {run} from '../agents/process.ts';
 import {assetKind,isMediaKind,isTextualKind,relativeAssetPath} from '../../../../packages/shared/src/assets.ts';
 import type {AssetInference,AssetManifest,AssetRecord,CreativePlan} from '../../../../packages/shared/src/types.ts';
@@ -85,6 +86,9 @@ export async function analyzeAsset(asset:any,{keyframeDir}:{keyframeDir?:string}
    record.analysisStatus='probed';
    if(type==='video'&&record.duration&&keyframeDir)record.keyframes=await extractKeyframes(file,record.duration,keyframeDir,record.id);
   }catch(e:any){record.analysisStatus='unreadable';record.analysisError=`无法读取媒体流：${e.message}`}
+ }else if(type==='font'){
+  record.metadata={...record.metadata,font:{family:path.basename(file,path.extname(file)),ext:path.extname(file).toLowerCase()}};
+  record.analysisStatus='probed';
  }else if(type==='subtitle'){
   try{
    const text=await readFile(file,'utf8');
@@ -113,7 +117,7 @@ export async function analyzeAssets(assets:any[],{projectDir,keyframeDir}:{proje
  const records:AssetRecord[]=[];
  for(const asset of assets)records.push(await analyzeAsset(asset,{keyframeDir}));
  const manifest:AssetManifest={schemaVersion:1,assets:records,generatedAt:new Date().toISOString(),note:'type、duration、metadata 与 keyframes 来自 FFprobe/FFmpeg/文本解析；description 只来自经证据支持的 AI 或用户推断，未推断时为空。'};
- if(projectDir)await writeFile(path.join(projectDir,'asset-manifest.json'),JSON.stringify(manifest,null,2));
+ if(projectDir){await ensureContextDir(projectDir);await writeFile(contextPath(projectDir,'asset-manifest.json'),JSON.stringify(manifest,null,2));}
  return manifest;
 }
 
