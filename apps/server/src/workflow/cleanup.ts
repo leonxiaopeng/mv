@@ -1,4 +1,4 @@
-import {rm, readdir, lstat} from 'node:fs/promises';
+import {rm, readdir, lstat, stat} from 'node:fs/promises';
 import path from 'node:path';
 
 // Runtime scratch directories created in a project workspace by agent sandboxes
@@ -41,5 +41,33 @@ export async function cleanupJobTempDirs(cwd: string, {dryRun = false}: {dryRun?
   if (!dryRun) await rm(target, {recursive: true, force: true});
   removed.push({name, bytes});
  }
+ return removed;
+}
+
+export async function directorySize(directory: string): Promise<number> { return dirSize(directory); }
+
+/** Keep only the newest engine bundles; old bundles are reproducible. */
+export async function cleanupBundleCache(cacheDir: string, {keep = 2, dryRun = false}: {keep?: number; dryRun?: boolean} = {}) {
+ const entries = (await readdir(cacheDir, {withFileTypes: true}).catch(() => [] as any[]))
+  .filter((entry: any) => entry.isDirectory() && /^[0-9a-f]{16}$/.test(entry.name))
+  .map((entry: any) => ({name: entry.name, path: path.join(cacheDir, entry.name)}));
+ const dated = await Promise.all(entries.map(async (entry: any) => ({...entry, mtime: (await stat(entry.path)).mtimeMs, bytes: await dirSize(entry.path)})));
+ dated.sort((a, b) => b.mtime - a.mtime);
+ const removed = dated.slice(Math.max(0, keep));
+ if (!dryRun) for (const item of removed) await rm(item.path, {recursive: true, force: true});
+ return removed;
+}
+
+export async function cleanupProjectPreviews(projectDir: string, {keep = 3, dryRun = false}: {keep?: number; dryRun?: boolean} = {}) {
+ const previewDir = path.join(projectDir, 'previews');
+ const entries = (await readdir(previewDir, {withFileTypes: true}).catch(() => [] as any[]))
+  .filter((entry: any) => entry.isFile() && /\.(mp4|webm|mov)$/i.test(entry.name));
+ const dated = await Promise.all(entries.map(async (entry: any) => {
+  const file = path.join(previewDir, entry.name); const info = await stat(file);
+  return {name: entry.name, path: file, mtime: info.mtimeMs, bytes: info.size};
+ }));
+ dated.sort((a, b) => b.mtime - a.mtime);
+ const removed = dated.slice(Math.max(0, keep));
+ if (!dryRun) for (const item of removed) await rm(item.path, {force: true});
  return removed;
 }

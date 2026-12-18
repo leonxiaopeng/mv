@@ -144,7 +144,15 @@ export class LibraryManager{
    const sameAsHead=Boolean(head&&sourceKey(head)===sourceKey(entry));
    const recentlySeen=head?.at?Date.now()-Date.parse(head.at)<10*60_000:false;
    const sameScan=sameAsHead&&recentlySeen&&hash32(JSON.stringify({...head,at:'',store:head.store}))===hash32(JSON.stringify({...entry,at:'',store:entry.store}));
-   if(!sameScan){existing.sources=[entry,...previous.filter((item:any)=>sourceKey(item)!==sourceKey(entry))];changed=true}
+   if(!sameScan){
+    // A later filesystem scan may know only that a file was uploaded. Do not
+    // let that poorer record displace a provider/query/license-rich source.
+    const hasRichProvider=previous.some((item:any)=>item.provider||item.url||item.pageUrl||item.query);
+    existing.sources=(!entry.provider&&hasRichProvider)
+      ?[...previous.filter((item:any)=>sourceKey(item)!==sourceKey(entry)),entry]
+      :[entry,...previous.filter((item:any)=>sourceKey(item)!==sourceKey(entry))];
+    changed=true;
+   }
    // Same bytes found again: keep the richer provenance (Iconify source URL,
    // provider, query, license) and make sure the provider's license/author is
    // visible even when the first copy came from a raw download.

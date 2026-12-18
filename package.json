@@ -11,6 +11,7 @@
     "typecheck": "node node_modules/typescript/bin/tsc --noEmit && node node_modules/typescript/bin/tsc -p apps/web/tsconfig.json --noEmit",
     "migrate": "node scripts/migrate.mjs",
     "cleanup": "node scripts/cleanup-projects.mjs",
+    "cleanup:lifecycle": "node scripts/cleanup-lifecycle.mjs",
     "setup": "node scripts/link-runtime.mjs"
   },
   "engines": {

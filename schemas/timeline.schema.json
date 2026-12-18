@@ -1,0 +1,101 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ai-video-studio.local/schemas/timeline.schema.json",
+  "title": "AI Video Studio Timeline",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["schemaVersion", "fps", "width", "height", "scenes"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "fps": { "type": "integer", "minimum": 1, "maximum": 60 },
+    "width": { "type": "integer", "minimum": 1, "maximum": 3840 },
+    "height": { "type": "integer", "minimum": 1, "maximum": 3840 },
+    "theme": { "$ref": "#/$defs/theme" },
+    "transition": { "$ref": "#/$defs/transition" },
+    "scenes": {
+      "type": "array", "minItems": 1, "maxItems": 200,
+      "items": { "$ref": "#/$defs/scene" }
+    },
+    "audio": { "type": "array", "items": { "$ref": "#/$defs/audio" } },
+    "subtitles": {
+      "type": "object", "required": ["cues"],
+      "properties": { "cues": { "type": "array", "items": { "$ref": "#/$defs/cue" } } }
+    }
+  },
+  "$defs": {
+    "relativeAsset": {
+      "type": "string", "minLength": 1,
+      "pattern": "^(?!/)(?!.*\\\\)(?!.*(^|/)\\.\\.?(/|$)).+"
+    },
+    "theme": {
+      "type": "object", "required": ["id"],
+      "properties": { "id": { "type": "string", "minLength": 1 } },
+      "additionalProperties": true
+    },
+    "transition": {
+      "type": "object", "required": ["kind", "frames"],
+      "properties": {
+        "kind": { "enum": ["cut", "fade", "wipe-left", "slide-up"] },
+        "frames": { "type": "integer", "minimum": 0 }
+      },
+      "additionalProperties": true
+    },
+    "animation": {
+      "type": "object", "required": ["kind"],
+      "properties": {
+        "kind": { "enum": ["none", "fade", "slide-up", "slide-left", "zoom-in", "ken-burns", "typewriter", "count-up"] },
+        "delayFrames": { "type": "integer", "minimum": 0 },
+        "durationFrames": { "type": "integer", "minimum": 1 },
+        "distance": { "type": "number" },
+        "scale": { "type": "number" }
+      },
+      "additionalProperties": true
+    },
+    "layer": {
+      "type": "object", "required": ["kind"],
+      "properties": {
+        "id": { "type": "string" },
+        "kind": { "enum": ["text", "image", "video", "callout", "chart", "code", "motion"] },
+        "src": { "$ref": "#/$defs/relativeAsset" },
+        "text": { "type": "string" },
+        "code": { "type": "string" },
+        "component": { "type": "string" },
+        "startFrame": { "type": "integer", "minimum": 0 },
+        "durationFrames": { "type": "integer", "minimum": 1 },
+        "opacity": { "type": "number", "minimum": 0, "maximum": 1 },
+        "animation": { "$ref": "#/$defs/animation" }
+      },
+      "additionalProperties": true
+    },
+    "scene": {
+      "type": "object", "required": ["id", "durationFrames", "layers"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "durationFrames": { "type": "integer", "minimum": 1 },
+        "assets": { "type": "array", "items": { "$ref": "#/$defs/relativeAsset" } },
+        "layers": { "type": "array", "items": { "$ref": "#/$defs/layer" } },
+        "transitionIn": { "$ref": "#/$defs/transition" }
+      },
+      "additionalProperties": true
+    },
+    "audio": {
+      "type": "object", "required": ["src"],
+      "properties": {
+        "src": { "$ref": "#/$defs/relativeAsset" },
+        "startFrame": { "type": "integer", "minimum": 0 },
+        "endFrame": { "type": "integer", "minimum": 1 },
+        "volume": { "type": "number", "minimum": 0, "maximum": 4 }
+      },
+      "additionalProperties": true
+    },
+    "cue": {
+      "type": "object", "required": ["startFrame", "endFrame", "text"],
+      "properties": {
+        "startFrame": { "type": "integer", "minimum": 0 },
+        "endFrame": { "type": "integer", "minimum": 1 },
+        "text": { "type": "string", "minLength": 1 }
+      },
+      "additionalProperties": true
+    }
+  }
+}

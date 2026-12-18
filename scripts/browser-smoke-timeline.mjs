@@ -29,8 +29,14 @@ try{
  await new Promise(resolve=>setTimeout(resolve,2500));
  const before=await page.evaluate(()=>document.body.innerText);
  assert.match(before,/共享渲染引擎/,'第一镜标题没有渲染出来');
+ const controls=await page.evaluate(()=>({video:Boolean(document.querySelector('video')),buttons:[...document.querySelectorAll('button')].map(button=>button.getAttribute('aria-label')||button.textContent).filter(Boolean)}));
+ assert.ok(controls.video,'Player 没有挂载 video 元素');
  await page.evaluate(()=>{window.postMessage({type:'seek',frame:40},'*');return new Promise(resolve=>setTimeout(resolve,600))});
  const after=await page.evaluate(()=>document.body.innerText);
  assert.notEqual(before,after,'定位到第 40 帧后画面没有变化');
+ const seekState=await page.evaluate(()=>({currentTime:document.querySelector('video')?.currentTime||0,duration:document.querySelector('video')?.duration||0}));
+ assert.ok(seekState.duration>0,'Player 没有可播放时长');
+ await page.evaluate(()=>document.querySelector('video')?.pause());
+ assert.equal(await page.evaluate(()=>document.querySelector('video')?.paused),true,'Player 暂停控件未生效');
  console.log('PASS: 共享引擎 Player 在真实 Chromium 中渲染两镜时间轴，并能按帧定位');
 }finally{await browser.close({silent:true});server.close()}

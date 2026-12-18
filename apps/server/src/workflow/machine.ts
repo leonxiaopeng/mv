@@ -32,6 +32,10 @@ import {injectReferenceBreakdown,referenceBreakdownNote,hasReferenceBreakdown,va
 import {injectStyleContext,styleLibraryNote} from '../styles/library.ts';
 import {referenceStyleFromImage} from '../artifacts/style-options.ts';
 import {readManifestData,diffWorkbenchProject} from '../editors/workbench-manifest.ts';
+import {approvalFor,invalidateApprovals,checkpointIdFor} from './domain.ts';
+import {validateUploadedMaterials} from './materials.ts';
+import {assertProductionGate} from './production.ts';
+import {runVisualQa} from '../qa/visual.ts';
 
 // Creative stage → public state and checkpoint. The platform only knows three
 // user gates (plan, storyboard/first-shot, delivery). Every Skill-specific
@@ -338,7 +342,7 @@ export class Workflow {
     for(const scene of revision.artifact?.scenes||[])if(/待制作|占位|placeholder/i.test(scene.design||'')||/placeholder/i.test(scene.implementation?.componentId||''))placeholderScenes.add(scene.id);
     assert(!placeholderScenes.size,'以下镜头仍是占位内容，不能批准成片：'+[...placeholderScenes].join('、'));
    }
-   const checkpointId=stage==='production'?'delivery':stage;
+   const checkpointId=checkpointIdFor(stage);
    const checkpoint=project.checkpoints?.[checkpointId];
    assert(checkpoint,'当前没有可审批的检查点：'+checkpointId);
    if(checkpoint.status==='approved'&&checkpoint.approvedHash===expectedHash&&project.approvals.some((entry:any)=>entry.stage===stage&&entry.hash===expectedHash))return project;
@@ -372,13 +376,10 @@ export class Workflow {
    // revision silently bypass a fresh storyboard approval.
    if((stage==='storyboard'||stage==='production')&&(visualNotes||assets.length))stage='keyframes';
    if(sceneId)assert(stage!=='plan'&&project.revisions[stage]?.artifact?.scenes.some((scene:any)=>scene.id===sceneId),'所选镜头不存在');
-   const known=new Set((project.assets||[]).map(relativeAssetPath));
-   for(const asset of assets){
-    const rel=relativeAssetPath(asset);
-    assert(typeof asset.name==='string'&&path.basename(asset.name)===asset.name&&typeof asset.path==='string','新增素材格式错误');
-    assert(!known.has(rel),'重复素材路径：'+rel);known.add(rel);
-    assert(realpathSync(asset.path).startsWith(realpathSync(this.uploadsRoot)+path.sep)&&statSync(asset.path).isFile(),'素材必须通过工作台上传');
-   }
+   const known=new Set<string>((project.assets||[]).map(relativeAssetPath));
+   // Material validation is kept separate from revision semantics so upload
+   // rules can evolve without making the state machine larger.
+   validateUploadedMaterials(assets,this.uploadsRoot,known);
    if(stage==='plan')delete project.materialStrategy;
    setState(project,'REVISION_REQUIRED',x=>this.store.save(x));
    delete project.outputJob;
@@ -386,7 +387,7 @@ export class Workflow {
    project.assets.push(...assets.map(asset=>({...asset,origin:'user_revision',sceneId,addedAt:new Date().toISOString()})));
    if(assets.length)project.assetsDirty=true;
    if(stage!=='production')project.assetsDirty=true;
-   this.invalidate(project,stage);
+   invalidateApprovals(project,stage);
    const downstreamToDrop=stage==='plan'?['keyframes','storyboard','production']:stage==='keyframes'?['storyboard','production']:stage==='storyboard'?['production']:[];
    for(const downstream of downstreamToDrop)if(project.revisions[downstream]){project.revisionHistory||=[];project.revisionHistory.push({stage:downstream,revision:project.revisions[downstream]});delete project.revisions[downstream]}
    // Production is one whole-film job. A revision that names one scene is a
@@ -553,7 +554,7 @@ export class Workflow {
  }
  cancel(id:string){
   const job=this.current;
-  if(job?.project===id)this.abort?.abort();
+  if(job?.project===id){job.cancelRequested=true;job.cancelRequestedAt=new Date().toISOString();job.resumeCheckpoint={stage:job.stage,logTail:String(job.log||'').slice(-4000)};this.store.job(job);this.abort?.abort();}
   else this.store.transaction(()=>{
    for(const queued of this.store.jobs(id).filter((entry:any)=>['queued','waiting'].includes(entry.status))){queued.status='cancelled';this.store.job(queued);const project=this.store.get(id);project.status='FAILED';project.failedStage=queued.stage;project.error='用户取消';this.store.save(project);for(const item of this.store.interactions(id).filter((item:any)=>item.taskId===queued.id&&item.status==='pending'))this.store.interaction({...item,status:'invalidated',updatedAt:new Date().toISOString()})}
   });
@@ -1450,7 +1451,7 @@ ${motionCardSection}${assetSection}## 相关工程文件
   if(this.busy)return;
   const job=this.store.next();if(!job)return;
   this.busy=true;this.current=job;this.abort=new AbortController();
-  let log='';const onLog=(text:string)=>{log=(log+text).slice(-30000);job.log=log;this.store.job(job)};
+  let log='';const onLog=(text:string)=>{log=(log+text).slice(-30000);job.log=log;job.resumeCheckpoint={stage:job.stage,updatedAt:new Date().toISOString(),logTail:log.slice(-4000)};this.store.job(job)};
   try{
    job.status='running';this.store.job(job);
    const project=this.store.get(job.project);
@@ -1638,10 +1639,7 @@ ${motionCardSection}${assetSection}## 相关工程文件
    // —— creative stages ——
    // The plan gates storyboard and production; the storyboard checkpoint gates
    // production. Both approvals are bound to the exact revision hash.
-   if(job.stage!=='plan'&&project.checkpoints?.plan){
-    assert(project.checkpoints.plan.status==='approved','创作方案尚未批准，不能开始关键帧、分镜或制作');
-    assert(project.checkpoints.plan.approvedHash===project.revisions.plan?.hash,'创作方案已变化，必须重新审核');
-   }
+   assertProductionGate(project,job.stage);
    // Legacy projects that still expose an independent keyframes checkpoint keep
    // its approval gate; the new flow reviews keyframes together with the pilot.
    if(job.stage==='storyboard'&&project.checkpoints?.keyframes){
@@ -2002,6 +2000,9 @@ ${motionCardSection}${assetSection}## 相关工程文件
     setState(project,'PRODUCTION',x=>this.store.save(x));
     const renderResult:any=await this.renderer.render(cwd,artifact,path.join(cwd,'.studio-render/preview.mp4'),job.stage==='storyboard'?'pilot':'preview');
     if(renderResult?.warnings?.length)artifact.reviewWarnings=[...new Set([...(artifact.reviewWarnings||[]),...renderResult.warnings])];
+    const visualQa=await runVisualQa(path.join(cwd,'.studio-render/preview.mp4'),artifact.scenes||[],artifact.fps||30,path.join(cwd,'.studio-tmp','visual-qa'));
+    if(visualQa.warnings.length)artifact.reviewWarnings=[...new Set([...(artifact.reviewWarnings||[]),...visualQa.warnings])];
+    artifact.visualQa={ok:visualQa.ok,warnings:visualQa.warnings,blackFrameCount:visualQa.blackFrameCount,checkedAt:new Date().toISOString()};
     if(this.abort.signal.aborted)throw new Error('用户取消');
     const styleFrames=job.stage==='storyboard'&&this.renderer.styleFrames?await this.renderer.styleFrames(path.join(cwd,'.studio-render/preview.mp4'),artifact.scenes[0].durationFrames,artifact.fps,path.join(cwd,'.studio-render/style-frames')):[];
     if(project.revisions[job.stage]?.quality){project.revisionHistory||=[];project.revisionHistory.push({stage:job.stage,revision:project.revisions[job.stage]})}
@@ -2034,13 +2035,13 @@ ${motionCardSection}${assetSection}## 相关工程文件
     if(note){const at=new Date().toISOString();const label=reviewAgentLabel(job.reviewAgent||note.assignee||'codex');note.status='失败';note.updatedAt=at;note.progressStage='返修失败：'+e.message;note.stageAt=at;note.eta=null;note.doneAt=at;note.owner=null;note.assignee='manual';note.log.push({at,stage:'返修失败：'+e.message,owner:label})}
     project.status=job.previousStatus==='COMPLETED'?'DELIVERY_REVIEW':(job.previousStatus||'PRODUCTION');
     project.error=e.message;this.store.save(project);
-    job.status='failed';job.error=e.message;
+    job.status=job.cancelRequested||this.abort?.signal.aborted?'cancelled':'failed';job.error=e.message;
    }else if(job.stage==='preview-refresh'||job.stage==='workbench-preview'){
     project.status=job.previousStatus||project.status;project.error=e.message;this.store.save(project);
-    job.status='failed';job.error=e.message;
+    job.status=job.cancelRequested||this.abort?.signal.aborted?'cancelled':'failed';job.error=e.message;
    }else{
     project.status='FAILED';project.failedStage=job.stage;project.error=e.message;this.store.save(project);
-    job.status='failed';job.error=e.message;
+    job.status=job.cancelRequested||this.abort?.signal.aborted?'cancelled':'failed';job.error=e.message;
    }
   }finally{
    // Agent sandboxes and per-job renders leave large scratch directories behind
