@@ -108,7 +108,7 @@ const productionRepairRules=`本阶段是平台的单镜返修节点（task.scen
 
 const closing=`平台边界：禁止安装或更新依赖或创建 node_modules（平台渲染器从共享 runtime 解析依赖）、禁止导出最终 MP4（预览可选）、禁止写工作目录之外的文件、禁止伪造素材或动画、禁止用静态图冒充动画。
 遇到素材缺失、工具不可用或某镜无法按方案实现时，按所选 Skill 的规则处理（包括素材降级、图形替代、记录缺口或向用户提问），把取舍写进产物、design 和最终摘要；不得伪造。只有整镜的叙事无法表达时才写 assetRequests，并在摘要说明。
-素材检索/下载优先使用工作目录提供的 skills_producer/context/asset-finder.mjs 和已有授权来源（见任务里的素材检索工具说明）；页面截图/图片视频生成/TTS 等当前工具或授权确实不可用时，不要安装、不要提交或伪造，继续完成不依赖它的部分，并在最终摘要列出。最终只回复完成摘要：完成项、未完成项、替代方案、缺失素材和已做的真实检查。`;
+素材检索/下载优先使用工作目录提供的 skills_producer/context/asset-finder.mjs 和已有授权来源（见任务里的素材检索工具说明）；页面截图/图片视频生成/TTS 等当前工具或授权确实不可用时，不要安装、不要提交或伪造，继续完成不依赖它的部分，并在最终摘要列出。如果需要用户决定，必须立即发出统一交互协议并暂停当前轮；不要把阻塞问题写入摘要、openQuestions 或 creative-script.questions 后继续推进。只有不需要用户决定时，才回复完成摘要：完成项、未完成项、替代方案、缺失素材和已做的真实检查。`;
 
 const defaultPhases:SkillPhase[]=[
  {id:'plan',title:'素材理解与创作规划',description:'按 Skill 规则完成素材理解、脚本与创作方案',reads:['SKILL.md'],outputs:['creative-plan.json'],checkpoint:'platform:plan',platform:'plan',kind:'approval'},

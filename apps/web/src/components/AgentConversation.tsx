@@ -1,4 +1,4 @@
-import React,{useEffect,useState} from 'react';
+import React,{useEffect,useRef,useState} from 'react';
 import {api} from '../api/client';
 
 const stageNames:Record<string,string>={analysis:'素材分析',plan:'创作方案',keyframes:'关键帧与分镜',storyboard:'首镜样片',production:'整片制作',conversation:'对话'};
@@ -18,6 +18,8 @@ export function AgentConversation({project}:{project:any}){
  const [data,setData]=useState<any>({messages:[],interactions:[]});
  const [text,setText]=useState('');const [answers,setAnswers]=useState<Record<string,any>>({});const [error,setError]=useState('');const [busy,setBusy]=useState(false);
  const [dismissed,setDismissed]=useState<string[]>([]);
+ const modalRef=useRef<HTMLDivElement>(null);
+ const returnFocusRef=useRef<HTMLElement|null>(null);
  useEffect(()=>{let live=true;api(`/api/projects/${project.id}/conversation`).then(value=>{if(live)setData(value)}).catch(e=>{if(live)setError(e.message)});return()=>{live=false}},[project.id,project.status,project.jobs?.at(-1)?.status,project.jobs?.at(-1)?.log]);
  // While a task is running or waiting, poll the conversation as a safety net
  // for SSE hiccups so a pending Skill question still pops up immediately.
@@ -26,6 +28,23 @@ export function AgentConversation({project}:{project:any}){
  const answer=async(item:any,value:any)=>{setBusy(true);setError('');try{await api(`/api/projects/${project.id}/conversation/answer`,{interactionId:item.interactionId,version:item.version,answer:value});setData(await api(`/api/projects/${project.id}/conversation`))}catch(e:any){setError(e.message)}finally{setBusy(false)}};
  const pending=(data.interactions||[]).filter((item:any)=>item.status==='pending');
  const activeModal=pending.find((item:any)=>!dismissed.includes(item.interactionId))||null;
+ useEffect(()=>{
+  if(!activeModal)return;
+  returnFocusRef.current=document.activeElement instanceof HTMLElement?document.activeElement:null;
+  const modal=modalRef.current;
+  modal?.querySelector<HTMLElement>('textarea, input:not([type="hidden"]), button')?.focus();
+  const onKeyDown=(event:KeyboardEvent)=>{
+   if(event.key==='Escape'){event.preventDefault();setDismissed(current=>current.includes(activeModal.interactionId)?current:[...current,activeModal.interactionId]);return}
+   if(event.key!=='Tab'||!modal)return;
+   const controls=Array.from(modal.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), a[href]'));
+   if(!controls.length)return;
+   const first=controls[0],last=controls[controls.length-1];
+   if(event.shiftKey&&document.activeElement===first){event.preventDefault();last.focus()}
+   else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first.focus()}
+  };
+  document.addEventListener('keydown',onKeyDown);
+  return()=>{document.removeEventListener('keydown',onKeyDown);returnFocusRef.current?.focus()};
+ },[activeModal?.interactionId]);
  const dismiss=(item:any)=>setDismissed(current=>current.includes(item.interactionId)?current:[...current,item.interactionId]);
  const batchAnswers=(item:any)=>(answers[item.interactionId]&&typeof answers[item.interactionId]==='object'&&!Array.isArray(answers[item.interactionId])?answers[item.interactionId]:emptyAnswers(item))||{};
  const setBatch=(item:any,qid:string,value:any)=>setAnswers(current=>{const batch=current[item.interactionId]&&typeof current[item.interactionId]==='object'&&!Array.isArray(current[item.interactionId])?{...current[item.interactionId]}:batchAnswers(item);return {...current,[item.interactionId]:{...batch,[qid]:value}}});
@@ -61,7 +80,7 @@ export function AgentConversation({project}:{project:any}){
  const pendingSummary=(item:any)=>interactionQuestions(item)?.map(q=>q.question).filter(Boolean).join('；')||item.question||'请确认';
  return <>
   {activeModal&&<div className="interaction-modal-backdrop" onMouseDown={e=>{if(e.target===e.currentTarget)dismiss(activeModal)}}>
-   <div className="interaction-modal" role="dialog" aria-modal="true" aria-labelledby="interaction-modal-title">
+   <div ref={modalRef} className="interaction-modal" role="dialog" aria-modal="true" aria-labelledby="interaction-modal-title">
     <div className="interaction-modal-head">
      <div><span className="eyebrow">{activeModal.source==='platform'?'PLATFORM CONFIRMATION':'SKILL INTERACTION'} · {stageNames[activeModal.stage]||activeModal.stage}</span><h3 id="interaction-modal-title">{activeModal.source==='platform'?`进入${stageNames[activeModal.stage]||activeModal.stage}前需要你的确认`:`${stageNames[activeModal.stage]||activeModal.stage}需要你的确认`}</h3></div>
      <button className="link" onClick={()=>dismiss(activeModal)}>稍后处理</button>

@@ -2000,7 +2000,7 @@ ${motionCardSection}${assetSection}## 相关工程文件
     setState(project,'PRODUCTION',x=>this.store.save(x));
     const renderResult:any=await this.renderer.render(cwd,artifact,path.join(cwd,'.studio-render/preview.mp4'),job.stage==='storyboard'?'pilot':'preview');
     if(renderResult?.warnings?.length)artifact.reviewWarnings=[...new Set([...(artifact.reviewWarnings||[]),...renderResult.warnings])];
-    const visualQa=await runVisualQa(path.join(cwd,'.studio-render/preview.mp4'),artifact.scenes||[],artifact.fps||30,path.join(cwd,'.studio-tmp','visual-qa'));
+    const visualQa=await runVisualQa(path.join(cwd,'.studio-render/preview.mp4'),artifact,path.join(cwd,'.studio-tmp','visual-qa'));
     if(visualQa.warnings.length)artifact.reviewWarnings=[...new Set([...(artifact.reviewWarnings||[]),...visualQa.warnings])];
     artifact.visualQa={ok:visualQa.ok,warnings:visualQa.warnings,blackFrameCount:visualQa.blackFrameCount,checkedAt:new Date().toISOString()};
     if(this.abort.signal.aborted)throw new Error('用户取消');

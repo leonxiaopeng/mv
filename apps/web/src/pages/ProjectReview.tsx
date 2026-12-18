@@ -48,6 +48,7 @@ function ProductionReview({p,action}:{p:any,action:(name:string,data?:any)=>Prom
  const approveLabel=stage==='storyboard'?(p.checkpoints?.storyboard?.title?`确认${p.checkpoints.storyboard.title} · 进入整片`:'确认这版 · 开始整片制作'):(p.checkpoints?.delivery?.title?`通过${p.checkpoints.delivery.title} · 高清导出`:'通过这版 · 高清导出');
  const refreshPreview=async()=>{if(refreshingPreview)return;setRefreshingPreview(true);try{await action('preview/refresh',{stage})}finally{setRefreshingPreview(false)}};
  return <div className="review-workbench-shell">
+  {revision.artifact.visualQa&&<div className={`review-warnings visual-qa-${revision.artifact.visualQa.ok?'ok':'warn'}`}><strong>独立视觉 QA：{revision.artifact.visualQa.ok?'通过':'有提示'}</strong><span> · 黑帧 {revision.artifact.visualQa.blackFrameCount||0} · 冻结镜头 {revision.artifact.visualQa.frozenSceneCount||0} · 重复镜头 {revision.artifact.visualQa.duplicateSceneCount||0}{revision.artifact.visualQa.hasAudio===false?' · 缺少音轨':''}</span>{revision.artifact.visualQa.warnings?.length>0&&<ul>{revision.artifact.visualQa.warnings.map((warning:string,index:number)=><li key={index}>{warning}</li>)}</ul>}</div>}
   {revision.previewStale&&<div className="review-stale-notice"><span>单镜返修后的整片预览尚未重新合成；当前显示的是返修前整片画面 + 该镜的新版本片段，审核和导出前需要重新合成整片预览。</span><button className="secondary" disabled={locked||viewingOld||refreshingPreview} onClick={()=>void refreshPreview()}>{refreshingPreview?'正在提交…':'重新合成整片预览'}</button></div>}
   <ReviewWorkbench project={p} revision={revision} stageLabel={checkpoint?.title} stage={stage==='production'?'production':'storyboard'} action={action} history={history} viewJobId={viewJobId} onSelectRevision={id=>setViewJobId(id)} viewingOld={viewingOld} approveLabel={approveLabel} canApprove={canReview} onApprove={()=>{void action(approveAction,{hash:currentRevision.hash})}} locked={locked} warnings={revision.artifact.reviewWarnings||[]}/>
   {revision.artifact.placeholderScenes?.length>0&&<p className="history-notice">镜头 {revision.artifact.placeholderScenes.join('、')} 目前只有结构占位（按分镜素材排布，没有真实画面设计），请要求返修后再批准。</p>}
@@ -114,8 +115,8 @@ export function ProjectReview({project:p,action,onDelete,capabilities}:{project:
   {p.error&&<div className="error">{p.error}</div>}
   {workbenchError&&<div className="error" role="alert">{workbenchError}</div>}
   <ProjectProgress project={p}/>
-  {showProduction&&<ProductionReview p={p} action={action}/>}
   <AgentConversation project={p}/>
+  {showProduction&&<ProductionReview p={p} action={action}/>}
   {planApproved&&<CreativeScript script={p.script||p.revisions?.plan?.plan?.script||null} title="创作脚本" hint="口播、时间与素材安排；需要调整可在创作对话中告诉 Agent。"/>}
   {(!planApproved||planPending||p.status==='PLANNING'||p.status==='ANALYZING'||p.status==='CREATED')&&<CreativeAnalysis project={p} action={action} capabilities={capabilities}/>}
   <details className="panel project-media-collapsed"><summary>项目与素材（{p.assets?.length||0} 个用户素材）</summary><Assets project={p}/></details>

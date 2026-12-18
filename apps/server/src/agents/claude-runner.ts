@@ -91,13 +91,18 @@ export class ClaudeAdapter {
    await ensureRuntimeDir(ctx.cwd);
    const isolationFile=runtimePath(ctx.cwd,'isolation.sb');
    await writeFile(isolationFile,profile);
-   const args=['-f',isolationFile,this.command,'-p','--output-format','stream-json','--verbose','--permission-mode','bypassPermissions','--no-session-persistence','--disable-slash-commands','--strict-mcp-config','--no-chrome'];
+   const args=['-f',isolationFile,this.command,'-p','--output-format','stream-json','--verbose','--permission-mode','bypassPermissions','--disable-slash-commands','--strict-mcp-config','--no-chrome'];
+   if(typeof task.sessionId==='string'&&task.sessionId)args.push('--resume',task.sessionId);
    // Claude Code confines file tools to the working directory; the Skill lives
    // outside it, so grant read access explicitly (writes stay denied by the sandbox).
    for(const dir of ctx.readDirs||[])args.push('--add-dir',dir);
    if(task.model)args.push('--model',task.model);
-   const protocol='\n需要用户输入时，可以结束本轮并最终只输出 JSON，结构兼容以下几种写法：{"interaction":{"type":"question|choice|clarification|approval|revision_request","interactionId":"新 UUID","question":"问题总述","questions":[{"id":"q1","kind":"question|choice|multi","question":"具体问题","context":"为什么需要用户决定","options":[],"multiple":false,"placeholder":"补充提示","allowAgentDefault":true}],"options":[],"multiple":false,"artifactRefs":[]},"summary":"进度"}。交互形式由你按需要决定：单问题或多问题、单选或多选、选项或自由回答都可以。不要自行回答或批准。';
-   const output=await run('/usr/bin/sandbox-exec',args,{...ctx,env:{...process.env,CLAUDE_CONFIG_DIR:configDir,TMPDIR:taskTmp,TMP:taskTmp,TEMP:taskTmp,CFFIXED_USER_HOME:taskHome,XDG_CACHE_HOME:path.join(realCwd,'.studio-cache'),XDG_CONFIG_HOME:path.join(taskHome,'.config'),...toolEnvironment()},input:ctx.prompt+protocol});
+   const protocol='\n交互协议：运行中一旦需要用户输入，立即输出唯一的 interaction JSON（可嵌在当前 stream event 中）并停止当前轮；不要继续猜测，也不要把阻塞问题写进摘要、openQuestions 或 creative-script.questions。结构兼容以下几种写法：{"interaction":{"type":"question|choice|clarification|approval|revision_request","interactionId":"新 UUID","question":"问题总述","questions":[{"id":"q1","kind":"question|choice|multi","question":"具体问题","context":"为什么需要用户决定","options":[],"multiple":false,"placeholder":"补充提示","allowAgentDefault":true}],"options":[],"multiple":false,"artifactRefs":[]},"summary":"进度"}。交互形式由你按需要决定：单问题或多问题、单选或多选、选项或自由回答都可以。不要自行回答或批准。';
+   let sessionId=task.sessionId,liveInteraction:any=null;
+   const textOf=(value:any):string=>{if(typeof value==='string')return value;if(Array.isArray(value))return value.map(textOf).join('\n');if(value&&typeof value==='object')return Object.values(value).map(textOf).join('\n');return ''};
+   const onLine=(line:string)=>{try{const event=JSON.parse(line);sessionId=event.session_id||event.sessionId||sessionId;const parsed=parseAgentFinalJson(textOf(event));if(parsed?.interaction){liveInteraction=parsed.interaction;return true}}catch{}return false};
+   const output=await run('/usr/bin/sandbox-exec',args,{...ctx,onLine,env:{...process.env,CLAUDE_CONFIG_DIR:configDir,TMPDIR:taskTmp,TMP:taskTmp,TEMP:taskTmp,CFFIXED_USER_HOME:taskHome,XDG_CACHE_HOME:path.join(realCwd,'.studio-cache'),XDG_CONFIG_HOME:path.join(taskHome,'.config'),...toolEnvironment()},input:ctx.prompt+protocol});
+   if(liveInteraction)return {workDir:ctx.cwd,interaction:liveInteraction,sessionId};
    const result=assertClaudeResult(output);
    const final=String(result.result||'').trim();const parsed=parseAgentFinalJson(final)
    return {workDir:ctx.cwd,summary:parsed?.summary||(!parsed?.interaction?final:undefined),interaction:parsed?.interaction};
