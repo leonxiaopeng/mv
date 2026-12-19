@@ -17,6 +17,7 @@
 | `agent-view.ts` | 任务书用的纯函数：压缩素材/消息、交互问题归一化、脚本段落范围锁定等 |
 | `prompts.ts` | 通用提示词常量（输出纪律、工作目录治理） |
 | `flow.ts` | 预设审核流程：`defaultFlow`、`flowFor`、`nextStage`、`prevStage` |
+| `phase-status.ts` | 按预设 flow 推导 Skill manifest 每个 phase 的展示状态（跳过关键帧/首镜的阶段不会卡在 pending） |
 | `production.ts` | 制作/导出闸门：按 flow 校验方案与其后一个检查点 |
 | `domain.ts` / `guards.ts` / `transitions.ts` / `materials.ts` | 审批哈希与失效、guard 校验、状态映射、上传素材校验 |
 | `material-strategy.ts` | 方案批准后的素材策略确认弹窗 |

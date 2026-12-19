@@ -4,6 +4,20 @@ import path from 'node:path';
 export const stages=['plan','keyframes','storyboard','production','export'];
 export function assert(ok,message){if(!ok)throw new Error(message)}
 export const hash=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
+// "16:9" → 16/9. Invalid values return null so callers can reject them up front.
+export function aspectRatio(aspect:string){
+ const match=/^(\d+(?:\.\d+)?):(\d+(?:\.\d+)?)$/.exec(String(aspect||'').trim());
+ if(!match)return null;
+ const width=Number(match[1]),height=Number(match[2]);
+ return width>0&&height>0?width/height:null;
+}
+// An artifact's width/height must match the project's chosen screen ratio.
+export function assertAspect(aspect:string|undefined,artifact:any){
+ const expected=aspectRatio(aspect||'');
+ if(!expected||!artifact?.width||!artifact?.height)return;
+ const actual=artifact.width/artifact.height;
+ if(Math.abs(actual-expected)>.01)throw new Error(`产物画幅 ${artifact.width}×${artifact.height} 与项目画面比例 ${aspect} 不一致`);
+}
 // CLI transcripts are incomplete, so missing read events cannot prove a Skill
 // file was not opened. Keep the existence check and report read evidence without
 // turning a best-effort observation into a workflow failure.

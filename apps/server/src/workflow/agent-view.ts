@@ -3,8 +3,19 @@ import {fileURLToPath} from 'node:url';
 import {assert} from '../../../../packages/shared/src/contracts.ts';
 import {assertPreset} from '../skills/presets.ts';
 
-export const reviewAgentLabels:Record<string,string>={codex:'Codex',claude:'Claude'};
-export const reviewAgentLabel=(agentId:string)=>reviewAgentLabels[agentId]||(agentId?agentId.charAt(0).toUpperCase()+agentId.slice(1):'执行器');
+// Agents and their display names come from the adapter registry; nothing in
+// the workflow hardcodes a specific agent id.
+export const reviewAgentLabel=(agentId:string)=>agentId&&agentId!=='manual'?agentId.charAt(0).toUpperCase()+agentId.slice(1):'执行器';
+export const isRegisteredAgent=(ctx:any,agentId:any)=>typeof agentId==='string'&&agentId!=='manual'&&Boolean(ctx?.agents?.[agentId]);
+// Pick a review/repair executor from the registry: explicit reviewAgent config
+// first, then the first registered agent that is not the stage's own executor.
+export const defaultReviewAgent=(ctx:any,config:any)=>{
+ const explicit=config?.reviewAgent||ctx?.defaults?.reviewAgent;
+ if(isRegisteredAgent(ctx,explicit))return explicit;
+ const stageAgent=config?.agent;
+ const candidate=Object.keys(ctx?.agents||{}).find(id=>id!=='manual'&&id!==stageAgent);
+ return candidate||null;
+};
 export const compactAgentText=(value:any,max:number)=>{const text=String(value||'');return text.length>max?text.slice(0,max)+'…':text};
 export const compactAgentAsset=(asset:any,keyframes:string[])=>{
  const {path:_controllerPath,metadata,...rest}=asset||{};
