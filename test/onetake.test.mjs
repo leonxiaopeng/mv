@@ -56,3 +56,32 @@ test('onetake 注册到适配器配置',async()=>{
  assert.ok(registry.skills['onetake']);
  assert.equal(registry.skills['onetake'].id,'onetake');
 });
+
+import {IndexedArtifactAdapter} from '../apps/server/src/artifacts/collector.ts';
+async function compFixture(t,extra={}){
+ const root=await mkdtemp(path.join(os.tmpdir(),'comp-'));t.after(()=>rm(root,{recursive:true,force:true}));
+ const storyboard={schemaVersion:1,fps:30,width:1920,height:1080,scenes:[{id:'b1',startFrame:0,durationFrames:90,narration:'',design:'点变成标题',assets:[]}]};
+ await writeFile(path.join(root,'storyboard.json'),JSON.stringify(storyboard));
+ await writeFile(path.join(root,'comp.html'),'<html></html>');
+ const index={engine:'comp',storyboard:'storyboard.json',comp:'comp.html',...extra};
+ await writeFile(path.join(root,'studio-artifacts.json'),JSON.stringify(index));
+ return {root,storyboard,index};
+}
+test('收集器识别 comp 引擎并校验 comp 与 audio 路径',async t=>{
+ const collector=new IndexedArtifactAdapter();
+ const {root}=await compFixture(t);
+ const result=await collector.collect(root,'production');
+ assert.equal(result.engine,'comp');
+ assert.equal(result.comp,'comp.html');
+ assert.equal(result.audio,null);
+ assert.equal(result.source,null);
+ assert.equal(result.storyboard.scenes[0].id,'b1');
+ const {root:withAudio}=await compFixture(t,{audio:'mix.wav'});
+ await writeFile(path.join(withAudio,'mix.wav'),'wav');
+ const audioResult=await collector.collect(withAudio,'production');
+ assert.equal(audioResult.audio,'mix.wav');
+ const {root:bad}=await compFixture(t,{comp:'../outside.html'});
+ await assert.rejects(collector.collect(bad,'production'),/越界/);
+ const {root:missing}=await compFixture(t,{comp:'missing.html'});
+ await assert.rejects(collector.collect(missing,'production'));
+});

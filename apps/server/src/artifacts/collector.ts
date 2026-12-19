@@ -44,10 +44,17 @@ export class IndexedArtifactAdapter {
  // renders it. An explicit `timeline`/`engine` field, a storyboard-only layout,
  // or a bare timeline.json (when no Remotion project is indexed) selects it;
  // an indexed Remotion project with nothing else stays native.
- const engine=index.engine||(index.timeline?'timeline':index.remotion?'native':has('storyboard.json')?'timeline':'native');
+ const engine=index.engine||(index.timeline?'timeline':index.remotion?'native':index.comp?'comp':has('storyboard.json')?'timeline':'native');
  const timelineIndex=engine==='timeline'?(typeof index.timeline==='string'?index.timeline:has('timeline.json')?'timeline.json':null):null;
  if(engine==='timeline'&&!timelineIndex)assert(has('storyboard.json'),'时间轴工程必须提供 storyboard.json');
  if(timelineIndex)await safeFile(workDir,timelineIndex);
+ let comp:string|null=null,audio:string|null=null;
+ if(engine==='comp'){
+  assert(typeof index.comp==='string'&&index.comp.trim(),'comp 引擎必须在 studio-artifacts.json 写 comp 路径');
+  await safeFile(workDir,index.comp);
+  comp=index.comp;
+  if(index.audio!==undefined){assert(typeof index.audio==='string'&&index.audio.trim(),'audio 路径无效');await safeFile(workDir,index.audio);audio=index.audio}
+ }
  const storyboard=validateArtifact(JSON.parse(await readFile(await safeFile(workDir,index.storyboard),'utf8')),engine==='timeline'?'storyboard':stage);
  let source:any=null;if(index.remotion){const root=path.resolve(workDir,index.remotion.root||'.');assert(root===path.resolve(workDir)||root.startsWith(path.resolve(workDir)+path.sep),'Remotion 根目录越界');await safeFile(root,index.remotion.entry);if(index.remotion.componentModule)await safeFile(root,index.remotion.componentModule);source={...index.remotion,root:path.relative(workDir,root)||'.'};storyboard.entry=source.entry;storyboard.compositionId=source.compositionId}
  let preview:string|null=index.preview||null;
@@ -58,7 +65,7 @@ export class IndexedArtifactAdapter {
    // render would go before the platform renders from the native source. A
    // missing optional preview must not block collection when there is still a
    // buildable Remotion project or timeline to render.
-   if(!source&&engine!=='timeline')throw new Error('索引的 preview 文件不存在，且没有可渲染的 Remotion 工程或时间轴：'+preview);
+   if(!source&&engine!=='timeline'&&engine!=='comp')throw new Error('索引的 preview 文件不存在，且没有可渲染的 Remotion 工程或时间轴：'+preview);
    preview=null;
   }
  }
@@ -75,8 +82,8 @@ export class IndexedArtifactAdapter {
    motionSources[cardId]=relative;
   }
  }
- assert(preview||source||engine==='timeline','没有可播放预览、可构建的 Remotion 工程或时间轴');
- return {schemaVersion:1,artifacts,storyboard,source,preview,timeline:timelineIndex,shotbook:shotbookRelative,motionSources,engine,workDir,stage};
+ assert(preview||source||engine==='timeline'||engine==='comp','没有可播放预览、可构建的 Remotion 工程、时间轴或 comp 合成');
+ return {schemaVersion:1,artifacts,storyboard,source,preview,timeline:timelineIndex,comp,audio,shotbook:shotbookRelative,motionSources,engine,workDir,stage};
  }
  async validate(manifest:any){validateArtifact(manifest.storyboard,manifest.engine==='timeline'?'storyboard':manifest.stage);for(const item of manifest.artifacts)await safeFile(manifest.workDir,item.path);return manifest}
  async collect(workDir:string,stage:string){return this.validate(await this.normalize(await this.discover(workDir),{workDir,stage}))}
