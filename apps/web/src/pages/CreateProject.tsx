@@ -3,7 +3,7 @@ import {api,uploadFolder,folderFiles} from '../api/client';
 import {assetKind} from '../../../../packages/shared/src/assets';
 const kindNames={audio:'音频',video:'视频',image:'图片',subtitle:'字幕',code:'代码',document:'文稿 / 文档',other:'其他文件'};
 const DEFAULT_TITLE='',DEFAULT_BRIEF='';
-const defaults={mode:'voice',aspect:'16:9'};
+const defaults={aspect:'16:9'};
 
 // Creating a project now starts at a preset, not at a free-form Skill list.
 // The preset decides which Skill is used; capability checks run before the
@@ -13,7 +13,7 @@ export function CreateProject({capabilities,capabilitiesLoading=false,onCreate,o
  const [busy,setBusy]=useState(false),[files,setFiles]=useState<File[]>([]),[progress,setProgress]=useState('');
  const [uploadProgress,setUploadProgress]=useState<{done:number;total:number}|null>(null);
  const [preset,setPreset]=useState(''),[title,setTitle]=useState(DEFAULT_TITLE),[brief,setBrief]=useState(DEFAULT_BRIEF);
- const [mode,setMode]=useState(defaults.mode),[aspect,setAspect]=useState(defaults.aspect);
+ const [aspect,setAspect]=useState(defaults.aspect);
  const [agent,setAgent]=useState('');
  const [reuse,setReuse]=useState<'new'|'reuse'>('new');
  // 整片风格库（如 Lemo-Opuscar）：独立于制作 Skill，从 /api/style-libraries 读取本机已安装的库。
@@ -91,7 +91,7 @@ export function CreateProject({capabilities,capabilitiesLoading=false,onCreate,o
    const template=styleTemplate?{styleLibrary:styleTemplate.library,style:{id:styleTemplate.id,name:styleTemplate.name,nameCn:styleTemplate.nameCn,category:styleTemplate.category,film:styleTemplate.film,filmCn:styleTemplate.filmCn,line:styleTemplate.line,lineCn:styleTemplate.lineCn,uses:styleTemplate.uses}}:null;
    const effectiveBrief=String(data.get('brief')||brief).trim()||(remakeMode&&selectedReference?`复刻拆片「${selectedReference.title}」（${(selectedReference.outputs?.scenes||[]).length} 镜）的画面结构与节奏，口播、文字、画面和声音全部换成我的素材`: '');
    if(!effectiveBrief){onError(Error('请填写创作要求'));return}
-   const project=await api('/api/projects',{title:finalTitle,brief:effectiveBrief,assets,sourceFolder:folder,config,preset:activePreset,mode,aspect,template,referenceBreakdownId:remakeMode?selectedReference?.id:undefined});
+   const project=await api('/api/projects',{title:finalTitle,brief:effectiveBrief,assets,sourceFolder:folder,config,preset:activePreset,aspect,template,referenceBreakdownId:remakeMode?selectedReference?.id:undefined});
    await api(`/api/projects/${project.id}/analyze`,{});
    onCreate(project.id);
   }catch(e){onError(e)}finally{setBusy(false);setProgress('');setUploadProgress(null)}
@@ -109,7 +109,6 @@ export function CreateProject({capabilities,capabilitiesLoading=false,onCreate,o
    </div>}
    <label className="create-field">创作要求<textarea name="brief" value={brief} onChange={e=>setBrief(e.target.value)} required={!remakeMode} disabled={busy} placeholder={remakeMode?'补充复刻侧重点（可选）':'这支视频要讲什么？想传达怎样的感觉？'}/></label>
    <div className="create-format-row">
-    <fieldset className="create-segment-field" disabled={busy}><legend>制作模式</legend><div className="studio-segmented">{[{value:'voice',label:'口播驱动'},{value:'silent',label:'纯画面'}].map(item=><label key={item.value} className={mode===item.value?'active':''}><input type="radio" name="mode" value={item.value} checked={mode===item.value} onChange={()=>setMode(item.value)}/>{item.label}</label>)}</div></fieldset>
     <fieldset className="create-segment-field" disabled={busy}><legend>画面比例</legend><div className="studio-segmented aspect-segments">{['16:9','9:16','1:1'].map(value=><label key={value} className={aspect===value?'active':''}><input type="radio" name="aspect" value={value} checked={aspect===value} onChange={()=>setAspect(value)}/><i className={'aspect-icon aspect-'+value.replace(':','-')} aria-hidden="true"/>{value}</label>)}</div></fieldset>
    </div>
   </section>
@@ -175,7 +174,7 @@ export function CreateProject({capabilities,capabilitiesLoading=false,onCreate,o
   </fieldset></details>
   </div>
   <div className="create-inspector">
-   <section className="create-preview" aria-label="画面比例预览"><div className="create-preview-fog" aria-hidden="true"/><div className="create-preview-frame" data-aspect={aspect}><div className="preview-orbit" aria-hidden="true"/><div className="preview-orbit orbit-two" aria-hidden="true"/><div className="preview-frame-title"><small>{mode==='voice'?'口播驱动':'纯画面'}</small><strong>{title.trim()||'你的新作品'}</strong></div><span className="preview-corner" aria-hidden="true"/></div><div className="create-preview-caption"><span>画幅预览</span><strong>{aspect}</strong></div></section>
+   <section className="create-preview" aria-label="画面比例预览"><div className="create-preview-fog" aria-hidden="true"/><div className="create-preview-frame" data-aspect={aspect}><div className="preview-orbit" aria-hidden="true"/><div className="preview-orbit orbit-two" aria-hidden="true"/><div className="preview-frame-title"><small>{current?.title||'制作预览'}</small><strong>{title.trim()||'你的新作品'}</strong></div><span className="preview-corner" aria-hidden="true"/></div><div className="create-preview-caption"><span>画幅预览</span><strong>{aspect}</strong></div></section>
    <section className="create-summary"><div className="create-summary-head"><h3>创作准备</h3><span>{readiness.filter(item=>item.done).length} / {readiness.length}</span></div><div className="create-check-progress" aria-hidden="true">{readiness.map(item=><i key={item.id} data-done={item.done}/>)}</div><div className="create-checklist">{readiness.map(item=><button type="button" key={item.id} className="create-check" onClick={()=>{const target=document.getElementById(item.id);if(target instanceof HTMLDetailsElement)target.open=true;target?.scrollIntoView({block:'start',behavior:window.matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'})}}><span className={item.done?'check-done':'check-pending'}>{item.done?'✓':'·'}</span><span>{item.label}</span><span aria-hidden="true">›</span></button>)}</div>
    {uploadProgress&&uploadProgress.total>0&&<div className="upload-progress"><div className="progress-bar"><div className="progress-bar-fill" style={{width:`${Math.round(uploadProgress.done/uploadProgress.total*100)}%`}}/></div><span className="muted">已导入 {uploadProgress.done} / {uploadProgress.total} 个文件</span></div>}
    {progress&&<p role="status" className="status-line">{progress}</p>}

@@ -154,7 +154,7 @@ export async function runCreativeStage(ctx:any,project:any,job:any,projectDir:st
    const answeredInteractions=ctx.store.interactions(project.id).filter((item:any)=>item.status==='answered').map((item:any)=>({stage:item.stage,type:item.type,question:item.question,options:item.options||[],questions:item.questions||null,answer:item.answer,answerLabels:interactionAnswerLabels(item,item.answer)})).slice(-8);
    const task={
     id:job.id,stage:job.stage,sceneId:focus?.id,targetSceneId,focusScene:focus,repairOnly:Boolean(job.repairOnly),skillId:config.skill,brief:project.brief,
-    mode:project.mode,aspect:project.aspect,preset:project.preset,creationMode:project.creationMode||null,
+    aspect:project.aspect,preset:project.preset,creationMode:project.creationMode||null,
     analysis:undefined,
     assetManifest:compactAgentManifest(project.assetManifest),skillManifest:report?.manifest?{id:report.manifest.id,version:report.manifest.version,root:report.manifest.root}:undefined,
     skillRuntime:skillRuntime?{captureCommand:skillRuntime.captureCommand||null,sfxSourcing:Boolean(skillRuntime.sfxSourcing),workbenchLabel:skillRuntime.workbenchLabel||null,modes:skillRuntime.modes||[]}:undefined,

@@ -93,7 +93,7 @@ export function CreativeAnalysis({project,action,capabilities}:{project:any;acti
  return <div className="creative-analysis">
   <div className="analysis-head">
    <div><span className="eyebrow">AI PREPRODUCTION</span><h2>AI 素材整理与创作预演 · {project.title}</h2><p className="muted">{project.brief}</p></div>
-   <div className="analysis-meta"><span className="badge">{preset?.title||project.preset}</span><span className="badge">{(project.mode||'voice')} · {(project.aspect||'16:9')}</span></div>
+   <div className="analysis-meta"><span className="badge">{preset?.title||project.preset}</span><span className="badge">{project.aspect||'16:9'}</span></div>
   </div>
   <div className="analysis-grid">
    <aside className="analysis-side">

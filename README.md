@@ -88,7 +88,7 @@ config/adapters.json
 
 ## 使用与产物接入
 
-浏览器创建项目：选择制作预设（A Talkcraft 完整制作 / B Table-VideoSOP 完整制作 / C Table-VideoSOP 流程 + Talkcraft 动效资源（实验） / onetake 一镜到底动效短片），选择整个素材文件夹，填写创作要求。默认参数是「Go GMP 调度模型」、`voice`、`16:9`；同名项目不会被覆盖，只能新建版本（自动加 `vN`）或打开原项目。
+浏览器创建项目：选择制作预设（A Talkcraft 完整制作 / B Table-VideoSOP 完整制作 / C Table-VideoSOP 流程 + Talkcraft 动效资源（实验） / onetake 一镜到底动效短片），选择整个素材文件夹，填写创作要求。默认参数是「Go GMP 调度模型」、`16:9`；同名项目不会被覆盖，只能新建版本（自动加 `vN`）或打开原项目。
 
 公共状态是 `CREATED → ANALYZING → PLANNING → PLAN_REVIEW → PRODUCTION → DELIVERY_REVIEW → COMPLETED`（加 `REVISION_REQUIRED / FAILED`）。Skill 内部步骤（SHOTBOOK、DESIGN、样片、Workbench 回传等）由各自的 manifest 以检查点声明，平台只记录「待审核 / 已批准 + 版本哈希」，不写死某个 Skill 的专有阶段。
 

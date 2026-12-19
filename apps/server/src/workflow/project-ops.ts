@@ -88,7 +88,6 @@ export function create(ctx:any, input){
   const referenceBreakdown=input.referenceBreakdown&&typeof input.referenceBreakdown==='object'?input.referenceBreakdown:null;
   if(referenceBreakdown&&!hasReferenceBreakdown(referenceBreakdown))throw new Error('拆片参考快照无效：缺少镜头表');
   if(preset?.requiresReference&&!referenceBreakdown)throw new Error('当前制作预设需要先选择一次已完成的拆片作为复刻参考');
-  const mode=input.mode||ctx.defaults?.mode||'voice';
   const aspect=input.aspect||ctx.defaults?.aspect||'16:9';
   const config=input.config||ctx.defaults||{};
   config.plan||=config.storyboard||ctx.defaults?.storyboard||{};
@@ -147,7 +146,7 @@ export function create(ctx:any, input){
   }
   return ctx.store.save({
    id:randomUUID(),title:input.title,brief:input.brief,
-   mode,aspect,preset:presetId,
+   aspect,preset:presetId,
    // The Skill's creative mode (e.g. Shotcraft: template / free / guided). The
    // platform maps its review gates onto the chosen mode; unsupported modes are
    // rejected instead of being silently downgraded.
