@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import {createHash} from 'node:crypto';
 import {createRequire} from 'node:module';
 import type {Timeline} from '../../../packages/shared/src/timeline.ts';
+import {mimeForFile} from '../../../packages/shared/src/assets.ts';
 import {chromiumOptions} from './chromium-options.ts';
 
 // One long-lived Remotion entry for every project. The bundle is built once and
@@ -73,10 +74,7 @@ export async function ensureBundle(cacheDir=defaultCacheDir(),{force=false}={}):
  return {outDir,fingerprint,reused:false};
 }
 
-const mimeFor=(file:string)=>{
- const ext=path.extname(file).toLowerCase();
- return ({'.html':'text/html; charset=utf-8','.js':'application/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.json':'application/json','.map':'application/json','.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg','.webp':'image/webp','.gif':'image/gif','.svg':'image/svg+xml','.woff2':'font/woff2','.woff':'font/woff','.ttf':'font/ttf','.mp4':'video/mp4','.webm':'video/webm','.mp3':'audio/mpeg','.wav':'audio/wav','.m4a':'audio/mp4','.aac':'audio/aac','.srt':'text/plain; charset=utf-8','.ico':'image/x-icon'}[ext]||'application/octet-stream');
-};
+const mimeFor=(file:string)=>mimeForFile(file);
 
 /** Serve the bundle and one project's public folder from one origin without
  *  copying media into the bundle. Remotion resolves /public/* under the same

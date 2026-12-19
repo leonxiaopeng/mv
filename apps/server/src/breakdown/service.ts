@@ -13,6 +13,15 @@ const safeName=(value:any,fallback='file')=>{
  return clean||fallback;
 };
 const extOf=(name:string)=>path.extname(String(name||'')).toLowerCase();
+const validKindAndExt=(kind:'video'|'subtitle',originalName:string)=>{
+ const ext=extOf(originalName);
+ if(kind==='video'){
+  if(!VIDEO_EXTENSIONS.has(ext))throw new Error('原片只支持 mp4、mov、webm、mkv、m4v');
+  return {ext,filename:'原片'+ext};
+ }
+ if(!SUBTITLE_EXTENSIONS.has(ext))throw new Error('字幕只支持 srt 文件');
+ return {ext,filename:'原字幕.srt'};
+};
 
 /** A single breakdown record lives under data/breakdowns/<id>/next to the
  *  reference video it studies. Source video frames stay local; only files
@@ -79,19 +88,27 @@ export class BreakdownService{
   const record=await this.read(id);
   if(this.running.has(id))throw new Error('拆片任务正在运行，请等待完成后再替换文件');
   if(!buffer?.length)throw new Error('文件为空');
-  const ext=extOf(originalName);
+  const {filename}=validKindAndExt(kind,originalName);
+  await mkdir(this.dirFor(id),{recursive:true});
+  await writeFile(path.join(this.dirFor(id),filename),buffer);
+  return this.commitFile(record,kind,filename,originalName);
+ }
+ /** Same as saveFile, but the bytes already sit in a temp file on disk (used
+  *  by the HTTP upload route so large videos are never buffered in memory). */
+ async saveFileFromPath(id:string,kind:'video'|'subtitle',sourcePath:string,originalName:string){
+  const record=await this.read(id);
+  if(this.running.has(id))throw new Error('拆片任务正在运行，请等待完成后再替换文件');
+  const {filename}=validKindAndExt(kind,originalName);
+  await mkdir(this.dirFor(id),{recursive:true});
+  await rename(sourcePath,path.join(this.dirFor(id),filename));
+  return this.commitFile(record,kind,filename,originalName);
+ }
+ async commitFile(record:any,kind:'video'|'subtitle',filename:string,originalName:string){
   if(kind==='video'){
-   if(!VIDEO_EXTENSIONS.has(ext))throw new Error('原片只支持 mp4、mov、webm、mkv、m4v');
-   const filename='原片'+ext;
-   await mkdir(this.dirFor(id),{recursive:true});
-   await writeFile(path.join(this.dirFor(id),filename),buffer);
    record.videoFile=filename;record.originalName=safeName(originalName);
    record.stage='uploaded';record.status='原片已上传，可开始拆片';
    if(!record.subtitleFile)record.status=record.videoFile?'原片已上传，可开始拆片':'等待上传原片';
   }else{
-   if(!SUBTITLE_EXTENSIONS.has(ext))throw new Error('字幕只支持 srt 文件');
-   await mkdir(this.dirFor(id),{recursive:true});
-   await writeFile(path.join(this.dirFor(id),'原字幕.srt'),buffer);
    record.subtitleFile='原字幕.srt';
    if(record.videoFile)record.status='原片与字幕已上传，可开始拆片';
   }

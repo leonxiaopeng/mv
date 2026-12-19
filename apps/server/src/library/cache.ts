@@ -4,7 +4,8 @@ import {readFileSync,statSync} from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
-import {bestProvenance,fontFamilyOf} from './manager.ts';
+import {bestProvenance} from './manager.ts';
+import {bestCopyOf,fontFamilyOf,refreshBestCopy} from './copy.ts';
 import {probeMedia} from '../assets/analyzer.ts';
 import {run} from '../agents/process.ts';
 import type {LibrarySource} from '../../../../packages/shared/src/types.ts';
@@ -159,30 +160,7 @@ export function markUpgradedRaster({library,record,svgRecord,set}:{library:any;r
  return record;
 }
 
-function bestCopyOf(asset:any){
- const provenance=asset.provenance||{};
- const width=asset.quality?.width??asset.width??null,height=asset.quality?.height??asset.height??null;
- const best:any={id:asset.id,sha256:asset.sha256,kind:asset.kind,mime:asset.mime,title:asset.title,width,height,status:asset.status};
- // A raster preview rendered from the vector original *is* the vector copy.
- if(asset.metadata?.sourcedSvg)best.mime='image/svg+xml';
- if(asset.metadata?.sourcedSvg)best.sourcedSvg=asset.metadata.sourcedSvg;
- if(asset.kind==='font'){
-  best.family=asset.metadata?.family||fontFamilyOf(asset.title);
-  best.css=asset.css;best.weight=asset.metadata?.weight;best.style=asset.metadata?.style;
-  best.cacheFile=asset.metadata?.cache?.file;best.cacheFormat=asset.metadata?.cache?.format;
- }
- const source:any={};
- for(const key of ['provider','sourceUrl','pageUrl','query','author','iconify','license','needId'])if(provenance[key]!==undefined&&provenance[key]!=='')source[key]=provenance[key];
- if(Object.keys(source).length)best.source=source;
- return best;
-}
 
-/** Recompute `quality.best` on a record (called after license/title/status edits). */
-export function refreshBestCopy(asset:any){
- const best=bestCopyOf(asset);
- asset.quality={...(asset.quality||{}),best};
- return asset;
-}
 
 /** Pick the best record among same-picture records sharing a (provider, url)
  *  key: a vector-sourced PNG preview (fromSvg) beats everything, then SVG >

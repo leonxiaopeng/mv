@@ -3,15 +3,12 @@ import {access,mkdir,readFile,stat,writeFile} from 'node:fs/promises';
 import path from 'node:path';
 import {contextPath,ensureContextDir} from '../workflow/context.ts';
 import {run} from '../agents/process.ts';
-import {assetKind,isMediaKind,isTextualKind,relativeAssetPath} from '../../../../packages/shared/src/assets.ts';
+import {assetKind,isMediaKind,isTextualKind,mimeForFile,relativeAssetPath} from '../../../../packages/shared/src/assets.ts';
 import type {AssetInference,AssetManifest,AssetRecord,CreativePlan} from '../../../../packages/shared/src/types.ts';
 
 const textLimit=200_000,previewLimit=12_000;
 const subtype=(mime:string)=>mime.split('/')[1]?.split(';')[0];
-function mimeFor(file:string){
- const ext=path.extname(file).toLowerCase();
- return ({'.wav':'audio/wav','.mp3':'audio/mpeg','.m4a':'audio/mp4','.aac':'audio/aac','.flac':'audio/flac','.ogg':'audio/ogg','.aiff':'audio/aiff','.mp4':'video/mp4','.mov':'video/quicktime','.mkv':'video/x-matroska','.webm':'video/webm','.m4v':'video/mp4','.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg','.webp':'image/webp','.gif':'image/gif','.svg':'image/svg+xml','.heic':'image/heic','.srt':'text/plain','.vtt':'text/vtt','.ass':'text/plain','.md':'text/markdown','.json':'application/json','.txt':'text/plain','.ts':'text/typescript','.tsx':'text/typescript','.go':'text/x-go','.py':'text/x-python'}[ext]||'application/octet-stream') as string;
-}
+const mimeFor=mimeForFile;
 async function fileExists(file:string){try{await access(file);return true}catch{return false}}
 
 function parseSubtitle(text:string){

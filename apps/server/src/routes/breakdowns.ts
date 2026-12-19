@@ -1,17 +1,17 @@
 import path from 'node:path';
+import {rm} from 'node:fs/promises';
+import {mimeForFile} from '../../../../packages/shared/src/assets.ts';
+import {receiveToFile} from '../http/request.ts';
 
-const mimeFor=(file:string)=>{
- const ext=path.extname(file).toLowerCase();
- return ({'.html':'text/html; charset=utf-8','.js':'application/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.json':'application/json; charset=utf-8','.md':'text/markdown; charset=utf-8','.txt':'text/plain; charset=utf-8','.mp4':'video/mp4','.mov':'video/quicktime','.webm':'video/webm','.mkv':'video/x-matroska','.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg','.webp':'image/webp','.gif':'image/gif','.srt':'text/plain; charset=utf-8'}[ext]||'application/octet-stream');
-};
+const VIDEO_EXTS=['.mp4','.mov','.webm','.mkv'];
 
 export async function breakdownRoutes({req,res,url,parts,breakdown,json,body,sendFile,media}:any){
  // /breakdown-media/<id>/<relative path>
  if(parts[0]==='breakdown-media'&&parts.length>=3&&req.method==='GET'){
   const file=breakdown.pathFor(parts[1],parts.slice(2).join('/'));
   const ext=path.extname(file).toLowerCase();
-  if(['.mp4','.mov','.webm','.mkv'].includes(ext)){await media(req,res,file);return true}
-  await sendFile(res,file,{'Content-Type':mimeFor(file),'Cache-Control':'private, max-age=3600'});return true;
+  if(VIDEO_EXTS.includes(ext)){await media(req,res,file);return true}
+  await sendFile(res,file,{'Content-Type':mimeForFile(file),'Cache-Control':'private, max-age=3600'});return true;
  }
  if(parts[0]!=='api'||parts[1]!=='breakdowns')return false;
  const id=parts[2],operation=parts.slice(3).join('/');
@@ -31,8 +31,14 @@ export async function breakdownRoutes({req,res,url,parts,breakdown,json,body,sen
  if(req.method==='POST'&&(operation==='video'||operation==='subtitle')){
   const filename=decodeURIComponent(String(req.headers['x-filename']||(operation==='video'?'原片.mp4':'原字幕.srt')));
   const max=operation==='video'?2*1024*1024*1024:64*1024*1024;
-  const content=await body(req,max);
-  const record=await breakdown.saveFile(id,operation as 'video'|'subtitle',content,filename);
+  const kind=operation as 'video'|'subtitle';
+  // Stream straight into the breakdown directory's staging temp file so a
+  // 2 GB reference video never has to fit in memory.
+  const staging=path.join(breakdown.dirFor(id),'.upload.tmp');
+  const received=await receiveToFile(req,staging,max);
+  let record;
+  try{record=await breakdown.saveFileFromPath(id,kind,received.temp,filename)}
+  catch(error){await rm(received.temp,{force:true}).catch(()=>{});throw error}
   json(res,200,record);return true;
  }
  throw new Error('未知拆片操作');

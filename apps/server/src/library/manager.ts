@@ -1,9 +1,10 @@
 import {randomUUID} from 'node:crypto';
-import {existsSync} from 'node:fs';
 import {copyFile,mkdir,readdir,realpath,stat,unlink,lstat} from 'node:fs/promises';
 import path from 'node:path';
+import {mimeForFile} from '../../../../packages/shared/src/assets.ts';
 import {fileHash} from '../artifacts/collector.ts';
 import {probeMedia} from '../assets/analyzer.ts';
+import {bestCopyOf,fontFamilyOf,refreshBestCopy} from './copy.ts';
 import type {LibraryAsset,LibraryKind,LibrarySource,LibraryStatus} from '../../../../packages/shared/src/types.ts';
 
 const imageExt=new Set(['.png','.jpg','.jpeg','.webp','.gif','.svg','.bmp','.tiff']);
@@ -19,10 +20,7 @@ const fontCacheFormat='woff2';
 const libraryStatuses=new Set<LibraryStatus>(['candidate','approved','rejected']);
 const maxScanFiles=120,maxScanBytes=500*1024*1024;
 
-export function mimeForLibrary(file:string){
- const ext=path.extname(file).toLowerCase();
- return ({'.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg','.webp':'image/webp','.gif':'image/gif','.svg':'image/svg+xml','.bmp':'image/bmp','.tiff':'image/tiff','.mp4':'video/mp4','.webm':'video/webm','.mov':'video/quicktime','.mkv':'video/x-matroska','.m4v':'video/mp4','.wav':'audio/wav','.mp3':'audio/mpeg','.m4a':'audio/mp4','.aac':'audio/aac','.flac':'audio/flac','.ogg':'audio/ogg','.aiff':'audio/aiff','.aif':'audio/aiff','.ttf':'font/ttf','.otf':'font/otf','.woff':'font/woff','.woff2':'font/woff2','.srt':'text/plain','.vtt':'text/vtt','.md':'text/markdown','.txt':'text/plain','.json':'application/json','.pdf':'application/pdf'}[ext]||'application/octet-stream');
-}
+export function mimeForLibrary(file:string){return mimeForFile(file)}
 
 /** Classify a file by extension and path hints. Audio directories named
  *  "音效"/sfx are sound effects; bgm/music/score are music; other audio is
@@ -80,11 +78,7 @@ export function isFoundationArtifact(relative:string){
  return /(?:^|\/)contact[^/]*\.(?:png|jpe?g|webp)$/i.test(value)||/(?:^|\/).*-plan-style-\d+[^/]*\.(?:png|jpe?g|webp|svg)$/i.test(value);
 }
 const cleanTags=(value:any)=>[...new Set((Array.isArray(value)?value:String(value||'').split(/[,，]/)).map((tag:any)=>String(tag).trim()).filter(Boolean))];
-/** Font family name derived from a file name, e.g. "MaShanZheng-Regular.ttf" → "MaShanZheng". */
-export function fontFamilyOf(file:string){
- const base=path.basename(file,path.extname(file)).replace(/[-_ ]?(regular|bold|light|medium|semibold|black|italic|thin|variable|vf|static|wf|fl@\d+px)$/i,'').replace(/_static$/i,'');
- return base||path.basename(file,path.extname(file));
-}
+export {fontFamilyOf} from './copy.ts';
 
 export class LibraryManager{
  root:string;store:any;filesRoot:string;
@@ -407,17 +401,4 @@ export class LibraryManager{
   try{const thumb=path.join(this.root,'thumbs',`${asset.sha256}.jpg`);await unlink(thumb)}catch{}
   return {ok:true,id};
  }
-}
-
-/** Recompute `quality.best` from the record's own fields (a lightweight copy
- *  of the cache's bestCopyOf so the manager has no import cycle). */
-function refreshBestCopy(asset:any){
- const provenance=asset.provenance||{};
- const width=asset.quality?.width??asset.width??null,height=asset.quality?.height??asset.height??null;
- const best:any={id:asset.id,sha256:asset.sha256,kind:asset.kind,mime:asset.metadata?.sourcedSvg?'image/svg+xml':asset.mime,title:asset.title,width,height,status:asset.status};
- if(asset.metadata?.sourcedSvg)best.sourcedSvg=asset.metadata.sourcedSvg;
- const source:any={};
- for(const key of ['provider','sourceUrl','pageUrl','query','author','iconify','license','needId'])if(provenance[key]!==undefined&&provenance[key]!=='')source[key]=provenance[key];
- if(Object.keys(source).length)best.source=source;
- asset.quality={...(asset.quality||{}),best};
 }
