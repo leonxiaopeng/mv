@@ -225,7 +225,7 @@ export interface CompatibilityCheck {id:string; ok:boolean; detail:string}
 export interface CompatibilityReport {compatible:boolean; verified:boolean; checks:CompatibilityCheck[]; report:string; generatedAt:string}
 
 // —— 制作预设 ——
-export type PresetId='talkcraft-complete'|'shotcraft-complete'|'table-sop-complete'|'table-sop-talkcraft-motion'|'chaipian-remake';
+export type PresetId='talkcraft-complete'|'shotcraft-complete'|'table-sop-complete'|'table-sop-talkcraft-motion'|'chaipian-remake'|'onetake-complete';
 export interface StyleTheme {id:string; name:string; colors:Record<string,string>}
 export interface ProductionPreset {
   id:PresetId;
@@ -237,6 +237,8 @@ export interface ProductionPreset {
   optional?:string[];
   motionSkillId?:string;
   nativeEditor:'preferred'|'generic';
+  /** Creative stage order this preset uses. Missing means the full default chain plan → keyframes → storyboard → production → export. */
+  flow?:Stage[];
   /** When set, creating a project with this preset requires an existing
    *  finished breakdown (拆片复刻) as the study reference. */
   requiresReference?:boolean;

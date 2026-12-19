@@ -1,7 +1,7 @@
 // Production presets. A preset is a platform-level contract: which Skill does
 // the work, which capabilities must really exist, and what the user is asking
 // for. The workflow never hardcodes a Skill name outside this file.
-import type {PresetId} from '../../../../packages/shared/src/types.ts';
+import type {PresetId,Stage} from '../../../../packages/shared/src/types.ts';
 export interface PresetDefinition {
   id:PresetId;
   title:string;
@@ -12,6 +12,7 @@ export interface PresetDefinition {
   optional?:string[];
   motionSkillId?:string;
   nativeEditor:'preferred'|'generic';
+  flow?:Stage[];
   requiresReference?:boolean;
   // External whole-film style library offered on the create page. Only the
   // Table-VideoSOP presets declare it; Talkcraft and Shotcraft keep their own
@@ -82,6 +83,19 @@ export const presets:Record<string,PresetDefinition>={
     styleLibrary:null,
     requiresReference:true,
     guidance:['先读拆片成果：拍摄结构、关系摆法、字处理和节奏按参考复刻，口播、文字、角色、画面和声音全部换成用户自己的','用户的口播音频与字幕是新的口播事实来源，参考口播只用来理解画面做法','以共享时间轴引擎交审（storyboard.json + timeline.json），动效只用公共组件并填写参数，缺合适组件写候选而不是新建','成片审核后在工作台继续修改'],
+  },
+  'onetake-complete':{
+    id:'onetake-complete',
+    title:'onetake 一镜到底动效短片',
+    skillId:'onetake',
+    experimental:false,
+    description:'用 onetake 的方法制作 10–30 秒产品/功能动效短片：一镜到底的连续镜头，草稿预览确认后再高清导出 4K60。',
+    requires:['workflow','visual_design','storyboard','motion_recipes'],
+    optional:['sound_design','asset_guidance'],
+    nativeEditor:'generic',
+    flow:['plan','production'],
+    styleLibrary:null,
+    guidance:['按 onetake 的 SKILL.md 与 references 推进：先出概念与节拍表，再写一个 HTML 合成文件','平台用自己的渲染器调用 Skill 自带 render.py 出预览与高清成片','该 Skill 许可证为 PolyForm Noncommercial：仅限非商业用途'],
   },
 };
 
