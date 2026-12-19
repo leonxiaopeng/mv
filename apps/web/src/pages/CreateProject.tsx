@@ -9,7 +9,7 @@ const defaults={mode:'voice',aspect:'16:9'};
 // The preset decides which Skill is used; capability checks run before the
 // creative-analysis stage may begin.
 const mediaUrl=(id:string,file:string)=>`/breakdown-media/${id}/${file.split('/').map(encodeURIComponent).join('/')}`;
-export function CreateProject({capabilities,onCreate,onError,projects=[],referenceId,onReferenceConsumed}:{capabilities:any,onCreate:(id:string)=>void,onError:(e:any)=>void,projects?:any[];referenceId?:string|null;onReferenceConsumed?:()=>void}){
+export function CreateProject({capabilities,capabilitiesLoading=false,onCreate,onError,projects=[],referenceId,onReferenceConsumed}:{capabilities:any;capabilitiesLoading?:boolean;onCreate:(id:string)=>void;onError:(e:any)=>void;projects?:any[];referenceId?:string|null;onReferenceConsumed?:()=>void}){
  const [busy,setBusy]=useState(false),[files,setFiles]=useState<File[]>([]),[progress,setProgress]=useState('');
  const [uploadProgress,setUploadProgress]=useState<{done:number;total:number}|null>(null);
  const [preset,setPreset]=useState(''),[title,setTitle]=useState(DEFAULT_TITLE),[brief,setBrief]=useState(DEFAULT_BRIEF);
@@ -53,12 +53,21 @@ export function CreateProject({capabilities,onCreate,onError,projects=[],referen
  const selected=folderFiles(files),folder=selected[0]?.webkitRelativePath.split('/')[0]||'';
  const counts=selected.reduce((result,file)=>{const kind=assetKind(file.name);result[kind]=(result[kind]||0)+1;return result},{} as Record<string,number>);
  const sameName=(projects||[]).filter((project:any)=>project.title===title.trim());
+ const readiness=[
+  {label:'创作要求',done:Boolean(title.trim()&&(brief.trim()||remakeMode)),id:'create-brief'},
+  {label:'制作模板',done:Boolean(current?.capabilities?.available)&&(!remakeMode||Boolean(selectedReference)),id:'create-preset'},
+  {label:'素材文件夹',done:Boolean(selected.length)&&(!remakeMode||selected.some(file=>assetKind(file.name)==='audio')),id:'create-assets'},
+  {label:'执行器',done:Boolean(chosenAgent),id:'create-agent'},
+ ];
+ const ready=readiness.every(item=>item.done);
+ const nextStep=readiness.find(item=>!item.done);
  const choose=(event:React.ChangeEvent<HTMLInputElement>)=>{const picked=Array.from(event.target.files||[]);event.target.value='';if(!picked.length)return;
   if(!picked.some(file=>file.webkitRelativePath)){setFiles([]);onError(Error('浏览器按单个文件返回了素材，没有读取整个文件夹。请使用 Chrome、Edge 或 Safari 重新选择素材文件夹。'));return}
   if(!folderFiles(picked).length){setFiles(picked);onError(Error('该文件夹里没有可用素材（隐藏文件和依赖目录会被忽略）'));return}
   setFiles(picked)};
  const submit=async event=>{
   event.preventDefault();
+  if(busy)return;
   onError('');
   if(!selected.length){onError(Error('请选择包含素材的文件夹'));return}
   if(!current?.capabilities?.available){onError(Error('当前制作预设缺少必要能力，请查看下方检查结果或更换预设'));return}
@@ -87,18 +96,35 @@ export function CreateProject({capabilities,onCreate,onError,projects=[],referen
    onCreate(project.id);
   }catch(e){onError(e)}finally{setBusy(false);setProgress('');setUploadProgress(null)}
  };
- return <><h2>创建视频项目</h2><p className="muted">选择制作模板（Skill 预设）、可选的整片风格和素材文件夹。提交后先生成创作方案，经你审核方案、分镜与首镜后再正式制作，成片审核通过后才高清导出。</p>
- <form className="panel" onSubmit={submit}>
-  <fieldset disabled={busy}><legend>选择制作模板 / Skill 预设</legend>
+ return <div className="create-workspace">
+  <div className="create-heading"><div><h2>创建视频项目</h2><p>从一个想法开始。定义内容、挑选制作方式，再交给 AI 一起创作。</p></div><span className="create-draft"><i/>创作准备</span></div>
+ <form className="create-layout" onSubmit={submit}>
+  <div className="create-settings">
+  <section className="create-section" id="create-brief"><div className="create-section-head"><h3>创作内容</h3><span>基本信息</span></div>
+   <label className="create-field">项目名称<input name="title" required disabled={busy} value={title} placeholder="给你的作品起一个名字" onChange={e=>setTitle(e.target.value)}/></label>
+   {sameName.length>0&&<div className="panel duplicate-warning"><strong>已有同名项目</strong><p className="muted">{sameName.map((project:any)=>`${project.title} · ${project.status}`).join('；')}</p>
+    <label><input type="radio" checked={reuse==='new'} onChange={()=>setReuse('new')}/> 创建新版本（名称自动加 v{sameName.length+1}，不覆盖原工程）</label>
+    <label><input type="radio" checked={reuse==='reuse'} onChange={()=>setReuse('reuse')}/> 复用原项目（回到原工程继续）</label>
+    {reuse==='reuse'&&<p className="muted">复用会打开已有项目，不重新导入素材。<button type="button" className="secondary" onClick={()=>sameName[0]&&onCreate(sameName[0].id)}>打开 {sameName[0]?.title}</button></p>}
+   </div>}
+   <label className="create-field">创作要求<textarea name="brief" value={brief} onChange={e=>setBrief(e.target.value)} required={!remakeMode} disabled={busy} placeholder={remakeMode?'补充复刻侧重点（可选）':'这支视频要讲什么？想传达怎样的感觉？'}/></label>
+   <div className="create-format-row">
+    <fieldset className="create-segment-field" disabled={busy}><legend>制作模式</legend><div className="studio-segmented">{[{value:'voice',label:'口播驱动'},{value:'silent',label:'纯画面'}].map(item=><label key={item.value} className={mode===item.value?'active':''}><input type="radio" name="mode" value={item.value} checked={mode===item.value} onChange={()=>setMode(item.value)}/>{item.label}</label>)}</div></fieldset>
+    <fieldset className="create-segment-field" disabled={busy}><legend>画面比例</legend><div className="studio-segmented aspect-segments">{['16:9','9:16','1:1'].map(value=><label key={value} className={aspect===value?'active':''}><input type="radio" name="aspect" value={value} checked={aspect===value} onChange={()=>setAspect(value)}/><i className={'aspect-icon aspect-'+value.replace(':','-')} aria-hidden="true"/>{value}</label>)}</div></fieldset>
+   </div>
+  </section>
+  <section className="create-section" id="create-preset"><div className="create-section-head"><h3>制作方式</h3><span>选择模板</span></div>
+   <fieldset className="create-presets" disabled={busy} aria-label="选择制作模板">
    {presets.map((item:any)=><label key={item.id} className={'preset-option '+(activePreset===item.id?'active':'')}>
     <input type="radio" name="preset" value={item.id} checked={activePreset===item.id} onChange={()=>setPreset(item.id)}/>
-    <span><strong>{item.title}</strong>{item.experimental&&<span className="badge experimental">实验</span>}<small>{item.description}</small>
+    <span className="preset-content"><span className="preset-visual" data-kind={item.requiresReference?'reference':item.nativeEditor==='preferred'?'editor':'video'} aria-hidden="true"><i/><i/><i/></span><strong>{item.title}</strong>{item.experimental&&<span className="badge experimental">实验</span>}<small>{item.description}</small>
     <small className="muted">Skill：{item.skillId}{item.motionSkillId?' + 动效 '+item.motionSkillId:''} · {item.nativeEditor==='preferred'?'优先原生编辑器':'通用预览'}</small>
     <small className={item.capabilities?.available?'ok':'fail'}>{item.capabilities?.available?'● 能力检查通过':'○ 能力检查未通过'}</small>
     {!item.capabilities?.available&&<details><summary>查看检查项</summary><ul>{(item.capabilities?.checks||[]).map((check:any)=><li key={check.id}>{check.ok?'✔':'✖'} {check.id} · {check.detail}</li>)}</ul></details>}
     </span></label>)}
-   {!presets.length&&<p className="muted">能力注册表未返回制作预设。</p>}
+   {!presets.length&&<p className="studio-loading" role="status">{capabilitiesLoading?<><span className="studio-spinner"/>正在检查制作模板…</>:'能力注册表未返回制作预设。'}</p>}
   </fieldset>
+  </section>
   {remakeMode&&<div className="panel reference-upload">
    <div className="asset-manager-head"><div><span className="eyebrow">CHAIPIAN REMAKE · 拆片复刻</span><h3>选择拆片参考</h3></div><small>只借鉴结构 · 不复制原片内容</small></div>
    <p className="muted">选择一次已完成的拆片。平台会把它的镜头表、统计与总结作为只读参考交给创作流程：按参考的镜头数、节奏、构图关系、字处理和动作复刻；原片的口播、文字、角色和画面必须全部换成你自己的素材、音频与字幕。拆片还没做完？先去左侧「✂ 拆片」完成一次拆片。</p>
@@ -137,25 +163,24 @@ export function CreateProject({capabilities,onCreate,onError,projects=[],referen
     </div></div>}
    </>}
   </div>}
-  <label>项目名称<input name="title" required disabled={busy} value={title} onChange={e=>setTitle(e.target.value)}/></label>
-  {sameName.length>0&&<div className="panel duplicate-warning"><strong>已有同名项目</strong><p className="muted">{sameName.map((project:any)=>`${project.title} · ${project.status}`).join('；')}</p>
-   <label><input type="radio" checked={reuse==='new'} onChange={()=>setReuse('new')}/> 创建新版本（名称自动加 v{sameName.length+1}，不覆盖原工程）</label>
-   <label><input type="radio" checked={reuse==='reuse'} onChange={()=>setReuse('reuse')}/> 复用原项目（回到原工程继续）</label>
-   {reuse==='reuse'&&<p className="muted">复用会打开已有项目，不重新导入素材；请在项目页继续或返修。<button type="button" className="secondary" onClick={()=>sameName[0]&&onCreate(sameName[0].id)}>打开 {sameName[0]?.title}</button></p>}
-  </div>}
-  <label>创作要求<textarea name="brief" required={!remakeMode} disabled={busy} placeholder={remakeMode?'可选：补充复刻侧重点，例如“背景用暖色纸质感、标题字换成我的品牌名”，留空则完全按参考结构与我的口播来复刻':'描述这支视频要讲什么、面向谁，以及希望的风格'}/></label>
-  <div className="inline-fields"><label>模式<select name="mode" value={mode} onChange={e=>setMode(e.target.value)}><option value="voice">voice（口播驱动）</option><option value="silent">silent（纯画面）</option></select></label>
-   <label>比例<select name="aspect" value={aspect} onChange={e=>setAspect(e.target.value)}><option value="16:9">16:9</option><option value="9:16">9:16</option><option value="1:1">1:1</option></select></label></div>
-  <div className="panel folder-picker"><h3>{remakeMode?'我的素材文件夹（口播音频 + 字幕 + 图片 / 视频）':'素材文件夹'}</h3><p className="muted">{remakeMode?'选择包含你的素材的文件夹：口播配音音频（必须）、SRT 字幕、图片、视频录屏等；请勿放入参考原片。子目录会原样保留；口播音频与字幕将决定新片的时长与切点，系统用 FFprobe/FFmpeg/文本解析生成 asset-manifest.json。':'直接选择整个文件夹，不需要逐个挑文件或指定用途。子目录会原样保留；系统用 FFprobe/FFmpeg/文本解析生成 asset-manifest.json，AI 的语义判断会在创作方案里单独标注。'}</p>
+  <section className="create-section folder-picker" id="create-assets"><div className="create-section-head"><h3>{remakeMode?'我的素材':'素材文件夹'}</h3><span>{selected.length?`${selected.length} 个文件`:'导入素材'}</span></div><p className="muted">{remakeMode?'选择包含口播配音音频（必须）、字幕、图片和视频的文件夹。请勿放入参考原片。':'选择一个包含视频、图片、音频和文稿的文件夹，自动分析素材并保留子目录。'}</p>
    <input ref={picker} type="file" hidden {...({webkitdirectory:'',directory:''} as any)} disabled={busy} onChange={choose}/>
-   <button type="button" className="secondary" disabled={busy} onClick={()=>picker.current?.click()}>📁 选择素材文件夹…</button>
-   {folder?<><p><strong>{folder}/</strong> · 已识别 {selected.length} 个文件，保留原目录层级。</p><p className="muted">{Object.entries(counts).map(([kind,count])=>`${kindNames[kind]||kind} ${count}`).join(' · ')}</p>{files.length>selected.length&&<small>已忽略隐藏文件和依赖目录。</small>}<details><summary>查看文件夹中的文件</summary><pre>{selected.map(file=>file.webkitRelativePath).join('\n')}</pre></details></>:<p className="muted">尚未选择文件夹。只选单个文件不会被当成素材。</p>}</div>
-  <fieldset disabled={busy}><legend>执行器（可选覆盖）</legend>
+   <button type="button" className="create-folder-control" disabled={busy} onClick={()=>picker.current?.click()}><span className="create-folder-icon" aria-hidden="true"/><span><strong>{folder?folder:'选择素材文件夹'}</strong><small>{folder?`${selected.length} 个文件 · ${Object.entries(counts).map(([kind,count])=>`${kindNames[kind]||kind} ${count}`).join(' · ')}`:'浏览本地文件夹，自动识别素材类型'}</small></span><span className="create-folder-link">{folder?'更换':'浏览'} ↗</span></button>
+   {folder&&<>{files.length>selected.length&&<small>已忽略隐藏文件和依赖目录。</small>}<details className="create-files-list"><summary>查看文件（{selected.length}）</summary><pre>{selected.map(file=>file.webkitRelativePath).join('\n')}</pre></details></>}
+  </section>
+  <details className="create-section create-agent" id="create-agent"><summary><span>执行器与模型</span><small>{chosenAgent?.id||'尚无可用 Agent'} · {defaultModelLabel||'CLI 默认模型'}</small></summary><fieldset disabled={busy} aria-label="执行器（可选覆盖）">
    <label>Agent<select name="agent" value={chosenAgent?.id||''} onChange={e=>setAgent(e.target.value)}>{agents.map((item:any)=><option disabled={!item.ok} key={item.id} value={item.id}>{item.id}</option>)}</select></label>
    <label>模型（可选）<input name="model" placeholder="留空使用 CLI 默认模型"/></label>
    {chosenAgent&&<p className="muted">当前 CLI 默认模型：{defaultModelLabel||'未读取到具体模型名（由 CLI 决定）'}{defaultModelLabel?'；模型留空时使用该默认模型':''}</p>}
-  </fieldset>
-  {uploadProgress&&uploadProgress.total>0&&<div className="upload-progress"><div className="progress-bar"><div className="progress-bar-fill" style={{width:`${Math.round(uploadProgress.done/uploadProgress.total*100)}%`}}/></div><span className="muted">已导入 {uploadProgress.done} / {uploadProgress.total} 个文件</span></div>}
-  {progress&&<p role="status" className="status-line">{progress}</p>}<button className="primary-create" disabled={busy||!selected.length||!current?.capabilities?.available||(remakeMode&&!selectedReference)}>{busy?'正在导入文件夹…':remakeMode?'导入我的素材并开始复刻创作':'导入并开始创作分析'}</button>
- </form></>;
+  </fieldset></details>
+  </div>
+  <div className="create-inspector">
+   <section className="create-preview" aria-label="画面比例预览"><div className="create-preview-fog" aria-hidden="true"/><div className="create-preview-frame" data-aspect={aspect}><div className="preview-orbit" aria-hidden="true"/><div className="preview-orbit orbit-two" aria-hidden="true"/><div className="preview-frame-title"><small>{mode==='voice'?'口播驱动':'纯画面'}</small><strong>{title.trim()||'你的新作品'}</strong></div><span className="preview-corner" aria-hidden="true"/></div><div className="create-preview-caption"><span>画幅预览</span><strong>{aspect}</strong></div></section>
+   <section className="create-summary"><div className="create-summary-head"><h3>创作准备</h3><span>{readiness.filter(item=>item.done).length} / {readiness.length}</span></div><div className="create-check-progress" aria-hidden="true">{readiness.map(item=><i key={item.id} data-done={item.done}/>)}</div><div className="create-checklist">{readiness.map(item=><button type="button" key={item.id} className="create-check" onClick={()=>{const target=document.getElementById(item.id);if(target instanceof HTMLDetailsElement)target.open=true;target?.scrollIntoView({block:'start',behavior:window.matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'})}}><span className={item.done?'check-done':'check-pending'}>{item.done?'✓':'·'}</span><span>{item.label}</span><span aria-hidden="true">›</span></button>)}</div>
+   {uploadProgress&&uploadProgress.total>0&&<div className="upload-progress"><div className="progress-bar"><div className="progress-bar-fill" style={{width:`${Math.round(uploadProgress.done/uploadProgress.total*100)}%`}}/></div><span className="muted">已导入 {uploadProgress.done} / {uploadProgress.total} 个文件</span></div>}
+   {progress&&<p role="status" className="status-line">{progress}</p>}
+   <button className="primary-create studio-start" disabled={busy||!ready}>{busy?<><span className="studio-spinner"/>正在导入…</>:<>{remakeMode?'开始复刻创作':'开始创作分析'}<span aria-hidden="true">→</span></>}</button>
+   <p className="create-summary-note">{busy?'导入完成后将进入项目工作台。':nextStep?`请先完成${nextStep.label}。`:'准备就绪，生成方案后等待你审核。'}</p></section>
+  </div>
+ </form></div>;
 }

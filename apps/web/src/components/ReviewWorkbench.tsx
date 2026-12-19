@@ -494,8 +494,9 @@ export function ReviewWorkbench({project,revision,stage,stageLabel,action,histor
 
  // NMT-style shortcuts.
  keyHandlerRef.current=(event:KeyboardEvent)=>{
-  if(locked)return;
+  if(locked||event.defaultPrevented||document.querySelector('[aria-modal="true"]'))return;
   const target=event.target as HTMLElement|null;
+  if(target&&target!==document.body&&!target.closest('.nmt-review'))return;
   const isInput=Boolean(target?.matches?.('input,textarea,select,[contenteditable=true]'));
   if(event.key==='Escape'){if(pickerOpen){setPickerOpen(false);return}if(assetPickerOpen){setAssetPickerOpen(false);return}clear();(document.activeElement as HTMLElement|null)?.blur?.();screenRef.current?.focus();return}
   if(isInput||event.ctrlKey||event.metaKey||event.altKey)return;
