@@ -1,7 +1,6 @@
 import {mkdir,cp,writeFile} from 'node:fs/promises';
 import path from 'node:path';
 import {existsSync,readdirSync,readFileSync} from 'node:fs';
-import {relativeAssetPath} from '../../../../packages/shared/src/assets.ts';
 import {assert,hash} from '../../../../packages/shared/src/contracts.ts';
 import {setState} from './transitions.ts';
 import {buildTimelineProject} from '../artifacts/timeline.ts';

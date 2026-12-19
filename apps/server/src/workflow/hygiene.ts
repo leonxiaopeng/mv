@@ -1,4 +1,4 @@
-import {readdir, lstat} from 'node:fs/promises';
+import {readdir} from 'node:fs/promises';
 import path from 'node:path';
 
 // Top-level items the platform or the selected Skill contracts actually use.
