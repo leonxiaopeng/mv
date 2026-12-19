@@ -1,4 +1,4 @@
-import React,{useEffect,useState} from 'react';
+import {useEffect,useState} from 'react';
 import {api} from '../api/client';
 
 const kindLabels:Record<string,string>={image:'图片',video:'视频',audio:'音频',music:'音乐',sfx:'音效',font:'字体',motion:'动效',document:'文档',other:'其他'};

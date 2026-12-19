@@ -43,10 +43,10 @@ async function fetchIconifySvg(provenance:any){
 
 /** Rasterise an SVG with whichever local converter exists (rsvg-convert,
  *  then qlmanage on macOS). ffmpeg in this runtime has no SVG decoder. */
-async function renderSvgRaster(svgFile:string,width:number,height:number,output:string){
+async function renderSvgRaster(svgFile:string,width:number,_height:number,output:string){
  const size=Math.max(16,Math.min(2048,Math.round(width||1024)));
  try{await run('rsvg-convert',['-w',String(size),'-h',String(size),'-o',output,svgFile],{timeout:30000});if(existsSync(output)&&(await stat(output)).size>0)return}catch{}
- try{const dir=path.dirname(output),base=path.basename(svgFile);const tmp=await mkdtemp(path.join(os.tmpdir(),'lib-svg-'));await run('qlmanage',['-t','-s',String(size),'-o',tmp,svgFile],{timeout:30000});const produced=path.join(tmp,base+'.png');if(existsSync(produced)){await copyFile(produced,output);await rm(tmp,{recursive:true,force:true})}}catch{}
+ try{const base=path.basename(svgFile);const tmp=await mkdtemp(path.join(os.tmpdir(),'lib-svg-'));await run('qlmanage',['-t','-s',String(size),'-o',tmp,svgFile],{timeout:30000});const produced=path.join(tmp,base+'.png');if(existsSync(produced)){await copyFile(produced,output);await rm(tmp,{recursive:true,force:true})}}catch{}
  void output;
 }
 // —— 字体 ——
@@ -190,7 +190,6 @@ export function syncBestCopies(library:any){
  const changed=new Set<string>();
  for(const list of groups.values()){
   if(list.length<2)continue;
-  const best=[...list].sort((a,b)=>rankOf(b)-rankOf(a))[0];
   for(const asset of list){
    const previous=hashString(asset.quality?.best||null);
    refreshBestCopy(asset);
@@ -323,9 +322,12 @@ export const __test={bestCopyOf};
  *  pointers and thumbnails. Never touches workflow state. */
 export async function refreshLibraryDerived({library,upgradeIcons=false}:{library:any;upgradeIcons?:boolean}){
  await enrichLibrary({library});
- for(const asset of library.store.libraryAssets())if(asset.kind==='font'&&!asset.metadata?.cache)await prepareFontAsset({library,asset});
+ // Read the table once for the read-only derivations below; each record is
+ // still persisted through libraryAsset when it actually changes.
+ const assets:any[]=library.store.libraryAssets();
+ for(const asset of assets)if(asset.kind==='font'&&!asset.metadata?.cache)await prepareFontAsset({library,asset});
  if(upgradeIcons){
-  const iconCandidates=(await library.store.libraryAssets()).filter((asset:any)=>{
+  const iconCandidates=assets.filter((asset:any)=>{
    if(asset.kind!=='image'||!asset.provenance?.iconify||asset.mime==='image/svg+xml'||asset.svgUpgrade?.set)return false;
    const set=iconSetOf(asset.provenance)||'';
    // Icon sets known to have no vector are never retried.
@@ -336,8 +338,9 @@ export async function refreshLibraryDerived({library,upgradeIcons=false}:{librar
  syncBestCopies(library);
  // Thumbnails only for material found on the web / reused from the library;
  // project-generated pictures are not what the library page is for browsing
- // first (and there can be hundreds of frame exports).
- const needThumb=(await library.store.libraryAssets()).filter((asset:any)=>asset.kind==='image'&&!asset.thumbnail&&!asset.thumbnailError&&asset.provenance?.provider&&['iconify','openverse','pexels','pixabay','web','capture','library'].includes(asset.provenance.provider)).slice(0,upgradeIcons?40:12);
+ // first (and there can be hundreds of frame exports). Upgrades above may have
+ // changed records, so read the current rows for this pass.
+ const needThumb=library.store.libraryAssets().filter((asset:any)=>asset.kind==='image'&&!asset.thumbnail&&!asset.thumbnailError&&asset.provenance?.provider&&['iconify','openverse','pexels','pixabay','web','capture','library'].includes(asset.provenance.provider)).slice(0,upgradeIcons?40:12);
  if(needThumb.length)await renderLibraryThumbnails({library,records:needThumb});
 }
 
@@ -363,7 +366,7 @@ export async function absorbStageIntoLibrary({library,project,cwd,projectDir,upl
    const rel=asset.sources?.at(-1)?.relativePath;
    if(rel)workspaceFiles.set(asset.id,path.join(cwd,...normalizeRel(rel).split('/')));
   }
-  const found=await ingestFoundIntoLibraries({library,project,cwd,projectDir,uploadsRoot,job,projectSource,onLog});
+  const found=await ingestFoundIntoLibraries({library,project,cwd,projectDir,uploadsRoot,job,onLog});
   summary.found+=found.length;
   // Production folders an Agent writes after checkout/curl: fonts, sfx, bgm
   // and any media the Skill copies into public/. Explicit subdirectories only
@@ -418,7 +421,7 @@ export async function absorbStageIntoLibrary({library,project,cwd,projectDir,upl
 
 /** Ingest found-assets from the upload directory (full provenance) and the
  *  task workspace; the upload copy wins because it carries provider metadata. */
-async function ingestFoundIntoLibraries({library,project,cwd,projectDir,uploadsRoot,job,projectSource,onLog}:{library:any;project:any;cwd:string;projectDir:string;uploadsRoot:string;job:any;projectSource:any;onLog?:(text:string)=>void}){
+async function ingestFoundIntoLibraries({library,project,cwd,projectDir,uploadsRoot,job,onLog}:{library:any;project:any;cwd:string;projectDir:string;uploadsRoot:string;job:any;onLog?:(text:string)=>void}){
  const {ingestFoundAssets}=await import('../workflow/found-assets.ts');
  const records=await ingestFoundAssets({project,cwd,projectDir,uploadsRoot,onLog});
  const results:any[]=[];

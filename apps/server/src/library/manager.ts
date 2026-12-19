@@ -4,7 +4,7 @@ import path from 'node:path';
 import {mimeForFile} from '../../../../packages/shared/src/assets.ts';
 import {fileHash} from '../artifacts/collector.ts';
 import {probeMedia} from '../assets/analyzer.ts';
-import {bestCopyOf,fontFamilyOf,refreshBestCopy} from './copy.ts';
+import {fontFamilyOf,refreshBestCopy} from './copy.ts';
 import type {LibraryAsset,LibraryKind,LibrarySource,LibraryStatus} from '../../../../packages/shared/src/types.ts';
 
 const imageExt=new Set(['.png','.jpg','.jpeg','.webp','.gif','.svg','.bmp','.tiff']);
@@ -16,7 +16,6 @@ const excludedDirs=new Set(['node_modules','.git','player','.studio-render','key
 // Project-folder subdirectories that hold code, previews or scratch output rather than material.
 const nonMaterialDirs=new Set(['public','src','remotion','animations','apps','packages','node_modules','scripts','out','output','previews','preview','player','editor','review','studio-artifacts','storyboard','video','clips','exports','final']);
 const ingestKinds=new Set<LibraryKind>(['image','video','audio','music','sfx','font']);
-const fontCacheFormat='woff2';
 const libraryStatuses=new Set<LibraryStatus>(['candidate','approved','rejected']);
 const maxScanFiles=120,maxScanBytes=500*1024*1024;
 
@@ -267,7 +266,7 @@ export class LibraryManager{
  /** Scan a finished job workspace and ingest generated media. User input copies
   *  (matched by content hash) and preview renders are skipped, so the library
   *  accumulates real creative material rather than uploaded files. */
- async ingestWorkspace({cwd,project,job,artifactManifest}:{cwd:string;project:any;job:any;artifactManifest?:any}){
+ async ingestWorkspace({cwd,project,job}:{cwd:string;project:any;job:any;artifactManifest?:any}){
   const inputBySize=new Map<number,string[]>();
   for(const asset of project.assets||[]){
    try{const info=await stat(asset.path);const list=inputBySize.get(info.size)||[];list.push(asset.path);inputBySize.set(info.size,list)}catch{}

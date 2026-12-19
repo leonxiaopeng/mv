@@ -37,7 +37,7 @@ export async function migrateProjectDirectories(ctx:any){
   }
 }
 
-export async function prepareAgentAssets(ctx:any, project:any,cwd:string){
+export async function prepareAgentAssets(_ctx:any, project:any,cwd:string){
   const assetsDir=path.join(cwd,'public','assets');
   await mkdir(assetsDir,{recursive:true});
   for(const asset of project?.assets||[]){
@@ -90,12 +90,17 @@ export function create(ctx:any, input){
   if(preset?.requiresReference&&!referenceBreakdown)throw new Error('当前制作预设需要先选择一次已完成的拆片作为复刻参考');
   const aspect=input.aspect||ctx.defaults?.aspect||'16:9';
   const config=input.config||ctx.defaults||{};
+  const flow=flowFor({preset:presetId});
+  // Only stages the preset actually runs get config entries. A preset that
+  // skips keyframes/storyboard (e.g. onetake: plan → production) does not carry
+  // unused stage configs that could look like a configured pipeline.
   config.plan||=config.storyboard||ctx.defaults?.storyboard||{};
-  config.keyframes||=config.storyboard||ctx.defaults?.storyboard||{};
-  config.storyboard||=ctx.defaults?.storyboard||{};
+  if(flow.includes('keyframes'))config.keyframes||=config.storyboard||ctx.defaults?.storyboard||{};
+  if(flow.includes('storyboard'))config.storyboard||=ctx.defaults?.storyboard||{};
   config.production||=ctx.defaults?.production||ctx.defaults?.storyboard||{};
   config.preset=presetId;
-  for(const stage of creativeStages){
+  const configStages=Array.from(new Set([...flow,...creativeStages.filter(stage=>config[stage])]));
+  for(const stage of configStages){
    config[stage]=config[stage]||{};
    if(!config[stage].skill&&preset)config[stage].skill=preset.skillId;
    config[stage].artifact||=ctx.defaults?.[stage]?.artifact||ctx.defaults?.storyboard?.artifact;
@@ -103,10 +108,10 @@ export function create(ctx:any, input){
    assert(ctx.agents[config[stage]?.agent]&&ctx.skills[config[stage]?.skill]&&ctx.artifacts[config[stage]?.artifact],'未知执行器、Skill 或产物适配器');
   }
   // The create form may send one model for the whole project (or leave it
-  // empty to use the CLI default). Copy it into every stage unless the stage
-  // already has its own model override.
+  // empty to use the CLI default). Copy it into every configured stage unless
+  // the stage already has its own model override.
   const sharedModel=typeof config.model==='string'?config.model.trim():'';
-  if(sharedModel)for(const stage of creativeStages)if(!config[stage].model)config[stage].model=sharedModel;
+  if(sharedModel)for(const stage of configStages)if(!config[stage].model)config[stage].model=sharedModel;
   const styleReferences=(input.references||[]).map((reference:any)=>{
    const relativePath=relativeAssetPath(reference);
    assert(typeof reference.name==='string'&&path.basename(reference.name)===reference.name&&typeof reference.path==='string','参考图片格式错误');
@@ -307,7 +312,7 @@ export function replan(ctx:any, id,feedback){
   });
 }
 
-export function invalidate(ctx:any, project,stage){
+export function invalidate(_ctx:any, project,stage){
   const flow=flowFor(project);
   const index=flow.indexOf(stage as any);
   if(index>=0){

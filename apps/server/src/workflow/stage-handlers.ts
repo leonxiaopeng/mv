@@ -89,7 +89,7 @@ export async function runEditorApplyStage(ctx:any, project:any, job:any, project
     return;
 }
 
-export async function runEditorPreviewStage(ctx:any, project:any, job:any, projectDir:string, onLog:(text:string)=>void){
+export async function runEditorPreviewStage(ctx:any, project:any, job:any, projectDir:string, _onLog:(text:string)=>void){
     const draft=project.editorDraft,editor=ctx.editors[draft?.editorId];
     assert(draft&&editor&&hash(draft.project)===draft.snapshotHash,'编辑器工程版本无效');
     assert(isApproved(project,'storyboard'),'分镜尚未批准');

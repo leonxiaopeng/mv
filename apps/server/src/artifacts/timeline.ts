@@ -3,7 +3,7 @@ import path from 'node:path';
 import {compileTimeline,type TimelineSidecar} from '../../../../packages/timeline-engine/src/compile.ts';
 import {motionComponents} from '../../../../packages/timeline-engine/src/render-plan.ts';
 import {validateTimeline,normalizeTimeline} from '../../../../packages/timeline-engine/src/validate.ts';
-import {sceneTimings,totalFrames} from '../../../../packages/timeline-engine/src/timing.ts';
+import {totalFrames} from '../../../../packages/timeline-engine/src/timing.ts';
 import {parseSubtitleCues} from '../../../../packages/media-utils/src/index.ts';
 import type {Timeline,TimelineLayer} from '../../../../packages/shared/src/timeline.ts';
 import type {Storyboard} from '../../../../packages/shared/src/types.ts';

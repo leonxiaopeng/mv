@@ -230,7 +230,7 @@ export async function sceneImages(cwd:string,scene:any,assetManifest:any,{limit=
 }
 
 function sceneFrameSvg({theme,scene,projectTitle,images=[]}:any){
- const accent=theme.colors.accent,alt=theme.colors.accentAlt,text=theme.colors.text,muted=theme.colors.muted,surface=theme.colors.surface,background=theme.colors.background;
+ const accent=theme.colors.accent,text=theme.colors.text,muted=theme.colors.muted,surface=theme.colors.surface,background=theme.colors.background;
  const heading=wrapText(scene.purpose||`镜头 ${scene.id}`,22,2);
  const narration=wrapText(scene.narration||'（无口播）',38,2);
  const visual=wrapText(scene.visual||'',58,1);

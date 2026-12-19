@@ -1,19 +1,5 @@
 import {assert,hash} from '../../../../packages/shared/src/contracts.ts';
-export function requireApproval(project:any,stage:string){const revision=project.revisions[stage];assert(revision&&project.approvals.some(a=>a.stage===stage&&a.hash===revision.hash),'该阶段产物尚未批准');return revision}
 export function isApproved(project:any,stage:string){const revision=project.revisions[stage];return Boolean(revision&&project.approvals.some(a=>a.stage===stage&&a.hash===revision.hash))}
-// The storyboard checkpoint is the platform gate before scene-by-scene
-// production. Its title/description come from the Skill manifest; the
-// platform only enforces that an approval exists for the current hash.
-export function requireCheckpoint(project:any,stage:string){
- const checkpoint=project.checkpoint;
- assert(checkpoint&&checkpoint.id===stage&&checkpoint.status==='approved','请先完成「'+((checkpoint&&checkpoint.title)||stage)+'」审核');
- const revision=project.revisions[stage];
- assert(!revision||checkpoint.approvedHash===revision.hash,'审核后产物已发生变化，需要重新审核');
-}
-export function samePlan(a:any,b:any){
- const plan=x=>({narrationAsset:x.narrationAsset,fps:x.fps,width:x.width,height:x.height,scenes:x.scenes.map(({id,startFrame,durationFrames,narration,design,assets,assetRefs})=>({id,startFrame,durationFrames,narration,design,assets,assetRefs}))});
- assert(hash(plan(a))===hash(plan(b)),'制作结果改变了已批准分镜，必须先返修分镜');
-}
 // A per-scene repair must not silently rewrite the other approved scenes. This
 // is an integrity guarantee for the approval itself, so it stays a hard check.
 export function sameOtherScenes(next:any,previous:any,targetId:string){assert(next.scenes.length===previous.scenes.length&&next.scenes.some((s:any)=>s.id===targetId),'逐镜返修不得新增或删除镜头；请返修方案');for(let i=0;i<next.scenes.length;i++){const before=previous.scenes[i],after=next.scenes[i];assert(before.id===after.id,'逐镜返修不得重排镜头；请返修方案');if(before.id!==targetId){const {startFrame:oldStart,...oldRest}=before,{startFrame:newStart,...newRest}=after;assert(hash(oldRest)===hash(newRest),'逐镜返修意外修改了其他镜头：'+before.id)}}}

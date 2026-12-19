@@ -144,7 +144,7 @@ export function mergeLockedNarration(previous,incoming){
   const merged=prev.paragraphs.map((before,index)=>{
    let match=incomingParas.findIndex((item,at)=>!used.has(at)&&item&&typeof item==='object'&&((before.id&&item.id===before.id)||(before.sceneId&&item.sceneId===before.sceneId)));
    if(match<0&&index<incomingParas.length&&!used.has(index)&&incomingParas[index]&&typeof incomingParas[index]==='object')match=index;
-   if(match<0)match=incomingParas.findIndex((item,at)=>!used.has(at));
+   if(match<0)match=incomingParas.findIndex((_item,at)=>!used.has(at));
    const after=match>=0&&incomingParas[match]&&typeof incomingParas[match]==='object'?incomingParas[match]:{};
    if(match>=0)used.add(match);
    const out={...after,narration:before.narration};
@@ -167,7 +167,6 @@ export function mergeLockedNarration(previous,incoming){
 }
 export function scriptNarrationChanged(previous,incoming){
  if(!previous)return false;
- const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
  if(previous.text!==undefined&&previous.text!==incoming?.text)return true;
  if(Array.isArray(previous.sentences)){
   if(!Array.isArray(incoming?.sentences)||incoming.sentences.length!==previous.sentences.length)return true;
@@ -236,7 +235,7 @@ export function checkPlanAssetReality(plan,{assetIds,dirs=[]}:{assetIds:string[]
  }
  return problems;
 }
-export function validateArtifact(a,stage){
+export function validateArtifact(a,_stage){
  assert(a && a.schemaVersion===1,'产物 schemaVersion 必须为 1');
  assert(Number.isInteger(a.fps)&&a.fps>0&&a.fps<=60,'无效 fps');
  assert(Number.isInteger(a.width)&&a.width>0&&a.width<=3840&&Number.isInteger(a.height)&&a.height>0&&a.height<=3840,'无效画幅');

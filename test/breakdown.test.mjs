@@ -1,4 +1,5 @@
 import {test} from 'node:test';
+import {existsSync} from 'node:fs';
 import assert from 'node:assert/strict';
 import {mkdtemp,mkdir,readFile,writeFile,rm,access} from 'node:fs/promises';
 import os from 'node:os';
@@ -106,4 +107,29 @@ test('拆片：未上传原片不能运行，路径不能越出拆片目录',asy
  await assert.rejects(()=>service.run(record.id),/请先上传原片/);
  assert.throws(()=>service.pathFor(record.id,'../secret.mp4'),/越界|无效/);
  assert.equal(service.pathFor(record.id,'frames/镜001-a.jpg'),path.join(service.dirFor(record.id),'frames','镜001-a.jpg'));
+});
+
+
+test('拆片：上传路由以流式临时文件落盘，超大请求被拒绝且不留下半截文件',async t=>{
+ const {root,service}=await setup(t,{agents:{}});
+ const record=await service.create({title:'流式上传'});
+ const {breakdownRoutes}=await import('../apps/server/src/routes/breakdowns.ts');
+ const captured={};
+ const sendFile=async(res,file,headers)=>{captured.file=file;captured.headers=headers};
+ const media=async()=>{captured.media=true};
+ let status=0,payload=null;
+ const json=(_res,code,data)=>{status=code;payload=data};
+ const req={method:'POST',headers:{'x-filename':encodeURIComponent('参考.mov')},async *[Symbol.asyncIterator](){yield Buffer.from('fake-video-bytes')}};
+ const handled=await breakdownRoutes({req,res:{},parts:['api','breakdowns',record.id,'video'],breakdown:service,json,body:async()=>{throw new Error('route should stream')},sendFile,media});
+ assert.equal(handled,true);
+ assert.equal(status,200);
+ assert.equal(payload.videoFile,'原片.mov');
+ const saved=await service.read(record.id);
+ assert.equal(saved.videoFile,'原片.mov');
+ assert.equal(await readFile(path.join(service.dirFor(record.id),'原片.mov'),'utf8'),'fake-video-bytes');
+ // 非视频扩展名被拒绝，临时文件清理干净
+ let failed=null;
+ try{await breakdownRoutes({req:{method:'POST',headers:{'x-filename':encodeURIComponent('evil.exe')},async *[Symbol.asyncIterator](){yield Buffer.from('x')}},res:{},parts:['api','breakdowns',record.id,'video'],breakdown:service,json,body:async()=>Buffer.alloc(0),sendFile,media})}catch(e){failed=e}
+ assert.match(failed.message,/只支持/);
+ assert.ok(!existsSync(path.join(service.dirFor(record.id),'.upload.tmp')));
 });

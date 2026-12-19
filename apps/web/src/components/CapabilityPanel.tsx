@@ -1,5 +1,3 @@
-import React from 'react';
-
 const capabilityLabels:Record<string,string>={workflow:'流程规范',visual_design:'视觉设计',storyboard:'分镜规范',asset_guidance:'素材指导',motion_recipes:'动效配方',sound_design:'声音设计',native_editor:'原生编辑器'};
 
 // What the selected preset can really do: the Skill manifest and the planner's

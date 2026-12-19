@@ -118,3 +118,17 @@ test('工作流在分镜任务完成后自动把生成素材加入素材库',asy
  const job=store.jobs(p.id).find(item=>item.stage==='storyboard');
  assert.ok(job.libraryIngest.added>=1);
 });
+
+
+test('相同字体的重复入库保留 quality.best 里的字体族信息（manager 与 cache 共用 bestCopy）',async t=>{
+ const {dir,store,library}=await setupLibrary(t);
+ await mkdir(path.join(dir,'in'),{recursive:true});
+ const font=path.join(dir,'in','DemoSans-Regular.ttf');await writeFile(font,Buffer.concat([Buffer.from([0,1,0,0]),Buffer.alloc(64,3)]));
+ const first=await library.ingestFile({file:font,origin:'upload',projectId:'p1',source:{relativePath:'fonts/DemoSans-Regular.ttf',store:'library'}});
+ assert.equal(first.asset.kind,'font');
+ const second=await library.ingestFile({file:font,origin:'upload',projectId:'p2',provenance:{provider:'web',sourceUrl:'https://example.com/font',license:{note:'OFL'}},source:{relativePath:'fonts/DemoSans-Regular.ttf',store:'library',provider:'web'}});
+ assert.equal(second.deduplicated,true);
+ const saved=store.libraryAssets()[0];
+ assert.equal(saved.quality.best.family,'DemoSans');
+ assert.equal(saved.quality.best.kind,'font');
+});

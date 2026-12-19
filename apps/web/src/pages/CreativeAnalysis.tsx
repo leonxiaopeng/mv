@@ -1,4 +1,4 @@
-import React,{useEffect,useState} from 'react';
+import {useEffect,useState} from 'react';
 import {api,uploadManual} from '../api/client';
 import {AssetNeeds} from '../components/AssetNeeds';
 import {CapabilityPanel} from '../components/CapabilityPanel';
@@ -86,7 +86,6 @@ export function CreativeAnalysis({project,action,capabilities}:{project:any;acti
   const latestJob=[...(project.jobs||[])].reverse().find((job:any)=>['running','queued','waiting','failed'].includes(job.status))||(project.jobs||[]).at(-1);
   return <div className="creative-analysis"><div className="panel plan-waiting"><span className="eyebrow">AI PREPRODUCTION</span><h3>AI 素材整理与创作预演</h3><p className="muted">{statusMessage}</p>{latestJob&&<AgentActivity job={latestJob} limit={6}/>}</div></div>;
  }
- const groups=statusGroups.map(group=>({...group,items:needs.filter((need:any)=>need.status===group.key)}));
  const approve=async()=>{setBusy(true);try{await action('plan/approve',{hash:plan?.revision?.hash||project.revisions.plan.hash,styleConfirmed:true})}finally{setBusy(false)}};
  const replan=async()=>{if(!feedback.trim())return;setBusy(true);try{if(await action('replan',{feedback}))setFeedback('')}finally{setBusy(false)}};
  const updateNote=async(assetId:string,text:string)=>{try{await api(`/api/projects/${project.id}/assets/note`,{assetId,description:text});refresh()}catch(e:any){setError(e.message)}};

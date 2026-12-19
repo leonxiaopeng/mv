@@ -1,4 +1,4 @@
-import React,{useState} from 'react';
+import {useState} from 'react';
 import {assetKind,relativeAssetPath} from '../../../../packages/shared/src/assets';
 
 const mediaExt=/\.(png|jpe?g|webp|gif|svg|mp4|webm)$/i;

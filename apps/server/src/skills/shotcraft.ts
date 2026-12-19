@@ -1,7 +1,7 @@
 import {access,readFile} from 'node:fs/promises';
 import path from 'node:path';
 import {existsSync} from 'node:fs';
-import {home,NativeSkillAdapter,toolInstalled,optionalToolNotes,type NativeSkillSpec} from './native.ts';
+import {home,NativeSkillAdapter,toolInstalled,type NativeSkillSpec} from './native.ts';
 import {ShotcraftWorkbenchAdapter} from '../editors/shotcraft.ts';
 import {createRequire} from 'node:module';
 import type {MotionRecipe,SkillRuntimeInfo} from '../../../../packages/shared/src/types.ts';

@@ -1,5 +1,5 @@
 import {watch} from 'node:fs';
-import {mkdir,readdir,rename,rm,stat} from 'node:fs/promises';
+import {readdir,rename,rm,stat} from 'node:fs/promises';
 import path from 'node:path';
 import {run} from '../agents/process.ts';
 
@@ -39,7 +39,7 @@ export async function compressQaImage(file:string,{maxWidth=360,threshold=150*10
  *  inspects them. Large frames are shrunk in place (same path and format) and
  *  a tiny sibling .thumb.jpg is written; close() waits for every pending job
  *  and does one final pass so artifact collection only sees small images. */
-export function watchQaImages(root:string,{onLog=(text:string)=>{},maxWidth=360,threshold=150*1024}={}){
+export function watchQaImages(root:string,{onLog=(_text:string)=>{},maxWidth=360,threshold=150*1024}={}){
  let closed=false,chain:Promise<void>=Promise.resolve();
  const seen=new Map<string,string>(),queued=new Set<string>();
  const queue=(file:string)=>{
@@ -74,7 +74,7 @@ export function watchQaImages(root:string,{onLog=(text:string)=>{},maxWidth=360,
  };
  const scan=async()=>{if(closed)return;await walk(root)};
  let watcher:any=null;
- try{watcher=watch(root,{recursive:true},(event,filename)=>{if(typeof filename==='string'&&isQaImagePath(filename))queue(path.join(root,filename))});watcher.on?.('error',()=>{})}catch{}
+ try{watcher=watch(root,{recursive:true},(_event,filename)=>{if(typeof filename==='string'&&isQaImagePath(filename))queue(path.join(root,filename))});watcher.on?.('error',()=>{})}catch{}
  const timer=setInterval(()=>{scan().catch(()=>{})},1500);timer.unref?.();
  scan().catch(()=>{});
  return {

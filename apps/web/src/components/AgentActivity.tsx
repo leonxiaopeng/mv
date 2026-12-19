@@ -1,5 +1,3 @@
-import React from 'react';
-
 export type AgentActivityEntry={kind:'message'|'command'|'done'|'error'|'info';text:string};
 
 const compact=(value:any,max=180)=>{

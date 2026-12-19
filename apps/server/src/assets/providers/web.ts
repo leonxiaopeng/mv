@@ -1,4 +1,3 @@
-import {readFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
 import path from 'node:path';
 import {assert} from '../../../../../packages/shared/src/contracts.ts';
@@ -132,7 +131,7 @@ export class WebpageCaptureProvider implements AssetProvider{
   const tool=await this.tool();
   assert(tool,'未安装 puppeteer/playwright，不能生成真实页面截图；不得用其他图片冒充');
   const parsed=assertAllowed(candidate.url);
-  const {mkdir,writeFile}=await import('node:fs/promises');
+  const {mkdir}=await import('node:fs/promises');
   const location=projectAssetLocation({project:{...(projectArg||{}),id:projectId},uploadsRoot,relativePath:path.posix.join('found','captures',sanitizeName(new URL(candidate.url).hostname+'-'+(candidate.metadata?.label||'page'))+'.png')});
   const relativePath=location.relativePath,file=location.path;
   await mkdir(path.dirname(file),{recursive:true});

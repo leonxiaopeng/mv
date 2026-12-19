@@ -107,7 +107,7 @@ export class RemotionRenderer {
   return {info,warnings};
  }
  /** Report what a render would use, without rendering. Used by the review UI. */
- async describeRevision(cwd:string,a:any){
+ async describeRevision(_cwd:string,a:any){
   const placeholderScenes=(a.timeline?.scenes||[]).filter((scene:any)=>scene.placeholder).map((scene:any)=>scene.id);
   return {engine:a.timeline?'timeline':a.renderEngine==='comp'?'comp':a.source?'native':'none',placeholderScenes,previewOnly:Boolean(a.previewPath&&!a.source&&!a.timeline&&a.renderEngine!=='comp')};
  }

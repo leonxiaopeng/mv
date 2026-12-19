@@ -1,4 +1,4 @@
-import React,{useEffect,useState} from 'react';
+import {useEffect,useState} from 'react';
 import {api} from '../api/client';
 
 async function uploadBreakdownFile(id:string,kind:'video'|'subtitle',file:File){

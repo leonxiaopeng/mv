@@ -1,9 +1,8 @@
-import React,{useEffect,useRef,useState} from 'react';
+import {useEffect,useRef,useState} from 'react';
 import {createPortal} from 'react-dom';
 import {api} from '../api/client';
 
 const stageNames:Record<string,string>={analysis:'素材分析',plan:'创作方案',keyframes:'关键帧与分镜',storyboard:'首镜样片',production:'整片制作',conversation:'对话'};
-const requestLabel=(type:string)=>type==='choice'?'请选择':type==='clarification'?'请回答':type==='approval'?'请审核':type==='revision_request'?'请提出修改意见':'请回答';
 
 const questionKind=(q:any)=>q?.kind==='multi'||q?.multiple?'multi':q?.kind==='choice'||q?.options?.length?'choice':'question';
 const interactionQuestions=(item:any):any[]=>Array.isArray(item?.questions)&&item.questions.length?item.questions:(item?.type==='choice'||item?.type==='clarification'||item?.type==='question'||item?.type==='revision_request'?[{id:'answer',kind:item?.type==='choice'?(item.multiple?'multi':'choice'):'question',question:item.question,options:item.options||[],multiple:Boolean(item.multiple),allowAgentDefault:true}]:null);

@@ -1,39 +1,10 @@
 import React,{useEffect,useRef,useState} from 'react';
 import {api} from '../api/client';
-
-type Tool='ellipse'|'arrow'|'rect'|'pen';
-type Shape={type:Tool;points:{x:number;y:number}[]};
-const TOOLS:[Tool,string][]=[['ellipse','1 椭圆圈'],['arrow','2 箭头'],['rect','3 矩形'],['pen','4 自由笔']];
-const SPEEDS=[0.5,1,1.5];
-const DISPLAY_STATUS:Record<string,string>={待处理:'待改',再改:'待改',失败:'待改',改中:'改中',待看:'待看',通过:'通过'};
-const REVIEW_AGENT_NAMES:Record<string,string>={codex:'Codex',claude:'Claude'};
-const clamp=(value:number,min:number,max:number)=>Math.min(max,Math.max(min,value));
-const fmt=(seconds:number)=>{const safe=Number.isFinite(seconds)?Math.max(0,seconds):0;return `${String(Math.floor(safe/60)).padStart(2,'0')}:${(safe%60).toFixed(3).padStart(6,'0')}`};
-const mediaUrl=(projectId:string,file:string)=>`/review-media/${projectId}/${file.split('/').map(encodeURIComponent).join('/')}`;
-const noteDisplayStatus=(note:any)=>DISPLAY_STATUS[note.status]||note.status||'待改';
-const assetTypeLabels:Record<string,string>={image:'图片',video:'视频',audio:'音频',subtitle:'字幕',document:'文稿',code:'代码',other:'文件'};
-const assetTypeIcons:Record<string,string>={image:'▣',video:'▶',audio:'♫',subtitle:'字',document:'▤',code:'{}',other:'▣'};
-const assetRoles:[string,string][]=[['visual','主视觉'],['background','背景'],['overlay','叠加'],['audio','音频'],['reference','参考']];
-const assetRoleLabel=(value:string)=>assetRoles.find(([id])=>id===value)?.[1]||value;
-const fileName=(value:any)=>String(value||'').split('/').at(-1)||String(value||'');
-
-function paintShape(context:CanvasRenderingContext2D,shape:Shape,alpha=1){
- const points=shape?.points||[];if(!points.length)return;
- const w=context.canvas.width,h=context.canvas.height;
- const p=points.map(point=>({x:point.x*w,y:point.y*h}));
- const a=p[0],b=p.at(-1) as {x:number;y:number};
- context.save();context.globalAlpha=alpha;context.strokeStyle='#ff3b30';context.lineWidth=w*.004;context.lineCap='round';context.lineJoin='round';context.beginPath();
- if(shape.type==='ellipse')context.ellipse((a.x+b.x)/2,(a.y+b.y)/2,Math.max(.1,Math.abs(b.x-a.x)/2),Math.max(.1,Math.abs(b.y-a.y)/2),0,0,Math.PI*2);
- else if(shape.type==='rect')context.rect(a.x,a.y,b.x-a.x,b.y-a.y);
- else if(shape.type==='arrow'){
-  context.moveTo(a.x,a.y);context.lineTo(b.x,b.y);
-  const theta=Math.atan2(b.y-a.y,b.x-a.x),len=w*.022;
-  for(const angle of [-.5,.5]){context.moveTo(b.x,b.y);context.lineTo(b.x-len*Math.cos(theta+angle),b.y-len*Math.sin(theta+angle))}
- }else{
-  context.moveTo(a.x,a.y);for(const point of p.slice(1))context.lineTo(point.x,point.y);
- }
- context.stroke();context.restore();
-}
+import {TOOLS,SPEEDS,REVIEW_AGENT_NAMES,clamp,fmt,paintShape,pipelineText as pipelineTextFor,versionLabel,shotStatusFor,fileName,mediaUrl} from './review/shared';
+import type {ReviewTool as Tool,ReviewShape as Shape} from './review/shared';
+import {MotionPicker,AssetPicker,NoteComposer} from './review/NotePickers';
+import {NotesPanel} from './review/NotesPanel';
+import {ShotInfo} from './review/ShotInfo';
 
 export function ReviewWorkbench({project,revision,stage,stageLabel,action,history=[],viewJobId='',onSelectRevision,viewingOld=false,approveLabel,canApprove=false,onApprove,locked=false,warnings=[]}:{
  project:any;revision:any;stage:'storyboard'|'production';action:(name:string,data?:any)=>Promise<boolean>;
@@ -47,7 +18,6 @@ export function ReviewWorkbench({project,revision,stage,stageLabel,action,histor
  const scene=scenes[Math.min(selectedIndex,scenes.length-1)]||scenes[0];
  const sceneStart=scene.startFrame/fps,sceneEnd=(scene.startFrame+scene.durationFrames)/fps;
  const allNotes=project.review?.notes||[];
- const sceneNotes=allNotes.filter((note:any)=>note.sceneId===scene.id);
  const versions=(project.review?.versions?.[scene.id]||[]).filter((version:any)=>version.status!=='已回退');
  const currentVersionId=project.review?.currentVersions?.[scene.id]||versions.at(-1)?.id||'base';
  const fullPreviewUrl=`/media/${project.id}/${revision.jobId}?v=${encodeURIComponent(revision.previewRefreshedAt||revision.jobId||'')}`;
@@ -92,73 +62,16 @@ export function ReviewWorkbench({project,revision,stage,stageLabel,action,histor
  const keyframeScene=keyframeRevision?.artifact?.scenes?.find((item:any)=>item.id===scene.id)||scene;
  const keyframes=keyframeScene?.keyframes||scene.keyframes||[];
  const keyframeJobId=keyframeRevision?.jobId||revision.jobId;
- const shotStatus=(()=>{
-  const scoped=allNotes.filter((note:any)=>note.sceneId===scene.id);
-  if(scoped.some((note:any)=>note.status==='改中'))return '改中';
-  if(scoped.some((note:any)=>note.status==='待看'))return '待看';
-  if(scoped.some((note:any)=>['待处理','再改','失败'].includes(note.status)))return '待改';
-  if(scoped.length&&scoped.every((note:any)=>note.status==='通过'))return '通过';
-  const explicit=project.review?.shotStatus?.[scene.id]?.status;
-  if(explicit==='通过'||explicit==='待改')return explicit;
-  return 'none';
- })();
+ const shotStatus=shotStatusFor(project,allNotes,scene.id);
  const statusLabel=shotStatus==='none'?'未标记':shotStatus;
- const statusOfScene=(item:any)=>{
-  const scoped=allNotes.filter((note:any)=>note.sceneId===item.id);
-  if(scoped.some((note:any)=>note.status==='改中'))return '改中';
-  if(scoped.some((note:any)=>note.status==='待看'))return '待看';
-  if(scoped.some((note:any)=>['待处理','再改','失败'].includes(note.status)))return '待改';
-  if(scoped.length&&scoped.every((note:any)=>note.status==='通过'))return '通过';
-  const explicit=project.review?.shotStatus?.[item.id]?.status;
-  return explicit==='通过'?'通过':explicit==='待改'?'待改':'none';
- };
+ const statusOfScene=(item:any)=>shotStatusFor(project,allNotes,item.id);
 
  const pipeline=pipelineState||project.review?.pipeline||null;
  const pipelineShot=(sceneId:string)=>pipeline?.shots?.find((item:any)=>item.id===sceneId)||null;
  const scenePipeline=pipelineShot(scene?.id);
  const isComp=revision?.artifact?.renderEngine==='comp';
- const pipelineText=(()=>{
-  const c=pipeline?.counts;if(!c)return '';
-  const parts=[`镜头 ${c.total}`];
-  for(const key of ['通过','待看','改中','待改'])if(c[key])parts.push(`${key} ${c[key]}`);
-  if(c.stale)parts.push(`过期 ${c.stale}`);
-  if(c.missing)parts.push(`缺失 ${c.missing}`);
-  return parts.join(' · ');
- })();
- const noteProgress=(note:any)=>{
-  if(!note?.progressStage||note.status==='通过')return '';
-  const stamp=note.stageAt||note.claimedAt;
-  const ago=(value:any)=>{
-   const ms=Date.parse(value||'');
-   if(!Number.isFinite(ms))return '';
-   const minutes=Math.max(0,Math.round((now-ms)/60000));
-   return minutes<1?'刚刚':`${minutes} 分钟前`;
-  };
-  let text=`${note.owner?`${note.owner} · `:''}${note.progressStage}${stamp?`（${ago(stamp)}）`:''}`;
-  if(note.eta&&note.status==='改中'){
-   const eta=Date.parse(note.eta);
-   if(Number.isFinite(eta)){
-    const left=Math.round((eta-now)/60000);
-    text+=left>0?` · 预计还要 ${left} 分钟`:' · 已超预计时间';
-   }
-  }
-  if(note.claimedAt&&note.doneAt){
-   const spent=Math.max(1,Math.round((Date.parse(note.doneAt)-Date.parse(note.claimedAt))/60000));
-   if(Number.isFinite(spent))text+=` · 共用 ${spent} 分钟`;
-  }
-  return text;
- };
- const noteWorking=(note:any)=>{
-  const agent=['codex','claude'].includes(note?.assignee)?note.assignee:(note?.owner==='Claude'?'claude':note?.owner==='Codex'?'codex':'manual');
-  return Boolean(REVIEW_AGENT_NAMES[agent])&&note?.status==='改中'&&note?.owner===REVIEW_AGENT_NAMES[agent]&&!/没做成|返修失败/.test(note?.progressStage||'');
- };
- const versionLabelFor=(sceneId:string,versionId:string)=>{
-  if(versionId==='base')return '原始';
-  const list=project.review?.versions?.[sceneId]||[];
-  const found=list.find((version:any)=>version.id===versionId);
-  const number=Number(found?.version??String(versionId).replace(/^V/i,''));
-  return Number.isFinite(number)&&number>0?`v${number}`:String(versionId);
- };
+ const pipelineText=pipelineTextFor(pipeline);
+ const versionLabelFor=(sceneId:string,versionId:string)=>versionLabel(project,sceneId,versionId);
 
  // Keep the viewed version on the latest repair version unless the user
  // explicitly pinned an older one; show a banner when a new version arrives.
@@ -530,7 +443,6 @@ export function ReviewWorkbench({project,revision,stage,stageLabel,action,histor
    onEnded={()=>{if(isMain)setPlaying(false)}}/>;
  };
 
- const activeNotes=sceneNotes;
  const showReopenForm=Boolean(reopenTarget);
  const lockedNow=locked||viewingOld;
 
@@ -576,7 +488,7 @@ export function ReviewWorkbench({project,revision,stage,stageLabel,action,histor
      <button disabled={!previousEntry||lockedNow} className={split?'selected':''} onClick={toggleSplit}>并排</button>
     </div>
     <div id="nmt-timeline" className="nmt-timeline" tabIndex={0} aria-label="全片时间轴" onPointerDown={timelineDown} onPointerMove={timelineMove} onPointerUp={timelineUp} onPointerCancel={()=>{timelineDrag.current=false}}>
-     <div className="nmt-chapters">{scenes.map((item:any,index:number)=><span key={item.id} className="nmt-chapter" style={{left:`${(item.startFrame/totalFrames)*100}%`}}>{item.id}</span>)}</div>
+     <div className="nmt-chapters">{scenes.map((item:any)=><span key={item.id} className="nmt-chapter" style={{left:`${(item.startFrame/totalFrames)*100}%`}}>{item.id}</span>)}</div>
      <div className="nmt-segments">{scenes.map((item:any,index:number)=>{
       const status=statusOfScene(item),vers=project.review?.versions?.[item.id]||[];
       const shownVersion=project.review?.currentVersions?.[item.id]||vers.at(-1)?.id;
@@ -597,131 +509,29 @@ export function ReviewWorkbench({project,revision,stage,stageLabel,action,histor
       <label className="nmt-assignee">交给 <select value={assignee} onChange={event=>{setAssignee(event.target.value);try{localStorage.setItem('studio-review-assignee',event.target.value)}catch{}}}><option value="manual">手动</option><option value="codex">Codex</option><option value="claude">Claude</option></select></label>
      </span>
     </div>
-    {pickerOpen&&motionLibrary&&<div className="nmt-card-picker">
-     <div className="nmt-card-picker-head">
-      <div className="nmt-card-picker-title"><strong>{motionLibrary.labels?.cardTitle||'套用动效卡'}</strong><small>{motionLibrary.skill} · {motionCards.length} 张</small></div>
-      <input className="nmt-card-search" value={cardQuery} onChange={event=>setCardQuery(event.target.value)} placeholder="搜索名称、分类或效果" aria-label="搜索动效卡"/>
-      <select aria-label="动效卡分类" value={cardCategory} onChange={event=>setCardCategory(event.target.value)}><option value="">全部分类</option>{cardCategories.map(category=><option key={category} value={category}>{category}</option>)}</select>
-      <button type="button" onClick={()=>setPickerOpen(false)}>收起</button>
-     </div>
-     <div className="nmt-card-picker-body">
-      <div className="nmt-card-grid">
-       {filteredCards.length===0&&<p className="nmt-hint-line">没有匹配的动效卡</p>}
-       {filteredCards.map((card:any)=>{
-        const applied=sceneMotionRefs.includes(card.id);
-        return <button type="button" key={card.id} className={`nmt-card ${pickerCard?.id===card.id?'selected':''}`} title={card.description||card.name} onClick={()=>setPickerCard(card)} onDoubleClick={()=>applyCard(card)}>
-         <span className="nmt-card-thumb">{card.thumb?<img loading="lazy" src={cardThumb(card)} alt={card.name||card.id}/>:<span>{card.category||'动效'}</span>}{applied&&<i>已用</i>}</span>
-         <strong>{card.name||card.id}</strong>
-         <small>{card.category||card.id}</small>
-        </button>;
-       })}
-      </div>
-      <div className="nmt-card-detail">
-       {pickerCard?<>
-        <div className="nmt-card-preview">{pickerCard.preview?(pickerCard.previewKind==='html'?<iframe sandbox="allow-scripts" loading="lazy" title={`${pickerCard.name||pickerCard.id} 演示`} src={cardPreview(pickerCard)}/>:<img loading="lazy" src={cardPreview(pickerCard)} alt={`${pickerCard.name||pickerCard.id} 预览`}/>):<div className="nmt-card-no-preview">暂无演示预览</div>}</div>
-        <strong className="nmt-card-detail-name">{pickerCard.name||pickerCard.id}</strong>
-        <p className="nmt-card-detail-desc">{pickerCard.description||'暂无说明'}</p>
-        <div className="nmt-card-tags">{[...(pickerCard.category?[pickerCard.category]:[]),...(pickerCard.inputs||[])].slice(0,6).map((tag:any,index:number)=><span key={index}>{String(tag)}</span>)}</div>
-        <button type="button" className="nmt-card-apply" disabled={lockedNow} onClick={()=>applyCard(pickerCard)}>{sceneMotionRefs.includes(pickerCard.id)?'重新套用此卡':'套用到当前镜'}</button>
-       </>:<p className="nmt-hint-line">选择一张卡片查看演示与说明</p>}
-      </div>
-     </div>
-    </div>}
+    {pickerOpen&&motionLibrary&&<MotionPicker motionLibrary={motionLibrary} motionCards={motionCards} filteredCards={filteredCards} cardCategories={cardCategories} cardQuery={cardQuery} setCardQuery={setCardQuery} cardCategory={cardCategory} setCardCategory={setCardCategory} pickerCard={pickerCard} setPickerCard={setPickerCard} sceneMotionRefs={sceneMotionRefs} cardThumb={cardThumb} cardPreview={cardPreview} lockedNow={lockedNow} onApply={applyCard} onClose={()=>setPickerOpen(false)}/>}
     <div className={`nmt-composer ${dropActive?'nmt-drop-active':''}`}
      onDragOver={event=>{if(lockedNow||!Array.from(event.dataTransfer.types).includes('application/x-review-asset'))return;event.preventDefault();event.dataTransfer.dropEffect='copy';setDropActive(true)}}
      onDragLeave={event=>{if(!event.currentTarget.contains(event.relatedTarget as Node))setDropActive(false)}}
      onDrop={dropAsset}>
-     {assetPickerOpen&&<div className="nmt-asset-popover">
-      <div className="nmt-card-picker-head">
-       <div className="nmt-card-picker-title"><strong>项目素材</strong><small>初始上传与补充素材 · {userAssets.length} 个</small></div>
-       <input className="nmt-card-search" value={assetQuery} onChange={event=>setAssetQuery(event.target.value)} placeholder="搜索文件名、路径或说明" aria-label="搜索素材"/>
-       <select aria-label="素材类型" value={assetType} onChange={event=>setAssetType(event.target.value)}><option value="">全部类型</option>{assetTypeOptions.map(type=><option key={type} value={type}>{assetTypeLabels[type]||type}</option>)}</select>
-       <button type="button" onClick={()=>setAssetPickerOpen(false)}>收起</button>
-      </div>
-      <p className="nmt-asset-picker-tip">拖动素材到下方意见框，或点击卡片加入本条意见；发送后 Agent 会在当前镜真实使用这些素材。</p>
-      <div className="nmt-asset-grid">
-       {filteredUserAssets.length===0&&<p className="nmt-hint-line">没有匹配的素材</p>}
-       {filteredUserAssets.map((asset:any)=>{
-        const chosen=noteAssets.some(item=>item.relativePath===asset.relativePath);
-        return <div key={asset.relativePath} role="button" tabIndex={0} draggable={!lockedNow} className={`nmt-asset ${chosen?'selected':''}`} title={asset.description||asset.relativePath}
-         onClick={()=>{if(chosen)removeNoteAsset(asset.relativePath);else addNoteAsset(asset)}}
-         onKeyDown={event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();if(chosen)removeNoteAsset(asset.relativePath);else addNoteAsset(asset)}}}
-         onDragStart={event=>{if(lockedNow){event.preventDefault();return}event.dataTransfer.setData('application/x-review-asset',JSON.stringify({relativePath:asset.relativePath}));event.dataTransfer.setData('text/plain',asset.relativePath);event.dataTransfer.effectAllowed='copy';setDraggingAsset(asset)}}
-         onDragEnd={()=>{setDraggingAsset(null);setDropActive(false)}}>
-         <span className="nmt-asset-thumb">{asset.thumb?<img loading="lazy" src={asset.thumb} alt=""/>:<span>{assetTypeIcons[asset.type]||'▣'}</span>}{chosen&&<i>已选</i>}</span>
-         <strong>{asset.name||fileName(asset.relativePath)}</strong>
-         <small>{assetTypeLabels[asset.type]||asset.type||'文件'}{asset.duration?` · ${Number(asset.duration).toFixed(1)}s`:''}</small>
-        </div>;
-       })}
-      </div>
-     </div>}
+     {assetPickerOpen&&<AssetPicker userAssets={userAssets} filteredUserAssets={filteredUserAssets} assetTypeOptions={assetTypeOptions} assetQuery={assetQuery} setAssetQuery={setAssetQuery} assetType={assetType} setAssetType={setAssetType} noteAssets={noteAssets} lockedNow={lockedNow}
+      onToggle={(asset,chosen)=>{if(chosen)removeNoteAsset(asset.relativePath);else addNoteAsset(asset)}}
+      onDragStart={(event,asset)=>{if(lockedNow){event.preventDefault();return}event.dataTransfer.setData('application/x-review-asset',JSON.stringify({relativePath:asset.relativePath}));event.dataTransfer.setData('text/plain',asset.relativePath);event.dataTransfer.effectAllowed='copy';setDraggingAsset(asset)}}
+      onDragEnd={()=>{setDraggingAsset(null);setDropActive(false)}} onClose={()=>setAssetPickerOpen(false)}/>}
      {dropActive&&<div className="nmt-drop-hint"><strong>松开以附加素材</strong><small>{draggingAsset?.name||fileName(draggingAsset?.relativePath)||'从素材库拖入'}</small></div>}
-     {noteCard&&<div className="nmt-card-attachment">
-      <span className="nmt-card-attachment-thumb">{noteCard.thumb?<img src={cardThumb(noteCard)} alt=""/>:'✦'}</span>
-      <div><small>将套用动效卡</small><strong>{noteCard.name||noteCard.id}{noteCard.category?` · ${noteCard.category}`:''}</strong></div>
-      <button type="button" disabled={lockedNow} onClick={()=>openPicker()}>更换</button>
-      <button type="button" disabled={lockedNow} onClick={()=>setNoteCard(null)}>移除</button>
-     </div>}
-     {noteAssets.length>0&&<div className="nmt-asset-attachments">
-      <span className="nmt-attachment-label">将使用素材 {noteAssets.length}</span>
-      {noteAssets.map((asset:any)=><div key={asset.relativePath} className="nmt-asset-chip" title={asset.relativePath}>
-       <b>{asset.thumb?<img src={asset.thumb} alt=""/>:(assetTypeIcons[asset.type]||'▤')}</b>
-       <div className="nmt-asset-chip-main">
-        <span>{asset.name||fileName(asset.relativePath)}</span>
-        <div className="nmt-asset-chip-meta">
-         <select aria-label={`素材用途 ${asset.name||fileName(asset.relativePath)}`} value={asset.role||'visual'} disabled={lockedNow} onChange={event=>updateNoteAsset(asset.relativePath,{role:event.target.value})}>{assetRoles.map(([id,label])=><option key={id} value={id}>{label}</option>)}</select>
-         {(asset.type==='video'||asset.type==='audio')&&<>
-          <input type="number" min={0} step={0.1} placeholder="起s" aria-label="片段开始秒" value={asset.startSeconds??''} disabled={lockedNow} onChange={event=>updateNoteAsset(asset.relativePath,{startSeconds:event.target.value===''?null:Number(event.target.value)})}/>
-          <input type="number" min={0} step={0.1} placeholder="止s" aria-label="片段结束秒" value={asset.endSeconds??''} disabled={lockedNow} onChange={event=>updateNoteAsset(asset.relativePath,{endSeconds:event.target.value===''?null:Number(event.target.value)})}/>
-         </>}
-        </div>
-       </div>
-       <button type="button" aria-label={`移除素材 ${asset.name||asset.relativePath}`} disabled={lockedNow} onClick={()=>removeNoteAsset(asset.relativePath)}>✕</button>
-      </div>)}
-     </div>}
-     <form className="nmt-note-form" onSubmit={event=>{event.preventDefault();void sendNote()}}>
-      <textarea ref={noteInputRef} rows={3} value={noteText} onChange={event=>setNoteText(event.target.value)} placeholder={noteCard||noteAssets.length?'补充要求（可选）：例：把素材放到开头两秒，保留标题动效…':'写下修改要求，回车发送，Shift+回车换行'} aria-label="修改意见" disabled={lockedNow} onKeyDown={event=>{if(event.key==='Enter'&&!event.shiftKey&&!(event.nativeEvent as any).isComposing){event.preventDefault();void sendNote()}}}/>
-      <button type="submit" disabled={busy||lockedNow}>{busy?'发送中…':noteCard?'套用并发送 ↵':noteAssets.length?'带素材发送 ↵':'发送意见 ↵'}</button>
-     </form>
+     <NoteComposer noteCard={noteCard} noteAssets={noteAssets} noteText={noteText} setNoteText={setNoteText} placeholder={noteCard||noteAssets.length?'补充要求（可选）：例：把素材放到开头两秒，保留标题动效…':'写下修改要求，回车发送，Shift+回车换行'} busy={busy} lockedNow={lockedNow} noteInputRef={noteInputRef} cardThumb={cardThumb}
+      onChangeCard={()=>openPicker()} onRemoveCard={()=>setNoteCard(null)}
+      onUpdateAsset={updateNoteAsset} onRemoveAsset={removeNoteAsset} onSubmit={()=>{void sendNote()}}/>
      <p className="nmt-hint-line">在画面上按下即可暂停圈注；可附加素材和动效卡让 Agent 套用到当前镜。意见发送后保持暂停，按空格继续。{lockedNow?' 当前任务进行中或正在查看历史版本，暂不可提交。':''}</p>
     </div>
    </section>
    <div className="nmt-side">
-    <section className="nmt-shot-info">
-     <h2>当前镜</h2>
-     <div className="nmt-shot-heading"><span className="nmt-shot-id">{scene.id}</span><span className="nmt-shot-status" data-status={shotStatus}>{statusLabel}</span></div>
-     <p className="nmt-shot-time">{fmt(sceneStart)} ~ {fmt(sceneEnd)} · {scene.durationFrames} 帧</p>
-     {scenePipeline&&<p className={`nmt-freshness ${scenePipeline.missing||scenePipeline.stale?'stale':'ok'}`}>{scenePipeline.missing?'片段文件缺失：需要重渲':scenePipeline.stale?`源码已改${scenePipeline.changedSources?.length?`（${scenePipeline.changedSources.map((item:any)=>item.file).join('、')}）`:''}，当前 ${versionLabelFor(scene.id,scenePipeline.current)} 可能过期，需重渲`:'当前片段与源码一致'}</p>}
-     <p className="nmt-shot-vo">{scene.narration||'（本镜无口播）'}</p>
-     {sceneMotionRefs.length>0&&<div className="nmt-shot-motion"><span>当前动效卡</span>{sceneMotionRefs.map((id:string)=><em key={id} title={id}>{motionCardName(id)}</em>)}</div>}
-     {scene.motionNote&&<p className="nmt-shot-motion-note">{scene.motionNote}</p>}
-     {!isComp&&<div className="nmt-versions">{entries.map((entry:any)=><button key={entry.id} className={`${selectedVersion===entry.id?'selected':''} ${currentVersionId===entry.id?'current':''}`} title={`${entry.source}${currentVersionId===entry.id?'（当前版本）':''}`} onClick={()=>{setSelectedVersion(entry.id);requestAnimationFrame(()=>{syncVisible();resizeCanvas()})}}>{entry.id==='base'?'原始':entry.label}{currentVersionId===entry.id?' · 当前':''}</button>)}</div>}
-     {!isComp&&selectedVersion!==currentVersionId&&!lockedNow&&<button type="button" className="nmt-rollback" disabled={busy} title="把这一版设为当前版本；之后可随时切回其他版本" onClick={()=>void switchVersion(selectedVersion)}>设为当前版本</button>}
-     {!isComp&&selectedVersion!==currentVersionId&&<p className="nmt-hint-line">正在预览 {versionLabelFor(scene.id,selectedVersion)}{selectedVersion==='base'?'版本':''}；点击“设为当前版本”才会让成片使用这一版，当前版本为 {versionLabelFor(scene.id,currentVersionId)}{currentVersionId==='base'?'版本':''}。</p>}
-     {shotStatus==='待看'&&!lockedNow&&!isComp&&<div className="nmt-review-actions"><button className="nmt-approve" disabled={busy} onClick={()=>void approveShot()}>通过</button><button className="nmt-revise" disabled={busy} onClick={()=>startReopen({kind:'shot',id:scene.id})}>再改</button></div>}
-    </section>
-    <section className="nmt-notes-panel">
-     <div className="nmt-notes-heading"><h2>意见</h2><select aria-label="筛选意见" value={filter} onChange={event=>setFilter(event.target.value)}><option value="all">全部</option><option value="open">未完成</option><option value="review">待看</option></select></div>
-     {showReopenForm&&<form className="nmt-reopen-form" onSubmit={event=>{event.preventDefault();void submitReopen()}}><textarea ref={reopenInputRef} rows={2} value={reopenText} onChange={event=>setReopenText(event.target.value)} placeholder="补充要求，回车发送" onKeyDown={event=>{if(event.key==='Enter'&&!event.shiftKey&&!(event.nativeEvent as any).isComposing){event.preventDefault();void submitReopen()}}}/><div className="nmt-reopen-actions"><button type="submit" disabled={busy}>发送补充</button><button type="button" onClick={()=>{setReopenTarget(null);setReopenText('')}}>取消</button></div></form>}
-     <div className="nmt-notes-list">
-      {visibleNotes.length===0&&<p className="nmt-hint-line">暂无意见</p>}
-      {visibleNotes.map((note:any)=>{
-       const displayStatus=noteDisplayStatus(note);
-       return <article key={note.id} className="nmt-note" data-status={displayStatus} tabIndex={0} onClick={()=>jumpToNote(note)} onKeyDown={event=>{if(event.key==='Enter'){event.preventDefault();jumpToNote(note)}}}>
-        <div className="nmt-note-head"><i className="nmt-status-dot"/><span>{note.id} · {note.sceneId} · {fmt(note.timeSeconds||0)} · {displayStatus}{note.scope==='global'?' · 全片同类':''}</span></div>
-        {note.motionCard&&<div className="nmt-note-card"><span>✦ 动效卡</span><strong>{note.motionCard.name||note.motionCard.id}</strong>{note.motionCard.category&&<small>{note.motionCard.category}</small>}</div>}
-        {note.assets?.length>0&&<div className="nmt-note-assets"><span>▤ 素材</span>{note.assets.map((asset:any)=><em key={asset.relativePath} title={asset.relativePath}>{asset.name||fileName(asset.relativePath)}{asset.role?` · ${assetRoleLabel(asset.role)}`:''}{asset.startSeconds!==null&&asset.startSeconds!==undefined||asset.endSeconds!==null&&asset.endSeconds!==undefined?` · ${asset.startSeconds??0}-${asset.endSeconds??'尾'}s`:''}</em>)}</div>}
-        {noteProgress(note)&&<div className="nmt-progress">{noteProgress(note)}</div>}
-        <p>{note.text||'（圈注）'}</p>
-        {(note.replies||[]).map((reply:any,index:number)=><p className="nmt-reply" key={index}>{REVIEW_AGENT_NAMES[reply.from]?`${REVIEW_AGENT_NAMES[reply.from]}：`:reply.from==='user'?'补充：':'回复：'}{reply.text}</p>)}
-        {note.markedImage&&<img src={mediaUrl(project.id,note.markedImage)} loading="lazy" alt={`${note.id} 带圈注截图`}/>}
-        {note.originalImage&&<details className="nmt-note-original"><summary>查看同一帧未圈注原图</summary><img src={mediaUrl(project.id,note.originalImage)} loading="lazy" alt={`${note.id} 原图`}/></details>}
-        {!lockedNow&&note.status==='待看'&&<div className="nmt-note-actions"><button onClick={event=>{event.stopPropagation();void respondNote(note,'approve')}}>通过</button><button onClick={event=>{event.stopPropagation();jumpToNote(note);startReopen({kind:'note',id:note.id})}}>再改</button></div>}
-        {!lockedNow&&['改中','待处理','再改','失败'].includes(note.status)&&!noteWorking(note)&&<div className="nmt-note-actions">{Object.entries(REVIEW_AGENT_NAMES).map(([agentName,label])=><button key={agentName} onClick={event=>{event.stopPropagation();void dispatchNote(note,agentName)}}>转给 {label}</button>)}</div>}
-       </article>;
-      })}
-     </div>
-    </section>
+    <ShotInfo scene={scene} sceneStart={sceneStart} sceneEnd={sceneEnd} shotStatus={shotStatus} statusLabel={statusLabel} scenePipeline={scenePipeline} isComp={isComp} motionCardName={motionCardName} sceneMotionRefs={sceneMotionRefs} entries={entries} selectedVersion={selectedVersion} currentVersionId={currentVersionId} lockedNow={lockedNow} busy={busy} project={project}
+     onSelectVersion={versionId=>{setSelectedVersion(versionId);requestAnimationFrame(()=>{syncVisible();resizeCanvas()})}}
+     onSwitchVersion={versionId=>{void switchVersion(versionId)}} onApproveShot={()=>{void approveShot()}} onStartReopen={()=>startReopen({kind:'shot',id:scene.id})}/>
+    <NotesPanel projectId={project.id} notes={visibleNotes} filter={filter} setFilter={setFilter} now={now} lockedNow={lockedNow} busy={busy} showReopenForm={showReopenForm} reopenText={reopenText} setReopenText={setReopenText} reopenInputRef={reopenInputRef}
+     onSubmitReopen={()=>{void submitReopen()}} onCancelReopen={()=>{setReopenTarget(null);setReopenText('')}}
+     onJump={jumpToNote} onRespond={(note,actionName)=>{void respondNote(note,actionName)}} onStartReopen={note=>startReopen({kind:'note',id:note.id})} onDispatch={(note,agent)=>{void dispatchNote(note,agent)}}/>
    </div>
   </div>
   <div className={`nmt-toast ${toastText?'show':''}`} role="status">{toastText}</div>

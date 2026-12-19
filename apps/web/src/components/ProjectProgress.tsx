@@ -1,4 +1,4 @@
-import React,{useEffect,useState} from 'react';
+import {useEffect,useState} from 'react';
 import {AgentActivity} from './AgentActivity';
 
 const jobStageLabels:Record<string,string>={analysis:'素材分析',plan:'创作方案',keyframes:'分镜与首镜样片',storyboard:'分镜与首镜样片',production:'整片制作',export:'高清导出','editor-preview':'预览更新','preview-refresh':'重新合成整片预览','workbench-preview':'同步工作台修改','review-repair':'单镜返修',conversation:'对话处理'};

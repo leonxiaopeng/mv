@@ -2,7 +2,7 @@ import {readdir,lstat,readFile,realpath} from 'node:fs/promises';
 import {createReadStream} from 'node:fs';
 import {createHash} from 'node:crypto';
 import path from 'node:path';
-import {assert,validateArtifact,hash} from '../../../../packages/shared/src/contracts.ts';
+import {assert,validateArtifact} from '../../../../packages/shared/src/contracts.ts';
 const excluded=new Set(['node_modules','.git','player','.studio-render','.studio-tmp','.studio-home','.studio-cache','previews','output','out','editor','workspace','.studio','review','.runtime','ai_runtime']);
 // Paths the platform writes into every task directory; they are not the agent's
 // output and must not enter the artifact hash.

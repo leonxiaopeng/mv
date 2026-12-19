@@ -125,7 +125,6 @@ export function diffWorkbenchProject(manifest:any,project:any){
   const expected=unitList(manifest);
   const expectedAudio=[...(manifest?.sfx||[]).map((item:any)=>({...item,kind:'sfx',cardId:'sfx'})),...(manifest?.bgm||[]).map((item:any)=>({...item,kind:'bgm',cardId:'bgm'}))];
   const used=new Set<any>();
-  const matchAudio=(clip:any)=>expectedAudio.find((item:any)=>!used.has(item)&&(item.src===clip.props?.file));
   // The workbench copies unit.label ?? unit.id into clip.label on import
   // (projectImport.ts buildProjectFromManifest), and cardId stays proj:<kind>:<group>.
   const matchUnit=(clip:any)=>{

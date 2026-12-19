@@ -86,10 +86,6 @@ export function publicStyleOptions(project?:any){
 
 function hex(value:number){return Math.max(0,Math.min(255,Math.round(value))).toString(16).padStart(2,'0')}
 function rgbHex(r:number,g:number,b:number){return `#${hex(r)}${hex(g)}${hex(b)}`}
-function parseHex(value:string){
- const clean=value.replace('#','');
- return [parseInt(clean.slice(0,2),16),parseInt(clean.slice(2,4),16),parseInt(clean.slice(4,6),16)];
-}
 function luminance(r:number,g:number,b:number){return (0.299*r+0.587*g+0.114*b)/255}
 function saturation(r:number,g:number,b:number){const max=Math.max(r,g,b),min=Math.min(r,g,b);return max===0?0:(max-min)/max}
 function mix(a:number[],b:number[],t:number){return a.map((v,i)=>v+(b[i]-v)*t)}

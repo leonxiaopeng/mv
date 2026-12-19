@@ -8,11 +8,11 @@ import {scopeScriptParagraph} from './agent-view.ts';
 // Dynamic creative script operations: read state, persist, edit and ingest
 // agent-written creative-script.json with locked narration.
 
-export function scriptFor(ctx:any, project:any){return project.script||project.revisions?.plan?.plan?.script||null}
+export function scriptFor(_ctx:any, project:any){return project.script||project.revisions?.plan?.plan?.script||null}
 
 export function scriptState(ctx:any, project:any){const script=ctx.scriptFor(project);return {script,narrationLocked:hasRecordedNarration(project,script),updatedAt:project.scriptUpdatedAt||null}}
 
-export async function writePlanFiles(ctx:any, projectDir:string,cwd:string|null,plan:any){
+export async function writePlanFiles(_ctx:any, projectDir:string,cwd:string|null,plan:any){
   const text=JSON.stringify(plan,null,2);
   await writeFile(path.join(projectDir,'creative-plan.json'),text);
   if(cwd&&existsSync(cwd))await writeFile(path.join(cwd,'creative-plan.json'),text);
@@ -46,7 +46,7 @@ export async function editScript(ctx:any, id:string,incoming:any){
   return {...ctx.scriptState(project),project};
 }
 
-export async function ingestStageScript(ctx:any, project:any,cwd:string,projectDir:string,onLog=(text:string)=>{},options:any={}){
+export async function ingestStageScript(ctx:any, project:any,cwd:string,projectDir:string,onLog=(_text:string)=>{},options:any={}){
   const file=path.join(cwd,'creative-script.json');
   if(!existsSync(file))return false;
   let raw:any;

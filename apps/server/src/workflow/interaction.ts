@@ -3,7 +3,7 @@ import {mkdir,cp,writeFile,readFile} from 'node:fs/promises';
 import path from 'node:path';
 import {existsSync} from 'node:fs';
 import {safeFile} from '../artifacts/collector.ts';
-import {assert,hash} from '../../../../packages/shared/src/contracts.ts';
+import {assert} from '../../../../packages/shared/src/contracts.ts';
 import {analyzeAssets} from '../assets/analyzer.ts';
 import {contextPath,ensureContextDir,contextRel} from './context.ts';
 import {compactAgentAsset,normalizeInteractionQuestions} from './agent-view.ts';
@@ -11,7 +11,7 @@ import {compactAgentAsset,normalizeInteractionQuestions} from './agent-view.ts';
 // Agent interaction protocol, checkpoint helpers, asset manifest sync and
 // artifact index readers.
 
-export function normalizeAgentInteraction(ctx:any, input:any){
+export function normalizeAgentInteraction(_ctx:any, input:any){
   if(typeof input==='string')return {type:'question',question:input.trim()};
   if(input&&typeof input==='object'&&!Array.isArray(input))return input;
   return null;
@@ -47,7 +47,7 @@ export function pauseForPlatformInteraction(ctx:any, project:any,job:any,input:a
   project.status='WAITING_INPUT';ctx.store.save(project);
 }
 
-export async function storyboardFilePath(ctx:any, cwd:string){
+export async function storyboardFilePath(_ctx:any, cwd:string){
   let relative:any=null;
   try{const index=JSON.parse(await readFile(path.join(cwd,'studio-artifacts.json'),'utf8'));if(typeof index?.storyboard==='string')relative=index.storyboard}catch{}
   if(!relative&&existsSync(path.join(cwd,'storyboard.json')))relative='storyboard.json';
@@ -56,7 +56,7 @@ export async function storyboardFilePath(ctx:any, cwd:string){
   return safeFile(cwd,relative);
 }
 
-export async function readPlanFile(ctx:any, cwd:string){
+export async function readPlanFile(_ctx:any, cwd:string){
   try{return JSON.parse(await readFile(path.join(cwd,'creative-plan.json'),'utf8'))}
   catch{return JSON.parse(await readFile(path.join(cwd,'plan.json'),'utf8'))}
 }
@@ -67,14 +67,14 @@ export async function refreshAssetManifest(ctx:any, project:any,projectDir:strin
   return project.assetManifest;
 }
 
-export async function refreshAssetManifestFile(ctx:any, project:any,projectDir:string,manifest=project.assetManifest){
+export async function refreshAssetManifestFile(_ctx:any, project:any,projectDir:string,manifest=project.assetManifest){
   project.assetManifest=manifest;project.analysis=manifest;
   await ensureContextDir(projectDir);
   await writeFile(contextPath(projectDir,'asset-manifest.json'),JSON.stringify(manifest,null,2));
   return manifest;
 }
 
-export async function writeAgentManifest(ctx:any, cwd:string,manifest:any){
+export async function writeAgentManifest(_ctx:any, cwd:string,manifest:any){
   await ensureContextDir(cwd);
   await mkdir(contextPath(cwd,'keyframes'),{recursive:true});
   const copy={...manifest,agentView:true,assets:[] as any[]};
@@ -90,7 +90,7 @@ export async function writeAgentManifest(ctx:any, cwd:string,manifest:any){
   await writeFile(contextPath(cwd,'asset-manifest.json'),JSON.stringify(copy,null,2));
 }
 
-export function openCheckpoint(ctx:any, project:any,stage:string){
+export function openCheckpoint(_ctx:any, project:any,stage:string){
   project.checkpoints||={};
   const report=project.capabilityReport;
   const manifests=[report?.manifest,report?.motionSkill].filter(Boolean) as any[];
@@ -106,7 +106,7 @@ export function openCheckpoint(ctx:any, project:any,stage:string){
   return project.checkpoints[stage];
 }
 
-export function requireCheckpoint(ctx:any, project:any,stage:string){
+export function requireCheckpoint(_ctx:any, project:any,stage:string){
   const checkpoint=project.checkpoints?.[stage];
   assert(checkpoint&&checkpoint.status==='approved',(checkpoint?.title||stage)+' 尚未批准');
   const revision=stage==='delivery'?project.revisions.production:project.revisions[stage];

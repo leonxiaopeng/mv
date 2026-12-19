@@ -1,4 +1,4 @@
-import React,{useEffect,useState} from 'react';
+import {useEffect,useState} from 'react';
 import {api} from '../api/client';
 import {Assets} from './Assets';
 import {CreativeAnalysis} from './CreativeAnalysis';
@@ -63,7 +63,6 @@ export function ProjectReview({project:p,action,onDelete,capabilities}:{project:
  const planApproved=hasPlanApproval(p);
  const planPending=p.status==='PLAN_REVIEW';
  const generating=['ANALYZING','PLANNING','PRODUCTION','REVISION_REQUIRED'].includes(p.status);
- const revision=p.revisions.production||p.revisions.storyboard||p.revisions.keyframes;
  const showProduction=planApproved||Boolean(p.revisions?.keyframes||p.revisions?.storyboard&&(p.checkpoints?.storyboard||p.checkpoints?.delivery));
  const [workbench,setWorkbench]=useState<any>(null),[workbenchBusy,setWorkbenchBusy]=useState(false),[workbenchSyncing,setWorkbenchSyncing]=useState(false),[workbenchError,setWorkbenchError]=useState('');
  const workbenchRevision=p.revisions?.production||p.revisions?.storyboard;

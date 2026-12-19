@@ -4,7 +4,6 @@ import {contextPath} from './context.ts';
 import {analyzeAsset} from '../assets/analyzer.ts';
 import {projectAssetLocation,normalizeProjectRelativePath} from '../assets/location.ts';
 
-const mediaExt=/\.(png|jpe?g|webp|gif|svg|bmp|mp4|webm|mov|mp3|wav|m4a|aac|ogg|flac)$/i;
 const normalize=(value:any)=>String(value||'').replace(/\\/g,'/').replace(/^\.?\//,'').replace(/^public\/assets\//,'');
 
 // Fonts/text assets fetched by the agent (e.g. a Google Fonts licence or the

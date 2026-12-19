@@ -4,7 +4,7 @@ import {assert} from '../../../../packages/shared/src/contracts.ts';
 // Asset-provider API: search, validate, acquire. Every acquisition goes through
 // the provider's own validation (license, URL policy) before the file lands in
 // the project, and the analyzer runs before the asset is linked to a need.
-export async function providerRoutes({req,res,url,parts,store,workflow,json,body,providers,uploadsRoot}:any){
+export async function providerRoutes({req,res,parts,store,workflow,json,body,providers,uploadsRoot}:any){
  if(parts[0]!=='api'||parts[1]!=='providers')return false;
  if(req.method==='GET'){
   if(parts.length===2){json(res,200,await providers.describe());return true}

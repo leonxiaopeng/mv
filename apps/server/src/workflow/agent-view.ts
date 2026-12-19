@@ -74,7 +74,7 @@ export const findParagraphIndex=(script:any,target:any)=>{
   const current=paragraphs[index];
   if((!target?.id||!current?.id||current.id===target.id)&&(!target?.sceneId||!current?.sceneId||current.sceneId===target.sceneId))return index;
  }
- index=paragraphs.findIndex((item:any,at:number)=>(target?.id&&item?.id===target.id)||(!target?.id&&target?.sceneId&&item?.sceneId===target.sceneId));
+ index=paragraphs.findIndex((item:any)=>(target?.id&&item?.id===target.id)||(!target?.id&&target?.sceneId&&item?.sceneId===target.sceneId));
  if(index<0&&Number.isInteger(Number(target?.index))&&Number(target.index)>=0&&Number(target.index)<paragraphs.length)return Number(target.index);
  return -1;
 };

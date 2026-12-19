@@ -13,11 +13,10 @@ import {normalizeAgentInteraction,pauseForInteraction,pauseForPlatformInteractio
 // user gates (plan, storyboard/first-shot, delivery). Every Skill-specific
 // step (SHOTBOOK, pilot sample, DESIGN still…) is folded into the manifest's
 // checkpoints, not hardcoded here.
-const creativeStages=['plan','keyframes','storyboard','production'];
 
 export class Workflow {
  store:any;root:string;uploadsRoot:string;providers:any;agents:any;skills:any;editors:any;renderer:any;prepareWorkspace:any;defaults:any;artifacts:any;library:any;liveWorkbenches:Map<string,any>;busy=false;current:any;abort:any;
- constructor({store,root,agents,skills,editors={},renderer,artifacts={},prepareWorkspace=async(cwd:string)=>{},defaults=null,uploadsRoot=path.resolve(root,'../data/uploads'),providers=null,library=null}){
+ constructor({store,root,agents,skills,editors={},renderer,artifacts={},prepareWorkspace=async(_cwd:string)=>{},defaults=null,uploadsRoot=path.resolve(root,'../data/uploads'),providers=null,library=null}){
   Object.assign(this,{store,root,uploadsRoot,agents,skills,editors,renderer,artifacts,prepareWorkspace,defaults,providers,library});
   this.liveWorkbenches=new Map();
   this.busy=false;
@@ -37,7 +36,7 @@ export class Workflow {
  // Agent and Remotion. The workdir is a separate project workspace, so files are
  // copied once per stage (not per job snapshot) from the uploaded folder and
  // from confirmed/found materials that the platform placed there.
- async prepareAgentAssets(project:any,cwd:string){return prepareAgentAssets(this, project, cwd)}
+ async prepareAgentAssets(project:any,_cwd:string){return prepareAgentAssets(this, project, _cwd)}
  create(input){return create(this, input)}
  enqueue(project,stage,extra:any={}){return enqueue(this, project, stage, extra)}
  start(id){return start(this, id)}
@@ -77,8 +76,8 @@ export class Workflow {
  async writePlanFiles(projectDir:string,cwd:string|null,plan:any){return writePlanFiles(this, projectDir, cwd, plan)}
  async persistScript(project:any,projectDir:string,script:any){return persistScript(this, project, projectDir, script)}
  async editScript(id:string,incoming:any){return editScript(this, id, incoming)}
- async ingestStageScript(project:any,cwd:string,projectDir:string,onLog=(text:string)=>{},options:any={}){return ingestStageScript(this, project, cwd, projectDir, onLog, options)}
- async syncWorkspace(projectDir:string,project:any,_onLog=(text:string)=>{}){
+ async ingestStageScript(project:any,cwd:string,projectDir:string,onLog=(_text:string)=>{},options:any={}){return ingestStageScript(this, project, cwd, projectDir, onLog, options)}
+ async syncWorkspace(projectDir:string,project:any,_onLog=(_text:string)=>{}){
   const folder=path.basename(projectDir),updatedAt=new Date().toISOString();
   const relativePath=path.relative(path.dirname(this.root),projectDir).replace(/\\/g,'/');
   project.workspace={folder,path:projectDir,relativePath,updatedAt};
@@ -132,7 +131,7 @@ export class Workflow {
  // detected; the platform never invents a vendor-specific step name.
  openCheckpoint(project:any,stage:string){return openCheckpoint(this, project, stage)}
  requireCheckpoint(project:any,stage:string){return requireCheckpoint(this, project, stage)}
- async fingerprint(cwd:string,artifact:any,manifest:any){const collector=this.artifacts[manifest.adapterId];await collector.verify(manifest);return hash({a:artifact,files:manifest.artifacts})}
+ async fingerprint(_cwd:string,artifact:any,manifest:any){const collector=this.artifacts[manifest.adapterId];await collector.verify(manifest);return hash({a:artifact,files:manifest.artifacts})}
 }
 
 export const __test={validatePlan};

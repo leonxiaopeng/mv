@@ -5,7 +5,7 @@ import {receiveToFile} from '../http/request.ts';
 
 const VIDEO_EXTS=['.mp4','.mov','.webm','.mkv'];
 
-export async function breakdownRoutes({req,res,url,parts,breakdown,json,body,sendFile,media}:any){
+export async function breakdownRoutes({req,res,parts,breakdown,json,body,sendFile,media}:any){
  // /breakdown-media/<id>/<relative path>
  if(parts[0]==='breakdown-media'&&parts.length>=3&&req.method==='GET'){
   const file=breakdown.pathFor(parts[1],parts.slice(2).join('/'));
@@ -32,6 +32,8 @@ export async function breakdownRoutes({req,res,url,parts,breakdown,json,body,sen
   const filename=decodeURIComponent(String(req.headers['x-filename']||(operation==='video'?'原片.mp4':'原字幕.srt')));
   const max=operation==='video'?2*1024*1024*1024:64*1024*1024;
   const kind=operation as 'video'|'subtitle';
+  // Read the record first so an invalid id never reaches the filesystem.
+  await breakdown.read(id);
   // Stream straight into the breakdown directory's staging temp file so a
   // 2 GB reference video never has to fit in memory.
   const staging=path.join(breakdown.dirFor(id),'.upload.tmp');

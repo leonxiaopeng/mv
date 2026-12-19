@@ -2,7 +2,7 @@ import {mkdir,writeFile,readFile} from 'node:fs/promises';
 import path from 'node:path';
 import {existsSync,statSync,readdirSync,readFileSync,mkdirSync,writeFileSync,rmSync} from 'node:fs';
 import {relativeAssetPath} from '../../../../packages/shared/src/assets.ts';
-import {assert,hash} from '../../../../packages/shared/src/contracts.ts';
+import {assert} from '../../../../packages/shared/src/contracts.ts';
 import {resolveReviewMotionCard} from './motion-cards.ts';
 import {setState} from './transitions.ts';
 import {buildTimelineProject} from '../artifacts/timeline.ts';
@@ -12,7 +12,7 @@ import {reviewAgentLabel} from './agent-view.ts';
 // Review desk: annotations, version history, rollback, single-scene preview
 // versions, code-file discovery and review pipeline status.
 
-export function initReview(ctx:any, project:any){
+export function initReview(_ctx:any, project:any){
   project.review||={notes:[],versions:{},noteSeq:0};
   project.review.notes||=[];
   project.review.versions||={};
@@ -21,7 +21,7 @@ export function initReview(ctx:any, project:any){
   return project.review;
 }
 
-export function sanitizeReviewShapes(ctx:any, input:any){
+export function sanitizeReviewShapes(_ctx:any, input:any){
   const clamp01=(value:any)=>Math.max(0,Math.min(1,Number(value)));
   if(!Array.isArray(input))return [];
   return input.slice(0,200).flatMap((shape:any)=>{
@@ -283,7 +283,7 @@ export function rollbackReviewVersion(ctx:any, id:string,sceneId:string,versionI
   });
 }
 
-export function reviewMutableFiles(ctx:any, cwd:string){
+export function reviewMutableFiles(_ctx:any, cwd:string){
   const skip=new Set(['node_modules','.git','public','previews','output','workspace','player','.studio','.studio-render','review','.runtime','.studio-tmp','.studio-home']);
   const injected=new Set(['asset-manifest.json','agent-transcript.log','approved-plan.json','approved-storyboard.json','creative-plan.json','creative-script.json','plan.json','motion-registry.json','asset-finder.mjs','.asset-finder.json','found-assets.json','page-capture.mjs','sfx-source.py','manifest.json','render-manifest.json']);
   const exts=new Set(['.ts','.tsx','.js','.jsx','.cjs','.mjs','.json','.md','.css','.html','.txt']);
@@ -305,7 +305,7 @@ export function reviewMutableFiles(ctx:any, cwd:string){
   return files;
 }
 
-export function saveVersionChanges(ctx:any, projectDir:string,sceneId:string,versionId:string,pre:Map<string,string>,post:Map<string,string>){
+export function saveVersionChanges(_ctx:any, projectDir:string,sceneId:string,versionId:string,pre:Map<string,string>,post:Map<string,string>){
   const safeScene=sceneId.replace(/[^a-zA-Z0-9._-]/g,'_');
   const changes:any[]=[];
   const paths=new Set([...pre.keys(),...post.keys()]);
@@ -321,7 +321,7 @@ export function saveVersionChanges(ctx:any, projectDir:string,sceneId:string,ver
   return changes;
 }
 
-export function restoreSceneVersionFiles(ctx:any, projectDir:string,cwd:string,sceneId:string,targetId:string,versions:any[],skipPaths:Set<string>){
+export function restoreSceneVersionFiles(_ctx:any, projectDir:string,cwd:string,_sceneId:string,targetId:string,versions:any[],skipPaths:Set<string>){
   const allChanges=versions.map((version:any,index:number)=>({index:index+1,changes:version.changes||[]})).filter(item=>item.changes.length);
   if(!allChanges.length)return false;
   const targetIndex=targetId==='base'?0:(versions.findIndex((version:any)=>version.id===targetId)+1);
@@ -455,7 +455,7 @@ export function syncWorkbench(ctx:any, id:string){
   });
 }
 
-export function reviewCodeFiles(ctx:any, cwd:string,sceneId:string){
+export function reviewCodeFiles(_ctx:any, cwd:string,sceneId:string){
   const escaped=sceneId.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
   const re=new RegExp(`['"\`]${escaped}['"\`]|//\\s*${escaped}\\b|\\b${escaped}\\b`);
   const skip=new Set(['node_modules','.git','public','previews','output','workspace','player','.studio','.studio-render','review','.runtime']);

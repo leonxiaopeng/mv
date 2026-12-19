@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {normalizeInteractionQuestions,isInteractionAnswered,scopeScriptParagraph,findParagraphIndex} from '../apps/server/src/workflow/agent-view.ts';
 import {sanitizeReviewShapes} from '../apps/server/src/workflow/review-notes.ts';
 import {flowFor} from '../apps/server/src/workflow/flow.ts';
+import {phaseStatus} from '../apps/server/src/workflow/phase-status.ts';
+import {mimeForFile} from '../packages/shared/src/assets.ts';
 
 test('normalizeInteractionQuestions 归一化单选、多选与自由问题',()=>{
  const single=normalizeInteractionQuestions({type:'question',question:'片子多长？'});
@@ -67,4 +69,35 @@ test('sanitizeReviewShapes 过滤非法形状并裁剪坐标与数量',()=>{
 test('flowFor 对未知或缺失预设回退默认流程',()=>{
  assert.deepEqual(flowFor({preset:'unknown'}),['plan','keyframes','storyboard','production']);
  assert.deepEqual(flowFor({preset:'onetake-complete'}),['plan','production']);
+});
+
+
+test('mimeForFile 对常见媒体扩展名返回正确 Content-Type，未知回退二进制',()=>{
+ assert.equal(mimeForFile('/tmp/a.mp4'),'video/mp4');
+ assert.equal(mimeForFile('clip.MOV'),'video/quicktime');
+ assert.equal(mimeForFile('clip.webm'),'video/webm');
+ assert.equal(mimeForFile('voice.wav'),'audio/wav');
+ assert.equal(mimeForFile('cover.png'),'image/png');
+ assert.equal(mimeForFile('font.woff2'),'font/woff2');
+ assert.equal(mimeForFile('file.unknownext'),'application/octet-stream');
+ assert.equal(mimeForFile('noext'),'application/octet-stream');
+});
+
+test('phaseStatus 按预设 flow 推导阶段状态：onetake 不因缺少首镜阶段卡住',()=>{
+ const onetake={preset:'onetake-complete',revisions:{},checkpoints:{}};
+ assert.equal(phaseStatus(onetake,{platform:'plan'}),'pending');
+ const afterPlan={...onetake,revisions:{plan:{hash:'h'}},checkpoints:{plan:{status:'pending'}}};
+ assert.equal(phaseStatus(afterPlan,{platform:'plan'}),'active');
+ // plan 批准后 onetake 的 compose（platform=production）应可进入；不出现 keyframes/storyboard 待办
+ const planApproved={...onetake,revisions:{plan:{hash:'h'}},checkpoints:{plan:{status:'approved'}}};
+ assert.equal(phaseStatus(planApproved,{platform:'production'}),'active');
+ assert.equal(phaseStatus(planApproved,{platform:'storyboard'}),'done');
+ assert.equal(phaseStatus(planApproved,{platform:'keyframes'}),'done');
+ const produced={...planApproved,revisions:{...planApproved.revisions,production:{hash:'p'}},status:'DELIVERY_REVIEW'};
+ assert.equal(phaseStatus(produced,{platform:'production'}),'active');
+ assert.equal(phaseStatus({...produced,checkpoints:{...produced.checkpoints,delivery:{status:'approved'}},status:'COMPLETED'},{platform:'export'}),'done');
+ // 默认流程的 keyframes/storyboard 行为保持不变
+ const dflt={preset:'talkcraft-complete',revisions:{plan:{hash:'h'}},checkpoints:{plan:{status:'approved'}}};
+ assert.equal(phaseStatus(dflt,{platform:'keyframes'}),'pending');
+ assert.equal(phaseStatus(dflt,{platform:'storyboard'}),'pending');
 });

@@ -1,5 +1,3 @@
-import React from 'react';
-
 const timeRange=(start:any,end:any)=>{
  const left=start!==undefined&&start!==null?`${Number(start).toFixed(1)}s`:'?';
  const right=end!==undefined&&end!==null?`${Number(end).toFixed(1)}s`:'?';

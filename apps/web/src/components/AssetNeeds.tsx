@@ -41,7 +41,7 @@ const providerKinds:Record<string,string>={image:'image',video:'video',webpage:'
 // acquisition. A need stays "to_retrieve" until a real file was analyzed; the
 // UI never shows a candidate as if it were already in the project.
 const assetLocation=(project:any,asset:any)=>{const base=String(project?.uploadDir||'').replace(/\/+$/,'');if(!base)return asset?.relativePath||'';let rel=String(asset?.relativePath||'');const prefix=project?.sourceFolder?String(project.sourceFolder).replace(/\/+$/,'')+'/':'';if(prefix&&rel.startsWith(prefix))rel=rel.slice(prefix.length);return base+'/'+rel};
-export function AssetNeeds({project,plan,needs,assets=[],onChanged,onError}:{project:any;plan:any;needs:any[];assets?:any[];onChanged:()=>void;onError:(e:any)=>void}){
+export function AssetNeeds({project,plan:_plan,needs,assets=[],onChanged,onError}:{project:any;plan:any;needs:any[];assets?:any[];onChanged:()=>void;onError:(e:any)=>void}){
  const [active,setActive]=useState<string|null>(null);
  const [query,setQuery]=useState('');
  const [provider,setProvider]=useState('openverse');

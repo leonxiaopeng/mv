@@ -9,6 +9,7 @@ import {assetPath} from '../../../../packages/shared/src/assets.ts';
 import {hasRecordedNarration} from '../workflow/script.ts';
 import {motionLibraryFor} from '../workflow/motion-cards.ts';
 import {hasReferenceBreakdown,referenceAlignmentRows} from '../breakdown/reference.ts';
+import {phaseStatus} from '../workflow/phase-status.ts';
 
 const trimRevision=(revision:any)=>{
  if(!revision||typeof revision!=='object')return revision;
@@ -16,31 +17,6 @@ const trimRevision=(revision:any)=>{
  return rest;
 };
 const trimJobs=(jobs:any[])=>jobs.map((job:any)=>({...job,log:typeof job?.log==='string'&&job.log.length>5000?'…'+job.log.slice(-5000):job?.log}));
-const phaseStatus=(project:any,phase:any)=>{
- if(phase?.checkpoint){
-  const raw=String(phase.checkpoint);
-  const key=raw.includes(':')?raw.split(':').slice(1).join(':'):raw;
-  const checkpoint=project.checkpoints?.[key]||(key==='production'?project.checkpoints?.delivery:null);
-  if(checkpoint)return checkpoint.status==='approved'?'done':'active';
-  if(key==='storyboard'&&project.revisions?.keyframes)return 'active';
-  if(key==='keyframes'&&project.checkpoints?.plan?.status==='approved')return 'active';
- }
- if(phase?.platform==='plan')return project.revisions?.plan?(project.checkpoints?.plan?.status==='approved'?'done':'active'):'pending';
- if(phase?.platform==='keyframes')return project.revisions?.keyframes?(project.checkpoints?.keyframes?.status==='approved'?'done':'active'):'pending';
- if(phase?.platform==='storyboard'){
-  if(project.revisions?.production)return 'done';
-  if(project.revisions?.storyboard)return project.checkpoints?.storyboard?.status==='approved'?'done':'active';
-  if(project.revisions?.keyframes)return 'active';
-  return 'pending';
- }
- if(phase?.platform==='production'){
-  if(project.revisions?.production)return project.checkpoints?.delivery?.status==='approved'?'done':'active';
-  if(project.revisions?.storyboard)return 'active';
-  return 'pending';
- }
- if(phase?.platform==='export')return project.status==='COMPLETED'?'done':(project.checkpoints?.delivery?.status==='approved'?'active':'pending');
- return project.revisions?.plan?'done':'pending';
-};
 const projectSkillWorkflow=async(project:any,skills:Record<string,any>={})=>{
  const skillId=project.config?.production?.skill||project.config?.storyboard?.skill||project.config?.plan?.skill;
  const skill=skills?.[skillId];
@@ -68,7 +44,7 @@ const publicProject=(project:any,{jobs=[],uploadsRoot=null,liveWorkbench=null,sk
 // Project-scoped API. Everything user-visible about plans, assets and
 // checkpoints goes through here so the frontend never reads raw project bodies
 // for decisions.
-export async function projectRoutes({req,res,url,parts,store,workflow,json,body,base,skills,editors,providers,registry}:any){
+export async function projectRoutes({req,res,parts,store,workflow,json,body,base,skills,editors}:any){
  if(parts[0]!=='api'||parts[1]!=='projects'||!parts[2])return false;
  const id=parts[2],operation=parts.slice(3).join('/');
  const projectDir=(project:any)=>typeof workflow.projectDirFor==='function'?workflow.projectDirFor(project):path.join(base,'projects',project.id);
