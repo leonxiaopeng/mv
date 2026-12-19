@@ -85,3 +85,33 @@ test('收集器识别 comp 引擎并校验 comp 与 audio 路径',async t=>{
  const {root:missing}=await compFixture(t,{comp:'missing.html'});
  await assert.rejects(collector.collect(missing,'production'));
 });
+
+import {RemotionRenderer} from '../apps/server/src/artifacts/renderer.ts';
+import {readFile} from 'node:fs/promises';
+test('comp 渲染调用 Skill 的 render.py 并传递 --final/--sfx',async t=>{
+ const root=await mkdtemp(path.join(os.tmpdir(),'comp-render-'));t.after(()=>rm(root,{recursive:true,force:true}));
+ await mkdir(path.join(root,'.studio-render'),{recursive:true});
+ await writeFile(path.join(root,'comp.html'),'<html></html>');
+ const calls=[];
+ const fakeRun=async(cmd,args,options)=>{calls.push({cmd,args,options});const out=args[args.indexOf('--out')+1];await writeFile(out,'mp4');return ''};
+ const renderer=new RemotionRenderer({run:fakeRun});
+ renderer.validateVideo=async()=>({info:{},warnings:[]});
+ const artifact={renderEngine:'comp',compPath:'comp.html',compAudio:'mix.wav',fps:30,width:1920,height:1080,scenes:[{id:'b1',startFrame:0,durationFrames:90,narration:'',design:'',assets:[]}],compRenderer:{python:'python3',script:'/skill/scripts/render.py'}};
+ await renderer.render(root,artifact,path.join(root,'out.mp4'),'preview');
+ assert.equal(calls.length,1);
+ assert.equal(calls[0].cmd,'python3');
+ assert.deepEqual(calls[0].args.slice(0,2),['/skill/scripts/render.py',path.join(root,'comp.html')]);
+ assert.ok(calls[0].args.includes('--sfx'));
+ assert.ok(calls[0].args.includes('--final')===false);
+ assert.equal(await readFile(path.join(root,'out.mp4'),'utf8'),'mp4');
+ await renderer.render(root,artifact,path.join(root,'final.mp4'),'final');
+ assert.ok(calls[1].args.includes('--final'));
+ await assert.rejects(renderer.renderScene(root,artifact,path.join(root,'clip.mp4'),{sceneId:'b1'}),/不支持按镜头单独重渲/);
+ assert.equal((await renderer.describeRevision(root,artifact)).engine,'comp');
+});
+test('comp 渲染失败时抛出 render.py 错误摘要',async t=>{
+ const root=await mkdtemp(path.join(os.tmpdir(),'comp-fail-'));t.after(()=>rm(root,{recursive:true,force:true}));
+ const renderer=new RemotionRenderer({run:async()=>{throw new Error('python3 退出 1: read window not still')}});
+ const artifact={renderEngine:'comp',compPath:'comp.html',compAudio:null,fps:30,width:1920,height:1080,scenes:[{id:'b1',startFrame:0,durationFrames:30,narration:'',design:'',assets:[]}],compRenderer:{python:'python3',script:'/skill/scripts/render.py'}};
+ await assert.rejects(renderer.render(root,artifact,path.join(root,'out.mp4'),'preview'),/comp 渲染失败.*read window not still/);
+});
