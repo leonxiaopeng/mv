@@ -570,7 +570,7 @@ export class Workflow {
  }
  async createReviewNote(id:string,input:any={}){
   const project=this.store.get(id),review=this.initReview(project);
-  const stage=input.stage||(project.revisions.production?'production':project.revisions.storyboard?'storyboard':'keyframes');
+  const stage=input.stage||(project.revisions.production&&!project.revisions.storyboard?'production':project.revisions.production?'production':project.revisions.storyboard?'storyboard':'keyframes');
   const revision=project.revisions[stage];
   assert(revision?.artifact?.scenes,'当前阶段没有可审片产物');
   const sceneId=String(input.sceneId||'');
@@ -667,6 +667,21 @@ export class Workflow {
    assert(revision?.artifact?.scenes?.some((item:any)=>item.id===note.sceneId),'对应镜头产物已变化，请刷新页面');
    const previousStatus=project.status;
    delete project.outputJob;
+   if(revision.artifact?.renderEngine==='comp'){
+    // A continuous comp film cannot be re-rendered per beat: the note becomes
+    // a whole-film production revision that the platform renders again.
+    const noteText=[String(note.text||'').trim(),note.timeSeconds!==undefined?`（约 ${Number(note.timeSeconds).toFixed(2)} 秒 / 节拍 ${note.sceneId}）`:''].filter(Boolean).join(' ');
+    project.feedback.push({stage:'production',text:noteText||'按审片意见修改整片',sceneId:null,visualNotes:'',assets:[],at:new Date().toISOString()});
+    this.invalidate(project,'production');
+    if(['COMPLETED','DELIVERY_REVIEW','PRODUCTION','DELIVERING'].includes(project.status))project.status='REVISION_REQUIRED';
+    const job=this.enqueue(project,'production',{noteId:note.id,previousStatus,repairOnly:false});
+    const now=new Date().toISOString();
+    note.status='改中';note.assignee=reviewAgentId;note.owner=agentLabel;note.updatedAt=now;note.jobId=job.id;
+    note.progressStage='排队等待整片返修';note.stageAt=now;note.claimedAt=now;note.doneAt=null;note.eta=null;
+    note.log.push({at:now,stage:`交给本机 ${agentLabel}，整片返修排队等待`,owner:agentLabel});
+    this.store.save(project);
+    return note;
+   }
    if(stage==='storyboard'){
     if(project.revisions.production){project.revisionHistory||=[];project.revisionHistory.push({stage:'production',revision:project.revisions.production});delete project.revisions.production}
     this.invalidate(project,'storyboard');
@@ -712,7 +727,7 @@ export class Workflow {
   return this.store.transaction(()=>{
    const project=this.store.get(id),review=this.initReview(project);
    assert(!this.store.jobs(id).some((job:any)=>['queued','running'].includes(job.status)),'有任务正在执行，请等待完成后再处理镜头状态');
-   const stage=input.stage||(project.revisions.production?'production':project.revisions.storyboard?'storyboard':'keyframes');
+   const stage=input.stage||(project.revisions.production&&!project.revisions.storyboard?'production':project.revisions.production?'production':project.revisions.storyboard?'storyboard':'keyframes');
    const revision=project.revisions[stage];
    const scene=revision?.artifact?.scenes?.find((item:any)=>item.id===sceneId);
    assert(scene,'所选镜头不存在');
@@ -1930,6 +1945,10 @@ ${motionCardSection}${assetSection}## 相关工程文件
     await cp(path.join(cwd,'.studio-render/preview.mp4'),path.join(projectDir,'previews',job.id+'.mp4'));
     for(const [i,file] of styleFrames.entries())await cp(file,path.join(projectDir,'previews',`${job.id}-style-${i+1}.jpg`));
     await this.syncWorkspace(projectDir,project,onLog);
+    if(job.noteId){
+     const note=project.review?.notes?.find((item:any)=>item.id===job.noteId);
+     if(note){const at=new Date().toISOString();note.status='待看';note.progressStage='整片已重渲，等待人工复核';note.stageAt=at;note.doneAt=at;note.updatedAt=at;note.log.push({at,stage:'整片已重渲，等待人工复核',owner:note.owner||''})}
+    }
     if(job.stage==='storyboard'){
      this.openCheckpoint(project,'storyboard');
      setState(project,'PRODUCTION',x=>this.store.save(x));
@@ -1949,6 +1968,11 @@ ${motionCardSection}${assetSection}## 相关工程文件
     job.status=job.cancelRequested||this.abort?.signal.aborted?'cancelled':'failed';job.error=e.message;
    }else if(job.stage==='preview-refresh'||job.stage==='workbench-preview'){
     project.status=job.previousStatus||project.status;project.error=e.message;this.store.save(project);
+    job.status=job.cancelRequested||this.abort?.signal.aborted?'cancelled':'failed';job.error=e.message;
+   }else if(job.stage==='production'&&job.noteId){
+    const note=project.review?.notes?.find((item:any)=>item.id===job.noteId);
+    if(note){const at=new Date().toISOString();note.status='失败';note.updatedAt=at;note.progressStage='返修失败：'+e.message;note.stageAt=at;note.eta=null;note.doneAt=at;note.owner=null;note.assignee='manual';note.log.push({at,stage:'返修失败：'+e.message,owner:note.owner||'平台'})}
+    project.status=job.previousStatus==='COMPLETED'?'DELIVERY_REVIEW':(job.previousStatus||'PRODUCTION');project.error=e.message;this.store.save(project);
     job.status=job.cancelRequested||this.abort?.signal.aborted?'cancelled':'failed';job.error=e.message;
    }else{
     project.status='FAILED';project.failedStage=job.stage;project.error=e.message;this.store.save(project);

@@ -110,3 +110,39 @@ test('onetake 预设：返修不触发单镜 repairOnly，重新规划清理 pro
  assert.equal(x.checkpoints.delivery.status,'pending');
  assert.equal(store.next()?.stage,'plan');
 });
+
+test('comp 产物审片意见转为整片 production 返修并更新意见状态',async t=>{
+ const {w,store,p}=await setupOnetake(t);
+ w.start(p.id);await w.tick();await w.tick();
+ let x=store.get(p.id);w.approve(p.id,'plan',x.revisions.plan.hash);await w.tick();
+ x=store.get(p.id);
+ assert.equal(x.status,'DELIVERY_REVIEW',x.error);
+ const note=await w.createReviewNote(p.id,{stage:'production',sceneId:'b1',text:'标题再亮一点',timeSeconds:1.2,assignee:'codex'});
+ assert.equal(note.status,'待处理');
+ // dispatch without a configured codex agent still converts to whole-film production repair
+ const beforeJobs=store.jobs(p.id).length;
+ const returned=w.dispatchReviewNote(p.id,note.id,'codex');
+ assert.equal(returned.id,note.id);
+ const job=store.next();
+ assert.equal(job.stage,'production');
+ assert.equal(job.sceneId,undefined);
+ assert.equal(job.noteId,note.id);
+ x=store.get(p.id);
+ assert.equal(x.status,'PRODUCTION');
+ assert.equal(x.checkpoints.delivery.status,'pending');
+ const feedback=x.feedback.at(-1);
+ assert.equal(feedback.stage,'production');
+ assert.match(feedback.text,/标题再亮一点/);
+ assert.match(feedback.text,/1\.20/);
+ let mid=store.get(p.id);
+ const midNote=mid.review.notes.find(item=>item.id===note.id);
+ assert.equal(midNote.status,'改中');
+ w.abort=new AbortController();
+ await w.tick();
+ x=store.get(p.id);
+ assert.equal(x.status,'DELIVERY_REVIEW',x.error);
+ assert.equal(x.checkpoints.delivery.status,'pending');
+ const doneNote=x.review.notes.find(item=>item.id===note.id);
+ assert.equal(doneNote.status,'待看');
+ assert.ok(x.revisions.production);
+});
