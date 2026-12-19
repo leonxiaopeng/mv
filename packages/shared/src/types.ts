@@ -32,17 +32,19 @@ export type MotionRef = string | {skill:string; id:string};
 export interface Storyboard {schemaVersion:1; fps:number; width:number; height:number; entry?:string; compositionId?:string; scenes:VideoScene[]; narrationAsset?:string; shotbook?:string}
 export interface PlanScene {id:string; purpose:string; narration:string; visual:string; durationSeconds?:number; assets?:string[]; assetRefs?:string[]; assetNeeds?:string[]; motion?:PlanMotion[]}
 export interface PlanMotion {kind:'motion_recipe'|'remotion_graphic'|'native_editor'|'none'; skill?:string; id?:string; note?:string}
+export interface NeedSupply {text?:string; urls?:string[]; note?:string; at:string}
 export interface AssetNeed {
   id:string;
   kind:'image'|'video'|'webpage'|'audio'|'graphic'|'document';
   description:string;
   purpose:string;
   scenes:string[];
-  status:'existing'|'to_retrieve'|'to_generate'|'to_animate'|'unavailable';
+  status:'existing'|'to_retrieve'|'to_generate'|'to_animate'|'unavailable'|'supplied';
   assetId?:string;
   providerHints?:string[];
   licenseNote?:string;
   acquiredAssetId?:string;
+  supplied?:NeedSupply;
 }
 export interface PlanSentence {text:string;startSeconds?:number;endSeconds?:number;sceneId?:string}
 /** What should appear on screen besides the spoken narration. Skills may add

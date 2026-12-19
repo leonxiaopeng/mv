@@ -439,6 +439,13 @@ test('创作方案只检查本任务的素材字段格式',()=>{
  assert.equal(validateCreativePlan({...input,assets:{existing:['a_other'],needs:[{...need,assetId:'n1'}]}}).assets.existing[0],'a_other');
  assert.throws(()=>validateCreativePlan({...input,scenes:[{...input.scenes[0],assetRefs:[null]}]}),/素材引用 ID 格式无效/);
 });
+test('validateCreativePlan 接受 supplied 状态与补充内容，拒绝非法链接',()=>{
+ const base={schemaVersion:2,understanding:{summary:'x'},style:{direction:'x'},assets:{existing:[],needs:[{id:'n1',kind:'document',description:'安装命令',purpose:'s01 演示',scenes:['s01'],status:'to_retrieve'}]},scenes:[{id:'s01',purpose:'x',narration:'',visual:'x',assetRefs:['n1']}],skillSources:['SKILL.md']};
+ const supplied={...base,assets:{existing:[],needs:[{...base.assets.needs[0],status:'supplied',supplied:{text:'npm i -g foo',urls:['https://github.com/a/b'],note:'README',at:'2026-12-19T00:00:00.000Z'}}]}};
+ assert.equal(validateCreativePlan(supplied),supplied);
+ assert.throws(()=>validateCreativePlan({...base,assets:{existing:[],needs:[{...base.assets.needs[0],status:'supplied',supplied:{text:'x',urls:['javascript:alert(1)'],at:'now'}}]}}),/补充链接/);
+ assert.throws(()=>validateCreativePlan({...base,assets:{existing:[],needs:[{...base.assets.needs[0],status:'supplied',supplied:'text'}]}}),/补充内容/);
+});
 test('分镜引用未登记素材或编造动效卡时记录警告，不中断制作',async t=>{
  for(const [mutation,pattern,check] of [
   [(a)=>{a.scenes[0].assets=['invented.png']},/未登记的素材/,()=>{}],

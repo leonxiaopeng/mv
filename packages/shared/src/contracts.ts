@@ -205,7 +205,16 @@ export function validateCreativePlan(plan){
   assert(typeof need.purpose==='string'&&need.purpose.trim(),'素材需求缺少用途：'+need.id);
   assert(Array.isArray(need.scenes)&&need.scenes.length>0,'素材需求必须关联镜头：'+need.id);
   for(const scene of need.scenes)assert(sceneIds.has(scene),'素材需求引用了不存在的镜头：'+need.id+' → '+scene);
-  assert(['existing','to_retrieve','to_generate','to_animate','unavailable'].includes(need.status),'素材需求状态无效：'+need.id);
+  assert(['existing','to_retrieve','to_generate','to_animate','unavailable','supplied'].includes(need.status),'素材需求状态无效：'+need.id);
+  if(need.supplied!==undefined){
+   assert(need.supplied&&typeof need.supplied==='object'&&!Array.isArray(need.supplied),'补充内容格式错误：'+need.id);
+   assert(typeof need.supplied.at==='string'&&need.supplied.at.trim(),'补充内容缺少时间：'+need.id);
+   if(need.supplied.text!==undefined)assert(typeof need.supplied.text==='string','补充内容 text 必须是字符串：'+need.id);
+   if(need.supplied.note!==undefined)assert(typeof need.supplied.note==='string','补充内容 note 必须是字符串：'+need.id);
+   if(need.supplied.urls!==undefined){
+    assert(Array.isArray(need.supplied.urls)&&need.supplied.urls.every((url:any)=>typeof url==='string'&&/^https?:\/\//.test(url)),'补充链接必须是公开 http/https 地址：'+need.id);
+   }
+  }
  }
  for(const scene of plan.scenes){
   for(const ref of scene.assetRefs||[])assert(typeof ref==='string'&&ref.trim(),'镜头素材引用 ID 格式无效：'+scene.id);
