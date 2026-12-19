@@ -7,6 +7,7 @@ import {CreativeScript} from '../components/CreativeScript';
 
 const statusGroups=[
  {key:'existing',title:'已有素材',hint:'已在项目中且已分析'},
+ {key:'supplied',title:'已补充内容',hint:'用户以文字或链接补充的素材依据'},
  {key:'to_retrieve',title:'待检索素材',hint:'需要从网页、图片库或公开视频获取'},
  {key:'to_generate',title:'待生成素材',hint:'需要 AI 生成或用户补拍/配音'},
  {key:'to_animate',title:'待制作动效',hint:'由 Skill 的动效配方或 Remotion 图形实现'},

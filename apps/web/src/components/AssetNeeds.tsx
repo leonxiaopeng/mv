@@ -1,7 +1,39 @@
 import React,{useState} from 'react';
+// Per-need text/link supply: the user can answer a gap declared by the Skill
+// with plain text or a public URL when no file exists for it.
+function SupplyForm({project,need,busy,setBusy,onChanged,onError}:{project:any;need:any;busy:boolean;setBusy:(value:boolean)=>void;onChanged:()=>void;onError:(e:any)=>void}){
+ const supplied=need.supplied||{};
+ const [open,setOpen]=useState(false);
+ const [text,setText]=useState(supplied.text||'');
+ const [urls,setUrls]=useState((supplied.urls||[]).join('\n'));
+ const [note,setNote]=useState(supplied.note||'');
+ React.useEffect(()=>{const current=need.supplied||{};setText(current.text||'');setUrls((current.urls||[]).join('\n'));setNote(current.note||'')},[need.id,need.status,need.supplied?.at]);
+ const submit=async(clear=false)=>{
+  setBusy(true);
+  try{
+   await api(`/api/projects/${project.id}/needs/supply`,{needId:need.id,text:clear?'':text,urls:clear?[]:urls.split(/\n/).map(item=>item.trim()).filter(Boolean),note:clear?'':note});
+   setOpen(false);onChanged();
+  }catch(e){onError(e)}finally{setBusy(false)}
+ };
+ if(need.status==='supplied'&&!open)return <div className="supply-box">
+  {supplied.text&&<pre className="supply-text">{supplied.text}</pre>}
+  {supplied.urls?.length?<ul className="supply-urls">{supplied.urls.map((url:string)=><li key={url}><a href={url} target="_blank" rel="noreferrer">{url}</a></li>)}</ul>:null}
+  {supplied.note&&<p className="muted">{supplied.note}</p>}
+  <div className="actions"><button className="link" onClick={()=>setOpen(true)}>编辑</button><button className="link" disabled={busy} onClick={()=>void submit(true)}>清空</button></div>
+ </div>;
+ if(need.status==='existing'&&!open)return null;
+ return <div className="supply-box">
+  {need.status!=='supplied'&&!open?<button className="secondary" onClick={()=>setOpen(true)}>补充文字/链接</button>:<>
+   <label className="field-label">补充文字（命令、日志、原文等）<textarea value={text} onChange={e=>setText(e.target.value)} placeholder="粘贴用户提供的内容；没有可留空"/></label>
+   <label className="field-label">相关链接（每行一个，仅 http/https）<textarea value={urls} onChange={e=>setUrls(e.target.value)} placeholder="https://github.com/..."/></label>
+   <label className="field-label">说明（可选）<input value={note} onChange={e=>setNote(e.target.value)} placeholder="来源或用途说明"/></label>
+   <div className="actions"><button disabled={busy||(!text.trim()&&!urls.trim()&&!note.trim())} onClick={()=>void submit()}>{busy?'正在提交…':'提交补充内容'}</button><button className="secondary" disabled={busy} onClick={()=>setOpen(false)}>取消</button>{need.status==='supplied'&&<button className="link" disabled={busy} onClick={()=>void submit(true)}>清空</button>}</div>
+  </>}
+ </div>;
+}
 import {api} from '../api/client';
 
-const statusLabels:Record<string,string>={existing:'已有素材',to_retrieve:'待检索',to_generate:'待生成',to_animate:'待制作动效',unavailable:'无法满足'};
+const statusLabels:Record<string,string>={existing:'已有素材',to_retrieve:'待检索',to_generate:'待生成',to_animate:'待制作动效',unavailable:'无法满足',supplied:'已补充内容'};
 const kindLabels:Record<string,string>={image:'图片',video:'视频',webpage:'网页/文档',audio:'音频',graphic:'图形',document:'文档'};
 const providerKinds:Record<string,string>={image:'image',video:'video',webpage:'webpage',audio:'audio',document:'document',graphic:'document'};
 
@@ -46,7 +78,8 @@ export function AssetNeeds({project,plan,needs,assets=[],onChanged,onError}:{pro
     {need.licenseNote&&<p className="muted">授权：{need.licenseNote}</p>}
     {need.providerHints?.length?<p className="muted">允许来源：{need.providerHints.join('、')}</p>:null}
     {need.gap&&<p className="fail">{need.gap}</p>}
-    {need.status!=='existing'&&<button className="secondary" onClick={()=>select(need)}>为该需求检索素材</button>}
+    <SupplyForm project={project} need={need} busy={busy} setBusy={setBusy} onChanged={onChanged} onError={onError}/>
+    {need.status!=='existing'&&need.status!=='supplied'&&<button className="secondary" onClick={()=>select(need)}>为该需求检索素材</button>}
    </article>})}
   </div>
   {active&&<section className="provider-search">
