@@ -40,7 +40,7 @@ export async function runJob(ctx:any){
    const project=ctx.store.get(job.project);
    if(job.stage==='review-repair'){
     const note=project.review?.notes?.find((item:any)=>item.id===job.noteId);
-    if(note){const at=new Date().toISOString();const label=reviewAgentLabel(job.reviewAgent||note.assignee||'codex');note.status='失败';note.updatedAt=at;note.progressStage='返修失败：'+e.message;note.stageAt=at;note.eta=null;note.doneAt=at;note.owner=null;note.assignee='manual';note.log.push({at,stage:'返修失败：'+e.message,owner:label})}
+    if(note){const at=new Date().toISOString();const label=reviewAgentLabel(job.reviewAgent||note.assignee||'');note.status='失败';note.updatedAt=at;note.progressStage='返修失败：'+e.message;note.stageAt=at;note.eta=null;note.doneAt=at;note.owner=null;note.assignee='manual';note.log.push({at,stage:'返修失败：'+e.message,owner:label})}
     project.status=job.previousStatus==='COMPLETED'?'DELIVERY_REVIEW':(job.previousStatus||'PRODUCTION');
     project.error=e.message;ctx.store.save(project);
     job.status=job.cancelRequested||ctx.abort?.signal.aborted?'cancelled':'failed';job.error=e.message;

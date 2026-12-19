@@ -6,7 +6,7 @@ import {setState} from './transitions.ts';
 import {buildTimelineProject} from '../artifacts/timeline.ts';
 import {ensureNativePublicAssets} from './native-public.ts';
 import {sameOtherScenes} from './guards.ts';
-import {reviewAgentLabel,reviewAgentLabels} from './agent-view.ts';
+import {reviewAgentLabel,isRegisteredAgent,defaultReviewAgent} from './agent-view.ts';
 
 // Review repair: an Agent fixes one review note (per-scene or global), the
 // changed artifact is re-collected, integrity-checked against the approved
@@ -23,12 +23,12 @@ export async function runReviewRepair(ctx:any, project:any,job:any,onLog:(text:s
   const scene=priorArtifact.scenes.find((item:any)=>item.id===note.sceneId);
   assert(scene,'审片镜头不存在');
   const config=project.config[stage]||project.config.production||project.config.storyboard;
-  // The repair uses a locally configured coding agent adapter (Codex or
-  // Claude). The adapter is selected per note/job, not hardcoded.
-  const reviewAgentId=job.reviewAgent||(['codex','claude'].includes(note.assignee)?note.assignee:'')||config.reviewAgent||'codex';
-  const agentLabel=reviewAgentLabel(reviewAgentId);
-  const agent=ctx.agents[reviewAgentId];
-  assert(agent,reviewAgentId==='codex'?'未配置 Codex 执行器，无法把审片意见交给本机 Codex':`未配置审片返修执行器：${reviewAgentId}`);
+  // The repair uses a registered agent adapter selected per note/job; no
+  // specific agent id is hardcoded here.
+  const reviewAgentId=job.reviewAgent||(isRegisteredAgent(ctx,note.assignee)?note.assignee:'')||config.reviewAgent||defaultReviewAgent(ctx,config);
+  const agentLabel=reviewAgentLabel(reviewAgentId||'');
+  const agent=reviewAgentId?ctx.agents[reviewAgentId]:null;
+  assert(agent,reviewAgentId?`未配置 ${agentLabel} 执行器，无法把审片意见交给本机 ${agentLabel}`:'未配置审片返修执行器');
   await agent.check();
   const skill=ctx.skills[config.skill];
   const cwd=projectDir;
@@ -42,7 +42,7 @@ export async function runReviewRepair(ctx:any, project:any,job:any,onLog:(text:s
   const scope=note.scope==='global'?'global':'shot';
   const globalScope=scope==='global';
   const nowText=note.timeSeconds!==undefined?Number(note.timeSeconds).toFixed(2):'';
-  const replyAuthor=(from:string)=>reviewAgentLabels[from]||(from==='user'?'用户补充':from);
+  const replyAuthor=(from:string)=>from==='user'?'用户补充':reviewAgentLabel(from);
   const replies=(note.replies||[]).map((reply:any)=>`- ${replyAuthor(reply.from)}：${reply.text}`).join('\n');
   const compact=(value:any,max:number)=>{const text=String(value||'').replace(/\s+/g,' ').trim();return text.length>max?text.slice(0,max)+'…':text};
   const motionCard=note.motionCard||null;

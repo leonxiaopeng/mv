@@ -52,7 +52,7 @@ export async function runWorkbenchApply(ctx:any, project:any,job:any,projectDir:
   assert(base?.artifact,'成片版本不存在');
   assert(isApproved(project,'storyboard'),'分镜尚未批准');
   const config=project.config.production||project.config.storyboard;
-  const agentId=config.agent||'codex',agent=ctx.agents[agentId];
+  const agentId=config.agent||Object.keys(ctx.agents||{})[0],agent=ctx.agents[agentId];
   assert(agent,'未配置执行器，无法应用工作台修改');
   await agent.check();
   const skill=ctx.skills[config.skill];

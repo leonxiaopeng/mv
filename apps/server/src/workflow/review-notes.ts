@@ -7,7 +7,7 @@ import {resolveReviewMotionCard} from './motion-cards.ts';
 import {setState} from './transitions.ts';
 import {buildTimelineProject} from '../artifacts/timeline.ts';
 import {ensureNativePublicAssets} from './native-public.ts';
-import {reviewAgentLabel} from './agent-view.ts';
+import {reviewAgentLabel,isRegisteredAgent,defaultReviewAgent} from './agent-view.ts';
 
 // Review desk: annotations, version history, rollback, single-scene preview
 // versions, code-file discovery and review pipeline status.
@@ -111,7 +111,7 @@ export async function createReviewNote(ctx:any, id:string,input:any={}){
   const scope=input.scope==='global'?'global':'shot';
   const status=input.status==='再改'?'再改':'待处理';
   const requestedAssignee=String(input.assignee??input.agent??input.to??'manual');
-  const assignee=['codex','claude'].includes(requestedAssignee)?requestedAssignee:'manual';
+  const assignee=isRegisteredAgent(ctx,requestedAssignee)?requestedAssignee:'manual';
   const note={id:noteId,sceneId,stage,text:noteText,motionCard,assets:noteAssets,frame:numericFrame,timeSeconds,markedImage,originalImage,shapes,scope,status,assignee,owner:null,progressStage:null,stageAt:now,claimedAt:null,doneAt:null,eta:null,createdAt:now,updatedAt:now,versions:[],replies:[],log:[{at:now,stage:status==='再改'?'人工要求再改':'已创建审片意见',owner:'用户'}]};
   review.notes.push(note);
   ctx.store.save(project);
@@ -124,8 +124,9 @@ export function dispatchReviewNote(ctx:any, id:string,noteId:string,agentId?:str
    const note=review.notes.find((item:any)=>item.id===noteId);
    assert(note,'审片意见不存在');
    const config=project.config[note.stage]||project.config.production||project.config.storyboard||{};
-   const requested=typeof agentId==='string'&&agentId.trim()?agentId.trim():(['codex','claude'].includes(note.assignee)?note.assignee:config.reviewAgent||'codex');
-   const reviewAgentId=requested==='manual'?(config.reviewAgent||'codex'):requested;
+   const requested=typeof agentId==='string'&&agentId.trim()?agentId.trim():(isRegisteredAgent(ctx,note.assignee)?note.assignee:null)||defaultReviewAgent(ctx,config);
+   const reviewAgentId=requested==='manual'?defaultReviewAgent(ctx,config):requested;
+   assert(reviewAgentId,'没有可用的审片返修执行器：请在执行器配置中注册 Agent 或设置 reviewAgent');
    const agentLabel=reviewAgentLabel(reviewAgentId);
    assert(note.status!=='改中',`这条意见正在由 ${note.owner||agentLabel} 修改`);
    assert(!ctx.store.jobs(id).some((job:any)=>['queued','running'].includes(job.status)),`已有任务正在执行，请等待完成后再交给 ${agentLabel}`);
@@ -218,7 +219,7 @@ export function setReviewShotStatus(ctx:any, id:string,sceneId:string,input:any=
      const fps=revision.artifact.fps||30;
      const frame=Number.isFinite(Number(input.frame))?Math.max(0,Math.round(Number(input.frame))):scene.startFrame;
      const timeSeconds=Number.isFinite(Number(input.timeSeconds))?Math.max(0,Number(input.timeSeconds)):frame/fps;
-     review.notes.push({id:noteId,sceneId,stage,text,frame,timeSeconds,markedImage:null,originalImage:null,shapes:[],scope:'shot',status:'再改',assignee:['codex','claude'].includes(String(input.assignee||''))?String(input.assignee):'manual',owner:null,progressStage:'人工要求再改',stageAt:now,claimedAt:null,doneAt:null,eta:null,createdAt:now,updatedAt:now,versions:[],replies:[],log:[{at:now,stage:'人工要求再改',owner:'用户'}]});
+     review.notes.push({id:noteId,sceneId,stage,text,frame,timeSeconds,markedImage:null,originalImage:null,shapes:[],scope:'shot',status:'再改',assignee:isRegisteredAgent(ctx,String(input.assignee||''))?String(input.assignee):'manual',owner:null,progressStage:'人工要求再改',stageAt:now,claimedAt:null,doneAt:null,eta:null,createdAt:now,updatedAt:now,versions:[],replies:[],log:[{at:now,stage:'人工要求再改',owner:'用户'}]});
     }else{
      for(const note of review.notes)if(note.sceneId===sceneId&&note.status==='待看')note.status='再改';
     }
