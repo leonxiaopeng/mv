@@ -23,7 +23,7 @@ import {absorbStageIntoLibrary,libraryIndexPath,refreshLibraryDerived,writeLibra
 import {contextPath,ensureContextDir,runtimePath,ensureRuntimeDir} from './context.ts';
 import {runVisualQa} from '../qa/visual.ts';
 import {compactAgentManifest,compactMessages,qaHelperPath,assetFinderPath,pageCapturePath,sfxSourcePath,interactionAnswerLabels,presetNeedsMotion,customReport,_stylePromptMeta} from './agent-view.ts';
-import {outputDiscipline,workspaceGovernance} from './prompts.ts';
+import {outputDiscipline,workspaceGovernance,sourceDiscipline} from './prompts.ts';
 import {flowFor,prevStage} from './flow.ts';
 import {assertProductionGate} from './production.ts';
 import {relativeAssetPath} from '../../../../packages/shared/src/assets.ts';
@@ -128,6 +128,11 @@ export async function runCreativeStage(ctx:any,project:any,job:any,projectDir:st
     }
    }
    if(project.assetManifest)await ctx.writeAgentManifest(cwd,project.assetManifest);
+   const supplies=Array.isArray(project.assetSupplies)?project.assetSupplies:[];
+   if(supplies.length){
+    await writeFile(contextPath(cwd,'content-facts.json'),JSON.stringify(supplies.map((item:any)=>({id:item.id,needId:item.needId,needDescription:item.needDescription,scenes:item.scenes||[],text:item.text||'',urls:item.urls||[],note:item.note||'',at:item.at})),null,2));
+   }
+   const contentFactsNote=supplies.length?`\n用户已补充的素材需求内容见 skills_producer/context/content-facts.json（${supplies.length} 条）：${supplies.map((item:any)=>item.needId).join('、')}。请原样沿用这些内容，不要编造或替换。`:''; 
    // The effect registry is written per project: Skill cards for the native
    // Remotion path, platform components only for the shared timeline path.
    const motionLibrary=await motionLibraryFor(project,ctx.skills).catch(()=>({skill:null,cards:[] as any[],labels:{}}));
@@ -189,7 +194,7 @@ export async function runCreativeStage(ctx:any,project:any,job:any,projectDir:st
    const referenceNote=referenceBreakdownNote(project.referenceBreakdown);
    const styleNote=styleLibraryNote(project.template?.style?_stylePromptMeta(project.template.style,styleContext):null);
    const skillToolNote=toolNotes.length?`\n${toolNotes.join('\n')}`:'';
-   const prompt=(await skill.prepareTask(task))+referenceNote+styleNote+resumeNote+conversationNote+materialStrategyNote+assetToolNote+libraryIndexNote+skillToolNote+planGuidance+planClarifyInline+qaGuidance+runtimeNote+outputDiscipline+workspaceGovernance;
+   const prompt=(await skill.prepareTask(task))+referenceNote+styleNote+resumeNote+conversationNote+materialStrategyNote+assetToolNote+libraryIndexNote+skillToolNote+planGuidance+planClarifyInline+qaGuidance+runtimeNote+outputDiscipline+sourceDiscipline+workspaceGovernance+contentFactsNote;
    const qaWatcher=watchQaImages(cwd,{onLog:appendLog});
    const workbenchWatcher=['storyboard','production'].includes(job.stage)?await ctx.watchLiveWorkbench(project,cwd,appendLog):null;
    let agentResult;

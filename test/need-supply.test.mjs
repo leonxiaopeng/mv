@@ -109,3 +109,16 @@ test('无方案时更新项目需求并保存，不触发重新规划',async t=>
  assert.equal(store.get(p.id).assetNeeds.find((item)=>item.id==='n1').status,'supplied');
 });
 
+test('重新规划后的任务提示与工作目录包含用户补充的内容',async t=>{
+ const {w,store,p,seen}=await setup(t);
+ withPlan(store,p.id);
+ w.supplyNeed(p.id,{needId:'n1',text:'npm install -g foo',urls:['https://github.com/example/foo']});
+ await w.tick();
+ const planTask=seen.at(-1);
+ assert.equal(planTask.task.stage,'plan');
+ assert.match(planTask.prompt,/事实来源纪律/);
+ assert.match(planTask.prompt,/content-facts\.json/);
+ const facts=JSON.parse(await readFile(path.join(planTask.cwd,'skills_producer/context/content-facts.json'),'utf8'));
+ assert.equal(facts[0].text,'npm install -g foo');
+ assert.deepEqual(facts[0].urls,['https://github.com/example/foo']);
+});
