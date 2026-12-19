@@ -4,7 +4,7 @@ import {projectDirectoryName} from '../artifacts/workspace.ts';
 import {runJob} from './job-runner.ts';
 import {watchLiveWorkbench,runWorkbenchApply} from './workbench-apply.ts';
 import {runReviewRepair} from './review-repair.ts';
-import {migrateProjectDirectories,prepareAgentAssets,create,enqueue,start,approve,revise,replan,invalidate,retry,postMessage,postScriptParagraph,answerInteraction,saveEditor,cancel,remove,addStyleReference} from './project-ops.ts';
+import {migrateProjectDirectories,prepareAgentAssets,create,enqueue,start,approve,revise,replan,invalidate,retry,postMessage,postScriptParagraph,answerInteraction,supplyNeed,saveEditor,cancel,remove,addStyleReference} from './project-ops.ts';
 import {scriptFor,scriptState,writePlanFiles,persistScript,editScript,ingestStageScript} from './script-ops.ts';
 import {initReview,sanitizeReviewShapes,createReviewNote,dispatchReviewNote,respondReviewNote,setReviewShotStatus,refreshPreview,rollbackReviewVersion,reviewMutableFiles,saveVersionChanges,restoreSceneVersionFiles,setReviewVersion,syncWorkbench,reviewCodeFiles,reviewPipeline} from './review-notes.ts';
 import {normalizeAgentInteraction,pauseForInteraction,pauseForPlatformInteraction,storyboardFilePath,readPlanFile,refreshAssetManifest,refreshAssetManifestFile,writeAgentManifest,openCheckpoint,requireCheckpoint} from './interaction.ts';
@@ -51,6 +51,7 @@ export class Workflow {
  // "Re-plan" is a revision of the plan itself: it invalidates the plan approval
  // and all downstream work without touching uploaded material.
  replan(id,feedback){return replan(this, id, feedback)}
+ supplyNeed(id,input){return supplyNeed(this, id, input)}
  invalidate(project,stage){return invalidate(this, project, stage)}
  retry(id){return retry(this, id)}
  postMessage(id,text){return postMessage(this, id, text)}

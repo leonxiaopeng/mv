@@ -127,3 +127,8 @@ test('批准方案后流程停在平台弹窗，回答策略才继续关键帧�
  assert.ok(x.assets.some(asset=>asset.relativePath==='video-001/found/openverse/cover.png'&&asset.origin==='agent_found'));
  await readFile(path.join(w.root,'uploads','video-001/found/openverse/cover.png'));
 });
+test('已补充内容的 need 不再算作待检索缺口',()=>{
+ const value=plan();
+ value.assets={existing:[],needs:[{id:'n1',kind:'document',description:'安装命令',purpose:'演示',scenes:['s01'],status:'supplied',supplied:{text:'npm i',at:'2026-12-19T00:00:00.000Z'}}]};
+ assert.equal(materialStrategyConfirmation({assetManifest:{assets:[]},revisions:{plan:{plan:value}}}),null);
+});

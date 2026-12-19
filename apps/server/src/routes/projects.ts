@@ -243,6 +243,7 @@ export async function projectRoutes({req,res,url,parts,store,workflow,json,body,
    if(project.revisions.plan)workflow.replan(id,'素材需求清单已修改，请重新规划并核对每个镜头的素材引用');
    result=project.assetNeeds;break;
   }
+  case 'needs/supply':result=workflow.supplyNeed(id,input);break;
   case 'preset':{
    const project=store.get(id);
    if(project.status!=='CREATED')throw new Error('项目已开始，不能更换制作预设；请新建项目');

@@ -15,6 +15,7 @@ import {invalidateApprovals,checkpointIdFor} from './domain.ts';
 import {validateUploadedMaterials} from './materials.ts';
 import {flowFor,nextStage} from './flow.ts';
 import {interactionAnswerLabels} from './agent-view.ts';
+import {isAllowedDownloadUrl} from '../assets/providers/shared.ts';
 
 // Project operations: creation, queueing, approvals, revisions, invalidation,
 // interactions and editor hand-off. Every function takes the Workflow instance
@@ -246,6 +247,50 @@ export function revise(ctx:any, id,stage,feedback,details:any={}){
    const singleScene=stage==='production'?Boolean(sceneId)&&project.revisions.production?.artifact?.renderEngine!=='comp':(stage==='keyframes'||stage==='storyboard')&&Boolean(sceneId);
    return ctx.enqueue(project,stage,stage==='production'?(singleScene?{sceneId,repairOnly:true}:{}):singleScene?{targetSceneId:sceneId}:{});
   });
+}
+
+export function supplyNeed(ctx:any, id:string, input:any){
+ const project=ctx.store.get(id);
+ assert(!ctx.store.jobs(id).some((job:any)=>['queued','running','waiting'].includes(job.status)),'已有任务正在执行，请等待完成后再补充内容');
+ const needId=String(input?.needId||'').trim();
+ assert(needId,'缺少素材需求 ID');
+ const baseNeeds=Array.isArray(project.assetNeeds)&&project.assetNeeds.length?project.assetNeeds:(project.revisions?.plan?.plan?.assets?.needs||[]);
+ const need=baseNeeds.find((item:any)=>item.id===needId);
+ assert(need,'素材需求不存在：'+needId);
+ const rawUrls=Array.isArray(input.urls)?input.urls:String(input.urls??'').split(/\s+/);
+ const urls=rawUrls.map((value:any)=>String(value||'').trim()).filter(Boolean);
+ assert(rawUrls.every((value:any)=>typeof value==='string'||typeof value==='undefined'||value===null),'补充链接格式错误');
+ for(const url of urls)assert(isAllowedDownloadUrl(url),'补充链接必须是公开 http/https 地址：'+url);
+ const text=String(input.text??'').trim();
+ const note=String(input.note??'').trim();
+ project.assetSupplies=Array.isArray(project.assetSupplies)?project.assetSupplies:[];
+ const existingRecord=project.assetSupplies.find((item:any)=>item.needId===needId);
+ let updated:any;
+ if(!text&&!urls.length&&!note){
+  const restored=existingRecord?.previousStatus||'to_retrieve';
+  updated={...need,status:restored};delete updated.supplied;
+  project.assetSupplies=project.assetSupplies.filter((item:any)=>item.needId!==needId);
+ }else{
+  const previousStatus=existingRecord?.previousStatus&&existingRecord.previousStatus!=='supplied'?existingRecord.previousStatus:need.status==='supplied'?'to_retrieve':need.status;
+  const supply:any={...(text?{text}:{}),...(urls.length?{urls}:{}),...(note?{note}:{}),at:new Date().toISOString()};
+  updated={...need,status:'supplied',supplied:supply};
+  const record={id:'supply-'+needId,needId,needDescription:need.description,scenes:need.scenes||[],text,urls,note,previousStatus,at:supply.at};
+  project.assetSupplies=[...project.assetSupplies.filter((item:any)=>item.needId!==needId),record];
+ }
+ project.assetNeeds=(project.assetNeeds||[]).map((item:any)=>item.id===needId?updated:item);
+ if(!project.assetNeeds.some((item:any)=>item.id===needId))project.assetNeeds=[...project.assetNeeds,updated];
+ if(project.revisions?.plan?.plan?.assets?.needs){
+  project.revisions.plan.plan.assets.needs=project.revisions.plan.plan.assets.needs.map((item:any)=>item.id===needId?updated:item);
+ }
+ ctx.store.save(project);
+ let replanned=false;
+ if(project.revisions?.plan){
+  const detail=text||note||(urls.length?urls.join('、'):'');
+  replan(ctx,id,`素材需求 ${needId} 已由用户补充内容${detail?`（${detail.slice(0,80)}）`:''}：请重新核对方案并在分镜/制作中沿用用户提供的内容`);
+  replanned=true;
+ }
+ const saved=ctx.store.get(id);
+ return {needs:saved.assetNeeds||[],supplies:saved.assetSupplies||[],replanned};
 }
 
 export function replan(ctx:any, id,feedback){
