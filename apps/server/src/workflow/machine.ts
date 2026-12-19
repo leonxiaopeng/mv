@@ -1,5 +1,4 @@
 import {randomUUID} from 'node:crypto';
-import {fileURLToPath} from 'node:url';
 import {mkdir,cp,writeFile,readFile,rm,lstat,readlink,symlink,rename} from 'node:fs/promises';
 import path from 'node:path';
 import {existsSync,realpathSync,statSync,readdirSync,readFileSync,mkdirSync,writeFileSync,rmSync} from 'node:fs';
@@ -36,123 +35,14 @@ import {approvalFor,invalidateApprovals,checkpointIdFor} from './domain.ts';
 import {validateUploadedMaterials} from './materials.ts';
 import {assertProductionGate} from './production.ts';
 import {runVisualQa} from '../qa/visual.ts';
+import {compactAgentText,compactAgentAsset,compactAgentManifest,compactMessages,qaHelperPath,assetFinderPath,pageCapturePath,sfxSourcePath,interactionAnswerLabels,normalizeInteractionQuestions,scopeScriptParagraph,presetNeedsMotion,customReport,_stylePromptMeta,reviewAgentLabels,reviewAgentLabel} from './agent-view.ts';
+import {outputDiscipline,workspaceGovernance} from './prompts.ts';
 
 // Creative stage → public state and checkpoint. The platform only knows three
 // user gates (plan, storyboard/first-shot, delivery). Every Skill-specific
 // step (SHOTBOOK, pilot sample, DESIGN still…) is folded into the manifest's
 // checkpoints, not hardcoded here.
 const creativeStages=['plan','keyframes','storyboard','production'];
-const compactAgentText=(value:any,max:number)=>{const text=String(value||'');return text.length>max?text.slice(0,max)+'…':text};
-const reviewAgentLabels:Record<string,string>={codex:'Codex',claude:'Claude'};
-const reviewAgentLabel=(agentId:string)=>reviewAgentLabels[agentId]||(agentId?agentId.charAt(0).toUpperCase()+agentId.slice(1):'执行器');
-const compactAgentAsset=(asset:any,keyframes:string[])=>{
- const {path:_controllerPath,metadata,...rest}=asset||{};
- const compactMetadata:any={};
- if(metadata){
-  for(const key of ['width','height','durationSeconds','sampleRate','channels','mime','size','subtitleCues','codec'])if(metadata[key]!==undefined)compactMetadata[key]=metadata[key];
-  if(metadata.textPreview)compactMetadata.textPreview=compactAgentText(metadata.textPreview,600);
- }
- return {...rest,description:compactAgentText(rest.description,300),inference:rest.inference?{...rest.inference,text:compactAgentText(rest.inference.text,200)}:undefined,metadata:Object.keys(compactMetadata).length?compactMetadata:undefined,keyframes};
-};
-const compactAgentManifest=(manifest:any)=>{
- if(!manifest)return manifest;
- return {...manifest,agentView:true,assets:(manifest.assets||[]).map((asset:any)=>compactAgentAsset(asset,asset.keyframes||[]))};
-};
-const compactMessages=(messages:any[],limit=8,maxChars=1200)=>{
- return (messages||[]).slice(-limit).map((message:any)=>({...message,text:typeof message?.text==='string'&&message.text.length>maxChars?message.text.slice(0,maxChars)+'…':message?.text}));
-};
-const qaHelperPath=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../../../../scripts/qa-image-thumb.mjs');
-const assetFinderPath=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../../../../scripts/asset-finder.mjs');
-const pageCapturePath=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../../../../scripts/page-capture.mjs');
-const sfxSourcePath=(skillRoot:string)=>path.join(skillRoot,'assets/scripts/sfx-source.py');
-const interactionAnswerLabels=(item:any,answer:any)=>{
- const values=Array.isArray(answer)?answer:[answer];
- if(answer&&typeof answer==='object'&&!Array.isArray(answer)){
-  return Object.entries(answer).map(([key,value])=>{const q=(item?.questions||[]).find((entry:any)=>entry.id===key);const vals=Array.isArray(value)?value:[value];return `${q?.question||key}：${vals.map(v=>q?.options?.find((option:any)=>option.value===v)?.label||String(v)).join('、')}`});
- }
- return values.map((value:any)=>item?.options?.find((option:any)=>option.value===value)?.label||String(value));
-};
-const normalizeInteractionQuestions=(input:any)=>{
- const rawQuestions=Array.isArray(input?.questions)?input.questions:[];
- const singleQuestion=String(input?.question||'').trim();
- if(!rawQuestions.length&&input?.type!=='choice'&&singleQuestion)return [{id:'answer',kind:'question',question:singleQuestion,context:input?.context?String(input.context):'',options:[],multiple:false,placeholder:input?.placeholder?String(input.placeholder):'',allowAgentDefault:input?.allowAgentDefault!==false}];
- const legacy=rawQuestions.length?rawQuestions:[{id:'answer',kind:input?.type==='choice'?((input?.multiple)?'multi':'choice'):'question',question:input?.question||'',options:Array.isArray(input?.options)?input.options:[],multiple:Boolean(input?.multiple)}];
- const questions=rawQuestions.length?rawQuestions.map((entry:any,index:number)=>{
-  const options=Array.isArray(entry?.options)?entry.options.filter((option:any)=>option&&typeof option.label==='string'&&typeof option.value==='string').map((option:any)=>({label:option.label,value:option.value})):[];
-  const explicitKind=entry?.kind==='choice'||entry?.kind==='multi'||entry?.kind==='question'?entry.kind:null;
-  // 显式 multiple=true 时，即使 kind 写的是 choice，也按多选处理（兼容只设置 multiple 的旧客户端/模型）。
-  const kind=entry?.multiple?(explicitKind==='question'?'question':'multi'):(explicitKind||(options.length>0?'choice':'question'));
-  const resolvedKind=options.length===0?'question':kind;
-  return {
-   id:String(entry?.id||`q${index+1}`),
-   kind:resolvedKind,
-   question:String(entry?.question||''),
-   context:entry?.context?String(entry.context):'',
-   options,
-   multiple:Boolean(entry?.multiple)||kind==='multi',
-   placeholder:entry?.placeholder?String(entry.placeholder):'',
-   allowAgentDefault:entry?.allowAgentDefault!==false,
-  };
- }):legacy;
- return questions;
-};
-const isInteractionAnswered=(item:any,answer:any)=>{
- if(!Array.isArray(item?.questions)||!item.questions.length)return false;
- if(!answer||typeof answer!=='object'||Array.isArray(answer))return false;
- return item.questions.every((q:any)=>{
-  const value=answer[q.id||q.question];
-  if(q.kind==='multi')return Array.isArray(value)&&value.length>0;
-  if(q.kind==='choice')return typeof value==='string'&&value.length>0;
-  return typeof value==='string'&&value.trim().length>0;
- });
-};
-const findParagraphIndex=(script:any,target:any)=>{
- const paragraphs=Array.isArray(script?.paragraphs)?script.paragraphs:[];
- let index=Number(target?.index);
- if(Number.isInteger(index)&&index>=0&&index<paragraphs.length){
-  const current=paragraphs[index];
-  if((!target?.id||!current?.id||current.id===target.id)&&(!target?.sceneId||!current?.sceneId||current.sceneId===target.sceneId))return index;
- }
- index=paragraphs.findIndex((item:any,at:number)=>(target?.id&&item?.id===target.id)||(!target?.id&&target?.sceneId&&item?.sceneId===target.sceneId));
- if(index<0&&Number.isInteger(Number(target?.index))&&Number(target.index)>=0&&Number(target.index)<paragraphs.length)return Number(target.index);
- return -1;
-};
-const scopeScriptParagraph=(previous:any,incoming:any,target:any)=>{
- assert(previous&&Array.isArray(previous.paragraphs)&&previous.paragraphs.length,'还没有可修改的创作脚本');
- const index=findParagraphIndex(previous,target);
- assert(index>=0,'目标段落不存在或已变化，请刷新页面后重试');
- const before=previous.paragraphs[index];
- const candidates=Array.isArray(incoming?.paragraphs)?incoming.paragraphs:[];
- let after=candidates.find((item:any)=>item&&typeof item==='object'&&((before.id&&item.id===before.id)||(before.sceneId&&item.sceneId===before.sceneId)));
- if(!after&&candidates[index]&&typeof candidates[index]==='object')after=candidates[index];
- assert(after,'Agent 没有返回目标段落的修改');
- const scoped=JSON.parse(JSON.stringify(previous));
- scoped.paragraphs[index]={...before,...after};
- return scoped;
-};
-const presetNeedsMotion=(presetId:string)=>{try{return Boolean(assertPreset(presetId).motionSkillId)}catch{return false}};
-const customReport=(skill:any)=>({presetId:'custom',skillId:skill?.id||'custom',available:true,checks:[{id:'custom-config',ok:true,detail:'项目使用自定义 Skill 配置，不套用内置制作预设'}],generatedAt:new Date().toISOString()});
-// Every tool call re-sends accumulated history to the model. Large terminal
-// dumps and base64 images dominate context, so keep them out of the session.
-const outputDiscipline=`\n【上下文效率】避免在终端整份回显 asset-manifest.json、全量素材清单、完整 Skill 文档或 base64 图片；需要时直接读取或过滤后查看。平台不限制你按所选 Skill 的需要读取 Skill 文档、参考图或原生产物。`;
-// Platform-owned layout: agents must not invent parallel control trees or leave
-// scratch scripts/contact sheets in the project root next to the real outputs.
-const workspaceGovernance=`\n【工作目录治理（平台硬性纪律）】
-1. 流程、审批、版本和状态由平台管理：不要创建或写入 Skill 独立版的流程目录（00_本期控制/、01_稿件/、02_配音/、03_视觉设计/、04_素材/、05_制作工程/、06_审片与QA/、07_交付/）以及 state.json、HANDOFF.md、制作分段方案.md 等替代记录；平台用根目录的 creative-plan.json、creative-script.json、storyboard.json、studio-artifacts.json、out/qa/、output/ 以及 skills_producer/ 下的 Skill 原生产物承接对应内容。Skill 文档中的旧路径按这个映射理解，不要照搬。
-2. 工作目录按用途分区（可见目录，不要隐藏）：
-   - 根目录只放平台审核适配契约：creative-plan.json（下游阶段为已批准方案快照）、creative-script.json、storyboard.json（当前分镜输出）、studio-artifacts.json、remotion/（或适配器约定的原生工程根）；
-   - skills_producer/ 放 Skill 要求/使用的产物：DESIGN.md、shotbook.md/json、design-keyframes/、ASSETS.md、REFERENCE.md、icons.json 等；
-   - public/assets/ 放用户上传素材（保持原目录）；
-   - skills_producer/context/ 放平台注入给 Skill 的只读上下文（asset-manifest.json、motion-registry.json、approved-storyboard.json、found-assets.json、asset-finder.mjs、asset-finder.json、keyframes/）；
-   - ai_runtime/ 放运行时日志与沙箱文件（agent-transcript.log、agent-final.txt、isolation.sb）；review/、previews/ 归平台审片。
-3. 临时文件一律放 .studio-tmp/：一次性脚本（如 plates.py、parts.py、preview.cjs）、检查拼图（check.jpg、first-strip.jpg、总览.jpg 等）、试渲染 MP4、webpack/Remotion bundle、参考截图、审图 HTML 和草稿图片都写到 .studio-tmp/，任务结束后平台会自动删除；禁止散落在项目根、remotion/src 或其它目录。需要随成果保留的 QA 摘要/少量检查图只放 out/qa/。
-4. 不要自建重复的输入副本：用户上传目录已由平台放到 public/assets/，不要另外复制成根目录的 images/、style/、video/、audio/；渲染工程需要的素材只放 public/assets/ 或原生工程的 public/assets/（可复制或保持引用）。
-5. 平台注入的只读上下文统一放在 skills_producer/context/：asset-manifest.json、motion-registry.json、approved-storyboard.json（已批准分镜基线）、found-assets.json、asset-finder.mjs、asset-finder.json；运行素材检索用 node skills_producer/context/asset-finder.mjs ...。下文提到这些平台上下文文件名时均指 skills_producer/context/ 下的文件，不要把它们复制到根目录；任务运行日志在 ai_runtime/。
-6. 平台负责整片/单镜预览、版本快照与最终导出；Skill 要求的实际检查如需运行渲染，临时产物写入 .studio-tmp/。根目录遗留的一次性脚本、散落图片和 Skill 独立版控制目录会被工作目录审计记录并点名，不能当作交付物。不要写与当前阶段无关的文件或目录。`;
-
-// Style prompt metadata: only tell the agent about the rule doc / poster when
-// the files were actually written into this workspace.
-const _stylePromptMeta=(style:any,context:{rules?:boolean;poster?:boolean}|null)=>({...style,_hasStyleDoc:Boolean(context?.rules),_hasPoster:Boolean(context?.poster)});
 
 export class Workflow {
  store:any;root:string;uploadsRoot:string;providers:any;agents:any;skills:any;editors:any;renderer:any;prepareWorkspace:any;defaults:any;artifacts:any;library:any;liveWorkbenches:Map<string,any>;busy=false;current:any;abort:any;
