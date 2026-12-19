@@ -88,7 +88,7 @@ config/adapters.json
 
 ## 使用与产物接入
 
-浏览器创建项目：选择制作预设（A Talkcraft 完整制作 / B Table-VideoSOP 完整制作 / C Table-VideoSOP 流程 + Talkcraft 动效资源（实验）），选择整个素材文件夹，填写创作要求。默认参数是「Go GMP 调度模型」、`voice`、`16:9`；同名项目不会被覆盖，只能新建版本（自动加 `vN`）或打开原项目。
+浏览器创建项目：选择制作预设（A Talkcraft 完整制作 / B Table-VideoSOP 完整制作 / C Table-VideoSOP 流程 + Talkcraft 动效资源（实验） / onetake 一镜到底动效短片），选择整个素材文件夹，填写创作要求。默认参数是「Go GMP 调度模型」、`voice`、`16:9`；同名项目不会被覆盖，只能新建版本（自动加 `vN`）或打开原项目。
 
 公共状态是 `CREATED → ANALYZING → PLANNING → PLAN_REVIEW → PRODUCTION → DELIVERY_REVIEW → COMPLETED`（加 `REVISION_REQUIRED / FAILED`）。Skill 内部步骤（SHOTBOOK、DESIGN、样片、Workbench 回传等）由各自的 manifest 以检查点声明，平台只记录「待审核 / 已批准 + 版本哈希」，不写死某个 Skill 的专有阶段。
 
@@ -123,6 +123,14 @@ Agent 在指定工作目录使用真实 Skill，可以保留其原生文件布�
 有合规 MP4 就直接复用；有可识别的 Remotion 纯组件时生成真实 Player；无组件时使用视频播放器。最终导出优先从同一套 Remotion 源码渲染。仅有低清 MP4 而缺少高清工程时会明确阻止高清导出。
 
 `artifact.json + src/index.tsx + src/video.tsx` 仍作为标准布局兼容入口。原生 SHOTBOOK 等专有分镜格式需要 sidecar 转换或自己的 ArtifactAdapter，不会通过猜测伪装兼容。
+
+## onetake 一镜到底动效短片
+
+- 预设 `onetake-complete` 使用 `onetake` Skill（`apps/server/src/skills/onetake.ts`）：基于 `ONETAKE_PATH` 或 `~/.claude/skills/onetake`、`~/.agents/skills/onetake` 定位，不拷入本仓库。
+- 审核流程由预设 `flow: ['plan','production']` 声明：方案审核（概念三选一 + 节拍表 + look）→ 整片制作并渲染 1080p30 草稿 → 成片审核 → 4K60 高清导出；不设关键帧/首镜阶段，审片意见会转为整片返修。
+- 产物索引 `studio-artifacts.json`：`{"engine":"comp","storyboard":"storyboard.json","comp":"comp.html","audio":"mix.wav"}`（`audio` 可省略）。渲染器 `RemotionRenderer` 遇到 comp 产物时调用 Skill 自带 `scripts/render.py`（草稿默认，导出加 `--final` 4K60；有音轨加 `--sfx`），并用 `validateVideo` 与视觉 QA 校验产物。
+- 依赖：python3（playwright、numpy、Pillow；分析/验收另需 scipy、opencv-python）、ffmpeg。`npm run check` 与 Skill 适配器 `check()` 会如实报告缺失依赖。
+- 许可证：onetake 公开版为 PolyForm Noncommercial 1.0.0，仅限非商业用途；本平台不随仓库分发其源码，能力面板会显示该提示。公开版缺失 `scripts/score.py`、`dump_events.py`、`music_id.py` 与部分 references，相关步骤由 Agent 按公开版工具降级并在摘要如实说明。
 
 ## 插拔能力
 

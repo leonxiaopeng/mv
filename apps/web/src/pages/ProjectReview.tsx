@@ -23,7 +23,8 @@ function ProductionReview({p,action}:{p:any,action:(name:string,data?:any)=>Prom
  const productionRevision=p.revisions?.production;
  const hasDelivery=Boolean(p.checkpoints?.delivery&&productionRevision);
  const legacyFlow=!keyframesRevision;
- let stage:'keyframes'|'storyboard'|'production'=hasDelivery?'production':storyboardRevision?'storyboard':legacyFlow&&productionRevision?'production':'keyframes';
+ const directProduction=!keyframesRevision&&!storyboardRevision&&!p.checkpoints?.storyboard&&Boolean(productionRevision);
+ let stage:'keyframes'|'storyboard'|'production'=hasDelivery?'production':storyboardRevision?'storyboard':(legacyFlow&&productionRevision)||directProduction?'production':'keyframes';
  const currentRevision=stage==='keyframes'?keyframesRevision:stage==='storyboard'?storyboardRevision:productionRevision;
  const history=(p.revisionHistory||[]).filter((entry:any)=>entry.stage===stage);
  const revision=history.find((entry:any)=>entry.revision.jobId===viewJobId)?.revision||currentRevision;
@@ -47,7 +48,9 @@ function ProductionReview({p,action}:{p:any,action:(name:string,data?:any)=>Prom
  const approveAction=stage==='storyboard'?'storyboard/approve':'final/approve';
  const approveLabel=stage==='storyboard'?(p.checkpoints?.storyboard?.title?`确认${p.checkpoints.storyboard.title} · 进入整片`:'确认这版 · 开始整片制作'):(p.checkpoints?.delivery?.title?`通过${p.checkpoints.delivery.title} · 高清导出`:'通过这版 · 高清导出');
  const refreshPreview=async()=>{if(refreshingPreview)return;setRefreshingPreview(true);try{await action('preview/refresh',{stage})}finally{setRefreshingPreview(false)}};
+ const isComp=revision.artifact?.renderEngine==='comp';
  return <div className="review-workbench-shell">
+  {isComp&&<p className="history-notice">该成片是一镜到底的整段合成：审片意见会触发整片重新渲染，不支持只重渲单个节拍；请在备注里写清时间点或节拍。</p>}
   {revision.artifact.visualQa&&<div className={`review-warnings visual-qa-${revision.artifact.visualQa.ok?'ok':'warn'}`}><strong>独立视觉 QA：{revision.artifact.visualQa.ok?'通过':'有提示'}</strong><span> · 黑帧 {revision.artifact.visualQa.blackFrameCount||0} · 冻结镜头 {revision.artifact.visualQa.frozenSceneCount||0} · 重复镜头 {revision.artifact.visualQa.duplicateSceneCount||0}{revision.artifact.visualQa.hasAudio===false?' · 缺少音轨':''}</span>{revision.artifact.visualQa.warnings?.length>0&&<ul>{revision.artifact.visualQa.warnings.map((warning:string,index:number)=><li key={index}>{warning}</li>)}</ul>}</div>}
   {revision.previewStale&&<div className="review-stale-notice"><span>单镜返修后的整片预览尚未重新合成；当前显示的是返修前整片画面 + 该镜的新版本片段，审核和导出前需要重新合成整片预览。</span><button className="secondary" disabled={locked||viewingOld||refreshingPreview} onClick={()=>void refreshPreview()}>{refreshingPreview?'正在提交…':'重新合成整片预览'}</button></div>}
   <ReviewWorkbench project={p} revision={revision} stageLabel={checkpoint?.title} stage={stage==='production'?'production':'storyboard'} action={action} history={history} viewJobId={viewJobId} onSelectRevision={id=>setViewJobId(id)} viewingOld={viewingOld} approveLabel={approveLabel} canApprove={canReview} onApprove={()=>{void action(approveAction,{hash:currentRevision.hash})}} locked={locked} warnings={revision.artifact.reviewWarnings||[]}/>
