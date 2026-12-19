@@ -26,6 +26,11 @@
       "id": "table-video",
       "module": "../apps/server/src/skills/table-video.ts",
       "export": "TableVideoAdapter"
+    },
+    {
+      "id": "onetake",
+      "module": "../apps/server/src/skills/onetake.ts",
+      "export": "OnetakeAdapter"
     }
   ],
   "editors": [
