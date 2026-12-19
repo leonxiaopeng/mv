@@ -51,7 +51,8 @@ export class RemotionRenderer {
   try{await this.run(a.compRenderer.python,args,{cwd,onLog:()=>{}})}
   catch(error:any){throw new Error('comp 渲染失败：'+String(error?.message||error))}
   await cp(tmp,output);
-  const override=quality==='final'?{fps:60,width:3840,height:2160}:{fps:a.fps,width:a.width,height:a.height};
+  // render.py --final uses fps 60 and scale 2 over the composition's authored size (1920x1080 → 4K).
+  const override=quality==='final'?{fps:60,width:a.width*2,height:a.height*2}:{fps:a.fps,width:a.width,height:a.height};
   const checked=await this.validateVideo(output,a,undefined,override);
   return {warnings:checked.warnings};
  }

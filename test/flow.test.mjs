@@ -40,7 +40,7 @@ async function setupOnetake(t){
  const store=new Store(root);t.after(()=>store.db.close());
  const agent={id:'replacement',check:async()=>{},execute:async(task,{cwd})=>{
   if(task.stage==='plan'){await writeFile(path.join(cwd,'creative-plan.json'),JSON.stringify(onetakePlan()))}
-  else{await writeFile(path.join(cwd,'storyboard.json'),JSON.stringify(onetakeArtifact()));await writeFile(path.join(cwd,'comp.html'),'<html></html>');await writeFile(path.join(cwd,'studio-artifacts.json'),JSON.stringify({engine:'comp',storyboard:'storyboard.json',comp:'comp.html'}))}
+  else{await mkdir(path.join(cwd,'skills_producer/comp'),{recursive:true});await writeFile(path.join(cwd,'storyboard.json'),JSON.stringify(onetakeArtifact()));await writeFile(path.join(cwd,'skills_producer/comp/comp.html'),'<html></html>');await writeFile(path.join(cwd,'studio-artifacts.json'),JSON.stringify({engine:'comp',storyboard:'storyboard.json',comp:'skills_producer/comp/comp.html'}))}
   return {workDir:cwd};
  }};
  const skillRoot=path.join(root,'fixture-skill');await mkdir(skillRoot,{recursive:true});await writeFile(path.join(skillRoot,'SKILL.md'),'# fixture skill');
@@ -68,7 +68,7 @@ test('onetake 预设：方案批准后直接进入整片制作，跳过关键帧
  assert.equal(x.status,'DELIVERY_REVIEW',x.error);
  assert.equal(x.checkpoints.delivery.status,'pending');
  assert.equal(x.revisions.production.artifact.renderEngine,'comp');
- assert.equal(x.revisions.production.artifact.compPath,'comp.html');
+ assert.equal(x.revisions.production.artifact.compPath,'skills_producer/comp/comp.html');
  assert.equal(x.revisions.production.artifact.compRenderer.script,path.join(skillRoot,'scripts/render.py'));
  assert.equal(x.revisions.keyframes,undefined);
  assert.equal(x.revisions.storyboard,undefined);

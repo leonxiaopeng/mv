@@ -49,21 +49,22 @@ const shared=`读取 ${'${root}'}/SKILL.md 以及按需 references/、scripts/�
 当前任务：`;
 
 const planRules=`本阶段由 onetake 主导（规划阶段）：
-- 按 SKILL.md §1–§3 与 look 选择：有参考片先运行 scripts/analyze_ref.py 拆数字（能量图、切点、静止占比、t0/smear）；想三个不同的核心概念并让用户选择（可用统一交互协议，用户授权则按 Skill 规则推荐）；写节拍表（节奏变化≥4 倍、每个交接处写明谁活下来）；选 look（scripts/look.py list 或 from-shot）。不写 comp.html，不渲染。
+- 按 SKILL.md §1–§3 与 look 选择：若用户上传了参考片（brief 提到的参考视频），先运行 scripts/analyze_ref.py 拆数字（能量图、切点、静止占比、t0/smear），参考片只用于分析，不默认进入成片画面；自己构思三个不同的核心概念并择优推进（用户是非专业用户，不要在常规情况下让用户做专业选择；除非 brief 中存在必须由用户拍板的歧义，才用统一交互协议提问）；写节拍表（节奏变化≥4 倍、每个交接处写明谁活下来）；按内容选 look（scripts/look.py list 或 from-shot）。不写 comp.html，不渲染。
+- 把所选核心概念、look、节拍表要点写进 creative-plan.json 的 style.direction/style.notes 与 scenes[].design，使方案审核页能直接看到；可另加 onetake{concepts,chosenConcept,look,beatSheet,referenceAnalysis} 字段。
 - 平台审核适配产物：在工作目录根写 creative-plan.json（schemaVersion 2）：understanding{summary,narrationAsset?}、style{direction,notes,tokens?}、script（有真实口播/字幕/文稿时按 validateScript 字段整理，演示素材不编造）、assets{existing:[真实 asset id], needs:[{id,kind,description,purpose,scenes,status,assetId?,providerHints?,licenseNote?}]}、scenes[]（对应节拍表的段：id/purpose/narration/visual/durationSeconds/assets/assetRefs/motion）、skillSources[]（只列真实读取的 Skill 文件）。可附加 onetake 字段：onetake{concepts:[…], chosenConcept, look, beatSheet, referenceAnalysis}。
 - scenes 的 id 稳定唯一；durationSeconds 总和接近目标时长；assets 只引用 asset-manifest.json 中真实存在或 public/assets 下真实存在的路径；不编造素材或动效卡（motion 用 {kind:'none'}）。
 - 中间产物只写当前任务目录。方案经用户批准后直接进入整片制作（onetake 没有关键帧/首镜阶段）。`;
 
 const productionRules=`本阶段由 onetake 主导（整片制作 / 返修）：
-- 按 SKILL.md §4–§5 在任务目录写一个 HTML 合成文件 comp.html，契约：window.__meta={dur,fps,w,h}（可含 read 阅读窗口与 inFrame）、window.__ready（字体/布局就绪）、window.__seek(t)（纯函数，任意 t 得到同一帧，图片解码后才 resolve）；动作全部来自 lib/motion.js 的纯时间函数（复制到任务目录并在 comp.html 中引用），字体与配色用 scripts/look.py apply 生成的 look.js（引用时把文件放在任务目录，或在 comp.html 内联/相对路径），素材引用 public/assets 下的真实文件（可用相对路径 ../public/assets 或复制到任务目录并保持 workdir 内，禁止写任务目录外）。若用 record_footage.py / step_record.py 采集页面片段，产物写入任务目录。
-- 按 SKILL.md 自检（工具可用时）：python3 scripts/stills.py comp.html --times ...；python3 scripts/probe.py comp.html（carry 连续性与运动曲线）；python3 scripts/verify_promo.py；python3 scripts/legible.py comp.html。缺失依赖时如实说明未执行哪项。
-- 声音：按公开版 scripts/music_map.py（分析曲目）与 scripts/sfx_palette.py（Score 类摆放录制/合成素材）制作混音 WAV，写入任务目录 mix.wav（无声音设计则省略）。不要在摘要谎称完成 Pro 的音效评分。
+- 按 SKILL.md §4–§5 在 skills_producer/comp/ 下写 HTML 合成文件 comp.html（根目录只放平台审核契约与 public/assets），契约：window.__meta={dur,fps,w,h}（w/h 与 storyboard 的 width/height 一致，1920×1080 对应最终 4K；可含 read 阅读窗口与 inFrame）、window.__ready（字体/布局就绪）、window.__seek(t)（纯函数，任意 t 得到同一帧，图片解码后才 resolve）；动作全部来自 lib/motion.js 的纯时间函数（复制到 skills_producer/comp/ 并在 comp.html 中以相对路径引用），字体与配色用 scripts/look.py apply 生成的 look.js（放在同目录或内联），素材引用 public/assets 下的真实文件（相对路径如 ../../public/assets/...，禁止写任务目录外）。若用 record_footage.py / step_record.py 采集页面片段，产物写入 skills_producer/comp/ 或 public/assets。
+- 按 SKILL.md 自检（工具可用时）：python3 scripts/stills.py skills_producer/comp/comp.html --times ...；python3 scripts/probe.py skills_producer/comp/comp.html（carry 连续性与运动曲线）；python3 scripts/verify_promo.py；python3 scripts/legible.py skills_producer/comp/comp.html。缺失依赖时如实说明未执行哪项。
+- 声音：按公开版 scripts/music_map.py（分析曲目）与 scripts/sfx_palette.py（Score 类摆放录制/合成素材）制作混音 WAV，写入 skills_producer/comp/mix.wav（无声音设计则省略）。不要在摘要谎称完成 Pro 的音效评分。
 - 平台适配产物（必须写）：
   1) storyboard.json：{"schemaVersion":1,"fps":30,"width":1920,"height":1080,"scenes":[{id,startFrame,durationFrames,narration,design,assets}]}，按节拍表/合成时间轴连续分拍，id 稳定唯一，时长总帧数=round(dur*fps)。
-  2) studio-artifacts.json：{"engine":"comp","storyboard":"storyboard.json","comp":"comp.html","audio":"mix.wav"}（无音频省略 audio）。
-  3) comp.html 及它依赖的 look.js、motion.js、ui_kit.js、字体、图片、mix.wav 等全部在任务目录内。
+  2) studio-artifacts.json：{"engine":"comp","storyboard":"storyboard.json","comp":"skills_producer/comp/comp.html","audio":"skills_producer/comp/mix.wav"}（无音频省略 audio）。
+  3) comp.html 及它依赖的 look.js、motion.js、ui_kit.js、字体、图片、mix.wav 等全部放在 skills_producer/comp/ 内。
 - 不要运行 scripts/render.py --final，也不要导出最终 MP4：平台在阶段结束后调用 Skill 自带 scripts/render.py 渲染 1080p30 草稿预览并交用户审核；成片审核通过后平台用 --final 渲染 4K60 高清成片。可按需运行 scripts/render.py 的 1080p30 草稿做自查，但最终交付由平台渲染。
-- 返修：按 task.feedback 中的用户修改意见只改所需部分（comp.html/素材/音轨/storyboard.json），保持一镜到底与已批准的画幅、时长（除非意见明确要求改时长），重跑可用自检，如实说明改了什么。
+- 返修：按 task.feedback 中的用户修改意见只改所需部分（skills_producer/comp/ 下的 comp.html/素材/音轨与根目录 storyboard.json），保持一镜到底与已批准的画幅、时长（除非意见明确要求改时长），重跑可用自检，如实说明改了什么。
 - 中间产物只写当前任务目录，不创建 node_modules。`;
 
 const conversationRules=`本阶段是平台创作对话协作：结合 onetake 的 SKILL.md 与工作目录中的 creative-script.json、skills_producer/context/asset-manifest.json、creative-plan.json（若存在）回应用户。能落实的修改必须直接写入 creative-script.json（保留已有录音的真实口播原文与起止时间，只优化画面提示词/关键词/补充说明/素材片段/创作意图；素材只引用真实存在的相对路径；需要用户拍板时用统一交互协议）。不要启动渲染或修改平台审批记录。`;

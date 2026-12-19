@@ -116,6 +116,7 @@ export function ReviewWorkbench({project,revision,stage,stageLabel,action,histor
  const pipeline=pipelineState||project.review?.pipeline||null;
  const pipelineShot=(sceneId:string)=>pipeline?.shots?.find((item:any)=>item.id===sceneId)||null;
  const scenePipeline=pipelineShot(scene?.id);
+ const isComp=revision?.artifact?.renderEngine==='comp';
  const pipelineText=(()=>{
   const c=pipeline?.counts;if(!c)return '';
   const parts=[`镜头 ${c.total}`];
@@ -694,11 +695,10 @@ export function ReviewWorkbench({project,revision,stage,stageLabel,action,histor
      <p className="nmt-shot-vo">{scene.narration||'（本镜无口播）'}</p>
      {sceneMotionRefs.length>0&&<div className="nmt-shot-motion"><span>当前动效卡</span>{sceneMotionRefs.map((id:string)=><em key={id} title={id}>{motionCardName(id)}</em>)}</div>}
      {scene.motionNote&&<p className="nmt-shot-motion-note">{scene.motionNote}</p>}
-     <div className="nmt-versions">{entries.map((entry:any)=><button key={entry.id} className={`${selectedVersion===entry.id?'selected':''} ${currentVersionId===entry.id?'current':''}`} title={`${entry.source}${currentVersionId===entry.id?'（当前版本）':''}`} onClick={()=>{setSelectedVersion(entry.id);requestAnimationFrame(()=>{syncVisible();resizeCanvas()})}}>{entry.id==='base'?'原始':entry.label}{currentVersionId===entry.id?' · 当前':''}</button>)}
-      {selectedVersion!==currentVersionId&&!lockedNow&&<button type="button" className="nmt-rollback" disabled={busy} title="把这一版设为当前版本；之后可随时切回其他版本" onClick={()=>void switchVersion(selectedVersion)}>设为当前版本</button>}
-     </div>
-     {selectedVersion!==currentVersionId&&<p className="nmt-hint-line">正在预览 {versionLabelFor(scene.id,selectedVersion)}{selectedVersion==='base'?'版本':''}；点击“设为当前版本”才会让成片使用这一版，当前版本为 {versionLabelFor(scene.id,currentVersionId)}{currentVersionId==='base'?'版本':''}。</p>}
-     {shotStatus==='待看'&&!lockedNow&&<div className="nmt-review-actions"><button className="nmt-approve" disabled={busy} onClick={()=>void approveShot()}>通过</button><button className="nmt-revise" disabled={busy} onClick={()=>startReopen({kind:'shot',id:scene.id})}>再改</button></div>}
+     {!isComp&&<div className="nmt-versions">{entries.map((entry:any)=><button key={entry.id} className={`${selectedVersion===entry.id?'selected':''} ${currentVersionId===entry.id?'current':''}`} title={`${entry.source}${currentVersionId===entry.id?'（当前版本）':''}`} onClick={()=>{setSelectedVersion(entry.id);requestAnimationFrame(()=>{syncVisible();resizeCanvas()})}}>{entry.id==='base'?'原始':entry.label}{currentVersionId===entry.id?' · 当前':''}</button>)}</div>}
+     {!isComp&&selectedVersion!==currentVersionId&&!lockedNow&&<button type="button" className="nmt-rollback" disabled={busy} title="把这一版设为当前版本；之后可随时切回其他版本" onClick={()=>void switchVersion(selectedVersion)}>设为当前版本</button>}
+     {!isComp&&selectedVersion!==currentVersionId&&<p className="nmt-hint-line">正在预览 {versionLabelFor(scene.id,selectedVersion)}{selectedVersion==='base'?'版本':''}；点击“设为当前版本”才会让成片使用这一版，当前版本为 {versionLabelFor(scene.id,currentVersionId)}{currentVersionId==='base'?'版本':''}。</p>}
+     {shotStatus==='待看'&&!lockedNow&&!isComp&&<div className="nmt-review-actions"><button className="nmt-approve" disabled={busy} onClick={()=>void approveShot()}>通过</button><button className="nmt-revise" disabled={busy} onClick={()=>startReopen({kind:'shot',id:scene.id})}>再改</button></div>}
     </section>
     <section className="nmt-notes-panel">
      <div className="nmt-notes-heading"><h2>意见</h2><select aria-label="筛选意见" value={filter} onChange={event=>setFilter(event.target.value)}><option value="all">全部</option><option value="open">未完成</option><option value="review">待看</option></select></div>
