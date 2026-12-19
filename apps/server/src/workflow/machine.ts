@@ -34,6 +34,7 @@ import {readManifestData,diffWorkbenchProject} from '../editors/workbench-manife
 import {approvalFor,invalidateApprovals,checkpointIdFor} from './domain.ts';
 import {validateUploadedMaterials} from './materials.ts';
 import {assertProductionGate} from './production.ts';
+import {flowFor,nextStage,prevStage} from './flow.ts';
 import {runVisualQa} from '../qa/visual.ts';
 import {compactAgentText,compactAgentAsset,compactAgentManifest,compactMessages,qaHelperPath,assetFinderPath,pageCapturePath,sfxSourcePath,interactionAnswerLabels,normalizeInteractionQuestions,scopeScriptParagraph,presetNeedsMotion,customReport,_stylePromptMeta,reviewAgentLabels,reviewAgentLabel} from './agent-view.ts';
 import {outputDiscipline,workspaceGovernance} from './prompts.ts';
@@ -224,6 +225,8 @@ export class Workflow {
  approve(id,stage,expectedHash){
   return this.store.transaction(()=>{
    const project=this.store.get(id);
+   const flow=flowFor(project);
+   assert(flow.includes(stage),'该阶段不在当前制作流程中：'+stage);
    const revision=project.revisions[stage];
    assert(revision&&revision.hash===expectedHash,'产物版本已变化，请刷新后重新审核');
    if((stage==='production'||stage==='storyboard')&&revision.previewStale)assert(false,'单镜返修后的整片预览尚未重新合成，请先点击“重新合成整片预览”再审核');
@@ -239,14 +242,15 @@ export class Workflow {
    assert(checkpoint.status==='pending','当前检查点不在待审核状态：'+checkpoint.title);
    project.approvals.push({stage,hash:revision.hash,checkpointId,at:new Date().toISOString()});
    checkpoint.status='approved';checkpoint.approvedHash=revision.hash;checkpoint.approvedAt=new Date().toISOString();
-   if(stage==='plan'){
+   const next=stage==='production'?'export':nextStage(flow,stage);
+   if(next==='keyframes'){
     const job=this.enqueue(project,'keyframes',{});
     const confirmation=materialStrategyConfirmation(project);
     if(confirmation)this.pauseForPlatformInteraction(project,job,confirmation);
    }
-   else if(stage==='keyframes')this.enqueue(project,'storyboard',{})
-   else if(stage==='storyboard')this.enqueue(project,'production',{});
-   else if(stage==='production')this.enqueue(project,'export',{});
+   else if(next==='storyboard')this.enqueue(project,'storyboard',{});
+   else if(next==='production')this.enqueue(project,'production',{});
+   else if(next==='export')this.enqueue(project,'export',{});
    return project;
   });
  }
@@ -256,7 +260,8 @@ export class Workflow {
  revise(id,stage,feedback,details:any={}){
   return this.store.transaction(()=>{
    const project=this.store.get(id);
-   assert(creativeStages.includes(stage)&&['PLAN_REVIEW','PRODUCTION','DELIVERY_REVIEW','COMPLETED','FAILED'].includes(project.status),'当前不可返修');
+   const flow=flowFor(project);
+   assert(creativeStages.includes(stage)&&flow.includes(stage)&&['PLAN_REVIEW','PRODUCTION','DELIVERY_REVIEW','COMPLETED','FAILED'].includes(project.status),'当前不可返修');
    const sceneId=details.sceneId||null,visualNotes=String(details.visualNotes||'').trim();
    const assets=details.assets||[];
    assert(Array.isArray(assets),'新增素材格式错误');
@@ -264,7 +269,7 @@ export class Workflow {
    // Changing what must appear on screen or adding material changes the
    // storyboard, not just the final render: never let a production-stage
    // revision silently bypass a fresh storyboard approval.
-   if((stage==='storyboard'||stage==='production')&&(visualNotes||assets.length))stage='keyframes';
+   if(flow.includes('keyframes')&&(stage==='storyboard'||stage==='production')&&(visualNotes||assets.length))stage='keyframes';
    if(sceneId)assert(stage!=='plan'&&project.revisions[stage]?.artifact?.scenes.some((scene:any)=>scene.id===sceneId),'所选镜头不存在');
    const known=new Set<string>((project.assets||[]).map(relativeAssetPath));
    // Material validation is kept separate from revision semantics so upload
@@ -277,12 +282,14 @@ export class Workflow {
    project.assets.push(...assets.map(asset=>({...asset,origin:'user_revision',sceneId,addedAt:new Date().toISOString()})));
    if(assets.length)project.assetsDirty=true;
    if(stage!=='production')project.assetsDirty=true;
-   invalidateApprovals(project,stage);
-   const downstreamToDrop=stage==='plan'?['keyframes','storyboard','production']:stage==='keyframes'?['storyboard','production']:stage==='storyboard'?['production']:[];
+   if(flow.includes('keyframes'))invalidateApprovals(project,stage);else this.invalidate(project,stage);
+   const downstreamToDrop=flow.slice(flow.indexOf(stage as any)+1);
    for(const downstream of downstreamToDrop)if(project.revisions[downstream]){project.revisionHistory||=[];project.revisionHistory.push({stage:downstream,revision:project.revisions[downstream]});delete project.revisions[downstream]}
    // Production is one whole-film job. A revision that names one scene is a
-   // targeted repair of only that scene; otherwise the whole film is revised.
-   return this.enqueue(project,stage,stage==='production'?(sceneId?{sceneId,repairOnly:true}:{}):(stage==='keyframes'||stage==='storyboard')&&sceneId?{targetSceneId:sceneId}:{});
+   // targeted repair of only that scene; a continuous comp film cannot be
+   // re-rendered per scene, so it is always revised as a whole.
+   const singleScene=stage==='production'?Boolean(sceneId)&&project.revisions.production?.artifact?.renderEngine!=='comp':(stage==='keyframes'||stage==='storyboard')&&Boolean(sceneId);
+   return this.enqueue(project,stage,stage==='production'?(singleScene?{sceneId,repairOnly:true}:{}):singleScene?{targetSceneId:sceneId}:{});
   });
  }
  // "Re-plan" is a revision of the plan itself: it invalidates the plan approval
@@ -296,12 +303,20 @@ export class Workflow {
    delete project.materialStrategy;
    delete project.outputJob;
    this.invalidate(project,'plan');
-   for(const downstream of ['keyframes','storyboard','production'])if(project.revisions[downstream]){project.revisionHistory||=[];project.revisionHistory.push({stage:downstream,revision:project.revisions[downstream]});delete project.revisions[downstream]}
+   for(const downstream of flowFor(project).slice(1))if(project.revisions[downstream]){project.revisionHistory||=[];project.revisionHistory.push({stage:downstream,revision:project.revisions[downstream]});delete project.revisions[downstream]}
    project.status='PLANNING';project.error=null;this.store.save(project);
    return this.enqueue(project,'plan');
   });
  }
  invalidate(project,stage){
+  const flow=flowFor(project);
+  const index=flow.indexOf(stage as any);
+  if(index>=0){
+   project.approvals=(project.approvals||[]).filter((entry:any)=>{const at=flow.indexOf(entry.stage);return at>=0&&at<index});
+   const order=flow.slice(index).map(item=>checkpointIdFor(item));
+   for(const id of order)if(project.checkpoints?.[id])project.checkpoints[id]={...project.checkpoints[id],status:'pending',approvedHash:undefined,invalidatedAt:new Date().toISOString()};
+   return;
+  }
   project.approvals=(project.approvals||[]).filter((entry:any)=>creativeStages.indexOf(entry.stage)<creativeStages.indexOf(stage));
   const order=stage==='plan'?['plan','keyframes','storyboard','delivery']:stage==='keyframes'?['keyframes','storyboard','delivery']:stage==='storyboard'?['storyboard','delivery']:['delivery'];
   for(const id of order)if(project.checkpoints?.[id])project.checkpoints[id]={...project.checkpoints[id],status:'pending',approvedHash:undefined,invalidatedAt:new Date().toISOString()};
@@ -1543,7 +1558,8 @@ ${motionCardSection}${assetSection}## 相关工程文件
    if(job.stage==='storyboard'&&project.revisions?.keyframes&&path.resolve(project.revisions.keyframes.cwd)!==path.resolve(cwd)){
     assert(await this.fingerprint(project.revisions.keyframes.cwd,project.revisions.keyframes.artifact,project.revisions.keyframes.artifactManifest)===project.revisions.keyframes.hash,'关键帧与分镜已发生变化，请重新生成');
    }
-   if(job.stage==='production'){
+   const flow=flowFor(project);
+   if(job.stage==='production'&&prevStage(flow,'production')==='storyboard'){
     assert(project.checkpoints?.storyboard?.status==='approved','首镜样片尚未批准，不能开始制作');
     assert(project.checkpoints.storyboard.approvedHash===project.revisions.storyboard?.hash,'首镜样片已变化，必须重新审核');
     if(path.resolve(project.revisions.storyboard.cwd)!==path.resolve(cwd))assert(await this.fingerprint(project.revisions.storyboard.cwd,project.revisions.storyboard.artifact,project.revisions.storyboard.artifactManifest)===project.revisions.storyboard.hash,'已批准首镜发生变化，必须重新审核');
@@ -1588,7 +1604,7 @@ ${motionCardSection}${assetSection}## 相关工程文件
    if(project.revisions.plan&&job.stage!=='plan')await writeFile(path.join(cwd,'creative-plan.json'),JSON.stringify(project.revisions.plan.plan,null,2));
    // Only stages that actually build/run Remotion need the shared runtime link;
    // it lives once in this shared workdir instead of in every task snapshot.
-   if(job.stage==='storyboard'||job.stage==='production')await this.prepareWorkspace(cwd);
+   if((job.stage==='storyboard'||job.stage==='production')&&flow.includes('storyboard'))await this.prepareWorkspace(cwd);
    if(job.stage==='plan'||job.stage==='keyframes'){
     await cp(assetFinderPath,contextPath(cwd,'asset-finder.mjs')).catch(()=>{});
     await writeFile(contextPath(cwd,'asset-finder.json'),JSON.stringify({prefix:project.sourceFolder||''},null,2));
@@ -1656,7 +1672,7 @@ ${motionCardSection}${assetSection}## 相关工程文件
    if(job.stage==='plan')planGuidance=`\n预创作阶段要求（平台节点）：\n- 创作流程与阶段内做法以所选 Skill 的 SKILL.md 及其 references/template/scripts 为准；平台只定义阶段边界、审批流程与适配产物。\n- 本阶段产出平台审核适配的方案与脚本（creative-plan.json，字段格式见所选 Skill 适配器要求）以及 Skill 要求保留的原生产物；不写动画源码、不建完整制作工程、不导出成片。\n- 静态预览设计产物以所选 Skill 的定义为准并由平台优先采用；仅当 Skill 未定义或未产出可用静态预览产物时，才由平台依据方案与真实素材合成兜底，并在页面明确标注为平台兜底。\n- 方案经用户审核确认后进入后续阶段。`;
    else if(job.stage==='keyframes')planGuidance=`\n关键帧/分镜阶段要求（平台节点）：\n- 按所选 Skill 的规则完成分镜、关键帧或 SHOTBOOK 等设计产物，并输出平台适配的分镜 JSON（storyboard.json）；如 Skill 要求其他原生产物一并产出。\n- 本阶段不写 TSX/JSX/Remotion 动画源码，不创建完整 Remotion 工程、package.json、studio-artifacts.json 或 timeline.json，不运行成片渲染；Skill 定义的静态检查脚本可按需运行，中间产物只写当前任务目录。\n- 分镜与关键帧经用户确认后进入首镜实现阶段。`;
    else if(job.stage==='storyboard')planGuidance=`\n首镜实现阶段要求（平台节点）：\n- 按所选 Skill 的流程实现首镜与必要的工程骨架，并输出可渲染产物索引（studio-artifacts.json 或适配器约定的等价索引）与分镜适配 JSON。\n- 保留已批准分镜/方案的结构与用户确认内容；其余镜头按 Skill 流程处理。\n- 原生 Skill 交付其原生工程；只有适配器明确声明使用共享时间轴引擎时才写 timeline.json。平台在阶段结束后统一验证并渲染首镜预览。`;
-   else if(job.stage==='production')planGuidance=focus?`\n单镜返修阶段要求（平台节点）：本轮只修改镜头 ${focus.id} 所需的源码与素材引用，其他镜头的内容、实现、顺序、时长与素材保持原样；保留已批准分镜结构。输出仍保留完整分镜适配 JSON 与可渲染产物索引；平台统一验证并渲染预览。`:`\n整片制作阶段要求（平台节点）：按所选 Skill 的流程与已批准分镜完成整片制作，保留已批准分镜的镜头 id、时间轴、口播、素材与叙事设计；按 Skill 规则完成必要检查并输出可分镜适配 JSON（storyboard.json）与可渲染产物索引。平台在阶段结束后统一验证并渲染整片预览。`;
+   else if(job.stage==='production')planGuidance=!flow.includes('storyboard')?`\n整片制作阶段要求（平台节点）：按所选 Skill 的流程与已批准方案完成整片制作；输出可渲染产物索引（studio-artifacts.json 或适配器约定的等价索引）与平台适配的分镜 JSON（storyboard.json，按 Skill 的节拍或时间轴映射）；按 Skill 规则完成必要检查。平台在阶段结束后统一验证并渲染整片预览。`:(focus?`\n单镜返修阶段要求（平台节点）：本轮只修改镜头 ${focus.id} 所需的源码与素材引用，其他镜头的内容、实现、顺序、时长与素材保持原样；保留已批准分镜结构。输出仍保留完整分镜适配 JSON 与可渲染产物索引；平台统一验证并渲染预览。`:`\n整片制作阶段要求（平台节点）：按所选 Skill 的流程与已批准分镜完成整片制作，保留已批准分镜的镜头 id、时间轴、口播、素材与叙事设计；按 Skill 规则完成必要检查并输出可分镜适配 JSON（storyboard.json）与可渲染产物索引。平台在阶段结束后统一验证并渲染整片预览。`);
    const qaGuidance=`\nQA 图片：平台会自动压缩 out/qa、out/stills 下超过阈值的 QA 大图，并在同目录生成去掉原扩展名的同名 .thumb.jpg（例如 s01_f0.png → s01_f0.thumb.jpg，宽度≤360px），可用缩略图快速查看；需要核对细节时可直接查看原图。需要立即生成缩略图时可运行 node ${qaHelperPath} <图片...>。`;
    const readDirs=[...(typeof skill.readDirs==='function'?await skill.readDirs():[]),...(this.library?[this.library.root]:[])];
    await ensureRuntimeDir(cwd);
@@ -1668,7 +1684,7 @@ ${motionCardSection}${assetSection}## 相关工程文件
    const planClarifyInline=job.stage==='plan'?`\n【规划前澄清 · 与方案生成同一轮】开始写方案前，按所选 Skill 与当前项目真实稿件、口播/字幕、素材、模板和用户要求推进。哪些问题需要问用户、问几个、用什么交互形式，由你结合实际判断；如果确实需要先获得用户输入，再结束本轮并只输出统一交互协议 JSON（type="clarification"，questions 数组可包含任意数量的问题，kind 可用 choice/question/multi，需要多选时 multiple=true；也可以附带 context 说明为什么需要用户决定）。不必强行把问题做成选择题，也不必为了弹窗而造问题；如果没问题或用户已授权，直接产出 creative-plan.json。
 用户已回答/已授权（包括在自由回答里表示“你决定/按你推荐/根据素材来”）：视为授权继续推进，不再重复询问同一问题。
 不要打印全量素材清单或直接读取/回传原始大图 base64；平台已有的方案/分镜/成片审批由工作台按钮负责，不要重复请求。`:'';
-   const runtimeNote=job.stage==='storyboard'||job.stage==='production'?`\n依赖约定：工作目录不创建也不安装 node_modules；平台渲染器统一从共享 runtime 解析 react、remotion 等依赖。直接写源码即可，不要运行 npm install，不要创建或软链 node_modules，也不要复制共享依赖包。`:`\n依赖约定：当前阶段不需要运行 Remotion，也不要创建 node_modules、初始化工程或安装依赖。`;
+   const runtimeNote=(job.stage==='storyboard'||job.stage==='production')&&flow.includes('storyboard')?`\n依赖约定：工作目录不创建也不安装 node_modules；平台渲染器统一从共享 runtime 解析 react、remotion 等依赖。直接写源码即可，不要运行 npm install，不要创建或软链 node_modules，也不要复制共享依赖包。`:`\n依赖约定：当前阶段不需要运行 Remotion，也不要创建 node_modules、初始化工程或安装依赖。`;
    const referenceNote=referenceBreakdownNote(project.referenceBreakdown);
    const styleNote=styleLibraryNote(project.template?.style?_stylePromptMeta(project.template.style,styleContext):null);
    const skillToolNote=toolNotes.length?`\n${toolNotes.join('\n')}`:'';
@@ -1838,6 +1854,11 @@ ${motionCardSection}${assetSection}## 相关工程文件
      artifact.renderEngine='timeline';
      artifact.timelineWarnings=timelineProject.warnings;
      artifact.placeholderScenes=timelineProject.placeholderScenes;
+    }else if(artifactManifest.engine==='comp'){
+     artifact.renderEngine='comp';
+     artifact.compPath=artifactManifest.comp;
+     artifact.compAudio=artifactManifest.audio;
+     artifact.compRenderer=typeof skill?.compRenderer==='function'?await skill.compRenderer():null;
     }else{
      artifact.renderEngine='native';
     }
