@@ -244,3 +244,16 @@ test('runJob 的日志写入节流：连续 onLog 不逐次写库，结束时写
   assert.match(src,/setTimeout\(/);
   assert.match(src,/clearTimeout\(/);
 });
+
+test('项目接口只对最新与最新带活动的任务返回 activity，SSE 签名含 activityRev',async()=>{
+  const {readFile}=await import('node:fs/promises');
+  const src=await readFile(new URL('../apps/server/src/routes/projects.ts',import.meta.url),'utf8');
+  assert.match(src,/activityRev\|\|0/);
+  assert.match(src,/trimJobs/);
+  const {trimJobs}=await import('../apps/server/src/routes/projects.ts');
+  const jobs=[{id:'a',status:'completed',log:'x',activity:[{kind:'status',at:1,text:'old'}],activityRev:3},{id:'b',status:'completed',log:'y'},{id:'c',status:'running',log:'z',activity:[{kind:'status',at:2,text:'new'}],activityRev:1}];
+  const out=trimJobs(jobs);
+  assert.equal(out[0].activity,undefined);
+  assert.equal(out[2].activity.length,1);
+  assert.equal(out[2].activityRev,1);
+});

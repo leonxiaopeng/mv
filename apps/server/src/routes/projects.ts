@@ -17,7 +17,18 @@ const trimRevision=(revision:any)=>{
  const {transcript:_transcript,evidence:_evidence,...rest}=revision;
  return rest;
 };
-const trimJobs=(jobs:any[])=>jobs.map((job:any)=>({...job,log:typeof job?.log==='string'&&job.log.length>5000?'…'+job.log.slice(-5000):job?.log}));
+// The activity trace can hold hundreds of events; only the newest job and the
+// newest job that has a trace keep it (live view + after-the-fact history).
+export const trimJobs=(jobs:any[])=>{
+ const keep=new Set<any>();
+ const newest=jobs.at(-1);if(newest)keep.add(newest);
+ for(let i=jobs.length-1;i>=0;i--){if(Array.isArray(jobs[i]?.activity)&&jobs[i].activity.length){keep.add(jobs[i]);break}}
+ return jobs.map((job:any)=>{
+  const trimmed={...job,log:typeof job?.log==='string'&&job.log.length>5000?'…'+job.log.slice(-5000):job?.log};
+  if(!keep.has(job)){delete trimmed.activity;delete trimmed.activityRev}
+  return trimmed;
+ });
+};
 const projectSkillWorkflow=async(project:any,skills:Record<string,any>={})=>{
  const skillId=project.config?.production?.skill||project.config?.storyboard?.skill||project.config?.plan?.skill;
  const skill=skills?.[skillId];
@@ -59,7 +70,7 @@ export async function projectRoutes({req,res,parts,store,workflow,json,body,base
    const value=JSON.stringify({
     status:project.status,checkpoints:project.checkpoints,scriptUpdatedAt:project.scriptUpdatedAt,
     revisions:Object.fromEntries(Object.entries(project.revisions||{}).map(([stage,revision]:any)=>[stage,`${revision?.jobId||''}:${revision?.hash||''}:${revision?.previewStale?'stale':''}`])),
-    jobs:jobs.map((job:any)=>[job.id,job.status,(job.log||'').length]),messages:messages.length,interactions:interactions.map((item:any)=>[item.interactionId,item.status]),outputJob:project.outputJob||null,review
+    jobs:jobs.map((job:any)=>[job.id,job.status,(job.log||'').length,job.activityRev||0]),messages:messages.length,interactions:interactions.map((item:any)=>[item.interactionId,item.status]),outputJob:project.outputJob||null,review
    });
    return {value,project};
   };
