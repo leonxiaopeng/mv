@@ -122,3 +122,11 @@ test('分组、摘要与思考标题',()=>{
   assert.equal(formatElapsed(4200),'4s');
   assert.equal(formatElapsed(80000),'1m 20s');
 });
+
+test('Claude 输出参数启用 --include-partial-messages，并逐行发事件',async()=>{
+  const {readFile}=await import('node:fs/promises');
+  const src=await readFile(new URL('../apps/server/src/agents/claude-runner.ts',import.meta.url),'utf8');
+  assert.match(src,/--include-partial-messages/);
+  assert.match(src,/claudeActivityEvents/);
+  assert.match(src,/ctx\.onEvent/);
+});

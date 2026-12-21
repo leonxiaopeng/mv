@@ -1,4 +1,5 @@
 import type {SoundEvent,NmtProject} from './sound.ts';
+import type {ActivityEventInput} from './activity.ts';
 export type Stage = 'plan' | 'keyframes' | 'storyboard' | 'production';
 export type InteractionType='question'|'choice'|'approval'|'revision_request'|'clarification';
 export interface AgentQuestion {
@@ -115,7 +116,7 @@ export interface VideoPlan {
 export type AnyPlan = VideoPlan | CreativePlan;
 export interface VideoTask {renderTarget?:'nmt'|'native';id:string;stage:Stage;sceneId?:string;targetSceneId?:string;focusScene?:VideoScene;skillId?:string;brief:string;assets:string[];approvedPlan?:AnyPlan;approvedStoryboard?:Storyboard;script?:PlanScript|null;feedback:{stage:Stage;text:string;at:string;sceneId?:string|null;visualNotes?:string;assets?:string[]}[];model?:string;assetManifest?:AssetManifest;skillManifest?:SkillManifest;preset?:ProductionPreset;planTemplate?:string}
 export interface AgentResult {workDir:string;summary?:string;interaction?:Partial<AgentInteraction>;sessionId?:string}
-export interface ExecutionContext {cwd:string;prompt:string;signal:AbortSignal;onLog:(text:string)=>void;readDirs?:string[]}
+export interface ExecutionContext {cwd:string;prompt:string;signal:AbortSignal;onLog:(text:string)=>void;readDirs?:string[];onEvent?:(event:ActivityEventInput)=>void}
 export interface AgentAdapter {id:string;check():Promise<unknown>;execute(task:VideoTask,context:ExecutionContext):Promise<AgentResult>}
 export interface SkillAdapter {id:string;check():Promise<unknown>;prepareTask(task:VideoTask):Promise<string>;readDirs?():Promise<string[]>;validateOutput(result:Storyboard,stage:Stage):Storyboard;validatePlan?(result:AnyPlan):AnyPlan;describe?():Promise<SkillManifest>;motionLibrary?():Promise<MotionRecipe[]>;motionPreview?(id:string):Promise<{file:string;mime:string}>;motionAsset?(parts:string[]):Promise<{file:string;mime:string}>;phases?():Promise<SkillPhase[]>;compatibility?(target:SkillManifest):Promise<CompatibilityReport>}
 export interface RenderManifest {artifact:Storyboard;cwd:string;jobId:string;hash:string;provenance:{agentId:string;skillId:string};createdAt:string}

@@ -6,6 +6,7 @@ import {parseAgentFinalJson} from './final-json.ts';
 import {sandboxProfile,toolEnvironment,toolCacheEnvironment} from './sandbox.ts';
 import {runtimePath,ensureRuntimeDir} from '../workflow/context.ts';
 import {interactionProtocol} from '../skills/shared-tools.ts';
+import {claudeActivityEvents} from '../../../../packages/shared/src/activity.ts';
 export function claudeConfigDir(env:Record<string,string|undefined>=process.env,home=os.homedir()){
  return env.CLAUDE_CONFIG_DIR||path.join(home,'.claude');
 }
@@ -135,7 +136,7 @@ export class ClaudeAdapter {
    await ensureRuntimeDir(ctx.cwd);
    const isolationFile=runtimePath(ctx.cwd,'isolation.sb');
    await writeFile(isolationFile,profile);
-   const args=['-f',isolationFile,this.command,'-p','--output-format','stream-json','--verbose','--permission-mode','bypassPermissions'];
+   const args=['-f',isolationFile,this.command,'-p','--output-format','stream-json','--verbose','--include-partial-messages','--permission-mode','bypassPermissions'];
    const sessions=await readdir(path.join(configDir,'projects'),{recursive:true}).catch(()=>[] as string[]);
    const resumeId=typeof task.sessionId==='string'&&sessions.some(file=>path.basename(file)===`${task.sessionId}.jsonl`)?task.sessionId:undefined;
    if(resumeId)args.push('--resume',resumeId);
@@ -146,7 +147,7 @@ export class ClaudeAdapter {
    if(task.model)args.push('--model',task.model);
    const prompt=!resumeId&&task.sessionId&&ctx.fallbackPrompt?await ctx.fallbackPrompt():ctx.prompt;
    let sessionId=resumeId,resultEvent:string|undefined,lastSaved:any=undefined;
-   const onLine=(line:string)=>{try{const event=JSON.parse(line);sessionId=event.session_id||event.sessionId||sessionId;if(sessionId&&sessionId!==lastSaved){lastSaved=sessionId;ctx.onSession?.(sessionId)}if(event.type==='result')resultEvent=line}catch{}};
+   const onLine=(line:string)=>{try{const event=JSON.parse(line);sessionId=event.session_id||event.sessionId||sessionId;if(sessionId&&sessionId!==lastSaved){lastSaved=sessionId;ctx.onSession?.(sessionId)}if(event.type==='result')resultEvent=line;for(const mapped of claudeActivityEvents(event))ctx.onEvent?.(mapped)}catch{}};
    let output:string;
    try{output=await run('/usr/bin/sandbox-exec',args,{...ctx,timeout:agentTimeoutMs(),stall:agentStallMs(),onLine,env:{...process.env,CLAUDE_CONFIG_DIR:configDir,TMPDIR:taskTmp,TMP:taskTmp,TEMP:taskTmp,CFFIXED_USER_HOME:taskHome,XDG_CACHE_HOME:cacheEnv.XDG_CACHE_HOME,EARSHOT_HOME:cacheEnv.EARSHOT_HOME,XDG_CONFIG_HOME:path.join(taskHome,'.config'),...toolEnvironment()},input:prompt+(prompt.includes(interactionProtocol)?'':'\n'+interactionProtocol),processGroup:true})}
    catch(error:any){if(sessionId)Object.assign(error,{sessionId});throw error}
