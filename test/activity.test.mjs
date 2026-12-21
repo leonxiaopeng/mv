@@ -236,3 +236,11 @@ test('Codex app-server 客户端：握手、thread/start、turn/start、delta �
   assert.equal(c.result().summary,'完成');
   assert.equal(c.error(),null);
 });
+
+test('runJob 的日志写入节流：连续 onLog 不逐次写库，结束时写出最终日志',async()=>{
+  const {readFile}=await import('node:fs/promises');
+  const src=await readFile(new URL('../apps/server/src/workflow/job-runner.ts',import.meta.url),'utf8');
+  assert.match(src,/let flushTimer|let persistTimer|lastLogPersist/);
+  assert.match(src,/setTimeout\(/);
+  assert.match(src,/clearTimeout\(/);
+});

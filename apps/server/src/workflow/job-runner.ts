@@ -14,7 +14,16 @@ export async function runJob(ctx:any){
   if(ctx.busy)return;
   const job=ctx.store.next();if(!job)return;
   ctx.busy=true;ctx.current=job;ctx.abort=new AbortController();
-  let log='';const onLog=(text:string)=>{log=(log+text).slice(-30000);job.log=log;job.resumeCheckpoint={stage:job.stage,updatedAt:new Date().toISOString(),logTail:log.slice(-4000)};ctx.store.job(job)};
+  let log='';
+  const sanitizeLog=(text:string)=>String(text||'').replace(/(["'](?:data|base64)["']\s*:\s*["'])[A-Za-z0-9+/=\r\n]{2000,}(["'])/gi,'$1[图像数据已省略]$2').split(/\r?\n/).map(line=>{const compact=line.replace(/\s/g,'');return compact.length>12000&&/^[A-Za-z0-9+/=]+$/.test(compact)?`[二进制图像回传已省略：${compact.length} 字符]`:line}).join('\n');
+  let logTimer:ReturnType<typeof setTimeout>|undefined,lastLogPersist=0;
+  const persistLog=()=>{job.log=log;job.resumeCheckpoint={stage:job.stage,updatedAt:new Date().toISOString(),logTail:log.slice(-4000)};ctx.store.job(job);lastLogPersist=Date.now()};
+  const onLog=(text:string)=>{
+   log=(log+sanitizeLog(text)).slice(-30000);
+   const now=Date.now();
+   if(now-lastLogPersist>=400){if(logTimer){clearTimeout(logTimer);logTimer=undefined}persistLog();return}
+   if(!logTimer){logTimer=setTimeout(()=>{logTimer=undefined;persistLog()},400-lastLogPersist+10);logTimer.unref?.()}
+  };
   try{
    job.status='running';job.startedAt=new Date().toISOString();ctx.store.job(job);
    const project=ctx.store.get(job.project);
@@ -78,6 +87,7 @@ export async function runJob(ctx:any){
     }
 
    }catch{}
+   if(logTimer){clearTimeout(logTimer);logTimer=undefined}
    job.log=log;job.finishedAt=new Date().toISOString();ctx.store.job(job);ctx.current=null;ctx.busy=false;
    if(job.status!=='waiting'&&ctx.store.messages(job.project).some((message:any)=>message.role==='user'&&message.status==='queued')&&!ctx.store.jobs(job.project).some((entry:any)=>['queued','running'].includes(entry.status))){const current=ctx.store.get(job.project);ctx.enqueue(current,'conversation',{previousStatus:current.status})}
   }
