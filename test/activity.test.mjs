@@ -143,3 +143,47 @@ test('run() 支持 onStdin 交互式写入并在 turn 完成后结束进程',asy
   assert.equal(JSON.parse(lines[0]).echo,'ping');
   assert.ok(out.includes('ping'));
 });
+
+import {createActivitySink,compactActivity} from '../apps/server/src/agents/activity-store.ts';
+
+test('sink 合并连续增量与工具输出，finish 追加 agentDone 并 flush',async()=>{
+  const job={id:'j1'};let writes=0;
+  const sink=createActivitySink(job,()=>{writes++},{intervalMs:10000});
+  sink.onEvent({kind:'thinking',text:'先'});
+  sink.onEvent({kind:'thinking',text:'看'});
+  sink.onEvent({kind:'tool',id:'t',tool:'Bash',input:{command:'ls'}});
+  sink.onEvent({kind:'toolOutput',id:'t',text:'a'});
+  sink.onEvent({kind:'toolOutput',id:'t',text:'b'});
+  sink.onEvent({kind:'text',text:'好'});
+  assert.equal(job.activity.filter(e=>e.kind==='thinking').length,1);
+  assert.equal(job.activity.find(e=>e.kind==='thinking').text,'先看');
+  assert.equal(job.activity.find(e=>e.kind==='toolOutput').text,'ab');
+  assert.ok(job.activityRev>=6);
+  sink.finish();
+  assert.equal(job.activity.at(-1).kind,'agentDone');
+  assert.equal(writes,1);
+  const again=createActivitySink(job,()=>{},{intervalMs:10000});
+  assert.deepEqual(job.activity,[]);
+  assert.equal(job.activityRev,0);
+  again.flush();
+});
+
+test('compactActivity 裁剪旧工具详情、截断长文本并只插一次省略提示',()=>{
+  const events=[];
+  for(let i=0;i<25;i++)events.push({at:i,kind:'tool',id:'t'+i,tool:'Bash',input:{command:'echo '+i}},{at:i,kind:'toolDone',id:'t'+i,failed:false,output:'out'+i});
+  events.unshift({at:0,kind:'thinking',text:'x'.repeat(500)});
+  const compacted=compactActivity(events,{recentTools:20,maxEvents:300});
+  assert.equal(compacted[0].text.length,200);
+  assert.equal(compacted[0].truncated,true);
+  assert.equal(compacted.find(e=>e.kind==='tool'&&e.id==='t0').input,undefined);
+  assert.ok(compacted.find(e=>e.kind==='tool'&&e.id==='t24').input);
+  assert.equal(compacted.length,events.length);
+  const many=[];
+  for(let i=0;i<400;i++)many.push({at:i,kind:'status',text:'s'+i});
+  const capped=compactActivity(many,{maxEvents:300});
+  assert.equal(capped.length,300);
+  assert.equal(capped[0].kind,'status');
+  assert.match(capped[0].text,/部分执行记录超过保存上限，已省略/);
+  const twice=compactActivity(capped,{maxEvents:300});
+  assert.equal(twice.filter(e=>e.kind==='status'&&/超过保存上限/.test(e.text)).length,1);
+});
