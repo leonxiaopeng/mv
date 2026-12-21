@@ -130,3 +130,16 @@ test('Claude 输出参数启用 --include-partial-messages，并逐行发事件'
   assert.match(src,/claudeActivityEvents/);
   assert.match(src,/ctx\.onEvent/);
 });
+
+test('run() 支持 onStdin 交互式写入并在 turn 完成后结束进程',async()=>{
+  const {run}=await import('../apps/server/src/agents/process.ts');
+  const lines=[];
+  const out=await run(process.execPath,['-e',`let b='';process.stdin.on('data',d=>{b+=d;const i=b.indexOf('\\n');if(i>=0){const m=JSON.parse(b.slice(0,i));console.log(JSON.stringify({id:m.id,echo:m.method}));}});`],{
+    timeout:10000,
+    onStdin:(write,end)=>{write(JSON.stringify({id:1,method:'ping'})+'\n');},
+    onLine:line=>{lines.push(line);if(JSON.parse(line).echo==='ping')return true},
+  });
+  assert.equal(lines.length,1);
+  assert.equal(JSON.parse(lines[0]).echo,'ping');
+  assert.ok(out.includes('ping'));
+});

@@ -23,6 +23,7 @@ export class ProcessStalledError extends Error {
 type RunOptions={
  cwd?:string;signal?:AbortSignal;onLog?:(text:string)=>void;
  onLine?:(line:string)=>boolean|void;onSpawn?:(pid:number)=>void;
+ onStdin?:(write:(chunk:string)=>void,end:(chunk?:string)=>void)=>void;
  timeout?:number;input?:string;env?:Record<string,string|undefined>;processGroup?:boolean;
  // A child that goes quiet for `stall` ms is considered hung. `progress` can
  // return a serializable snapshot (e.g. "630/1800 帧") included in the error
@@ -30,7 +31,12 @@ type RunOptions={
  stall?:number;progress?:(tail:string)=>string|undefined;
 };
 function cancellationError(){const error=new Error('用户取消任务');error.name='AbortError';return error}
-export function run(command,args,{cwd,signal,onLog=()=>{},onLine,onSpawn,timeout=1800000,input,env,processGroup=false,stall,progress}:RunOptions={}){
+function isBinaryPayload(value:string){
+ if(value.length<12000)return false;
+ const compact=value.replace(/\s/g,'');
+ return /data:image\/[\w.+-]+;base64,/i.test(value)||/["'](?:data|base64)["']\s*:\s*["'][A-Za-z0-9+/=]{4000,}/i.test(value)||(compact.length>12000&&/^[A-Za-z0-9+/=]+$/.test(compact));
+}
+export function run(command,args,{cwd,signal,onLog=()=>{},onLine,onSpawn,onStdin,timeout=1800000,input,env,processGroup=false,stall,progress}:RunOptions={}){
  return new Promise<string>((resolve,reject)=>{
   if(signal?.aborted){reject(cancellationError());return}
   // Do not use spawn's AbortSignal directly: Node emits AbortError as
@@ -72,7 +78,7 @@ export function run(command,args,{cwd,signal,onLog=()=>{},onLine,onSpawn,timeout
    terminate();
   },timeout);
   touch();
-  for(const stream of [p.stdout,p.stderr])stream.on('data',b=>{touch();tail=(tail+b).slice(-12000);onLog(b.toString());feed(stream,b)});
+  for(const stream of [p.stdout,p.stderr])stream.on('data',b=>{const text=b.toString();if(!isBinaryPayload(text))touch();tail=(tail+b).slice(-12000);onLog(text);feed(stream,b)});
   p.on('error',error=>{processError=error});
   p.stdin.on('error',(error:NodeJS.ErrnoException)=>{if(error.code!=='EPIPE'){processError=error;terminate()}});
   p.on('close',(code,exitSignal)=>{
@@ -90,6 +96,7 @@ export function run(command,args,{cwd,signal,onLog=()=>{},onLine,onSpawn,timeout
   try{if(p.pid)onSpawn?.(p.pid)}
   catch(error){processError=error instanceof Error?error:new Error(String(error));terminate()}
   if(signal?.aborted)abort();
-  p.stdin.end(input);
+  if(onStdin)onStdin(chunk=>{if(!p.stdin.destroyed)p.stdin.write(chunk)},chunk=>{if(!p.stdin.destroyed)p.stdin.end(chunk)});
+  else p.stdin.end(input);
  });
 }
