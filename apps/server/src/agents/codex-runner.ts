@@ -5,11 +5,11 @@ import path from 'node:path';
 import os from 'node:os';
 import {agentStallMs,agentTimeoutMs,run} from './process.ts';
 import {acquireCodexLease,codexWorkspaceHome,localCodexSession,recoverCodexResume} from './codex-session.ts';
-import {parseAgentFinalJson} from './final-json.ts';
 import {assert} from '../../../../packages/shared/src/contracts.ts';
 import {sandboxProfile,toolEnvironment,toolCacheEnvironment} from './sandbox.ts';
 import {runtimePath,ensureRuntimeDir} from '../workflow/context.ts';
 import {interactionProtocol} from '../skills/shared-tools.ts';
+import {CodexAppServerClient} from './codex-app-server.ts';
 export function codexSandboxProfile({cwd,codexHome,controllerPort=Number(process.env.PORT||5173)}:{cwd:string;codexHome:string;controllerPort?:number}){
  return sandboxProfile({cwd,writable:[codexHome],controllerPort});
 }
@@ -160,9 +160,8 @@ export class CodexAdapter {
  const controllerPort=Number(process.env.PORT||5173);
  assert(Number.isInteger(controllerPort)&&controllerPort>0&&controllerPort<=65535,'无效工作台端口');
  const workDir=await realpath(ctx.cwd);
- // Every stage now shares the project's work directory. Two parent levels
- // would resolve to the repository root and incorrectly share Codex state
- // among all projects. Hold the lease through the CLI's actual close event.
+ // Every stage now shares the project's work directory. Hold the lease
+ // through the CLI's actual close event so two writers never share state.
  const lease=acquireCodexLease(workDir);
  try{
  const codexHome=await prepareCodexHome(path.join(os.homedir(),'.codex'),codexWorkspaceHome(workDir),ctx.onLog,{minimal:ctx.minimalResources===true});
@@ -175,43 +174,44 @@ export class CodexAdapter {
  await ensureRuntimeDir(ctx.cwd);
  const isolationFile=runtimePath(ctx.cwd,'isolation.sb');
  await writeFile(isolationFile,profile);
- const output=runtimePath(ctx.cwd,'agent-final.txt');
  const resumeId=await localCodexSession(codexHome,task.sessionId);
  if(task.sessionId&&!resumeId)ctx.onLog('\n[Codex] 原会话不在当前项目的独立运行目录，将从已有工程和对话记录继续。\n');
  const attempt=async(resume:string|undefined,markStarted:()=>void)=>{
-  const args=['-f',isolationFile,'codex','exec',...(resume?['resume','--skip-git-repo-check',resume]:['--skip-git-repo-check','-C',ctx.cwd]),'--dangerously-bypass-approvals-and-sandbox','--json','-o',output];
-  if(task.model)args.push('--model',task.model);
-  for(const image of Array.isArray(task.images)?task.images:[])if(typeof image==='string'&&image)args.push('-i',image);
-  args.push('-');
-  let sessionId=resume,usage:any=null,lastSaved:string|undefined;
-  const onLine=(line:string)=>{
-   try{
-    const event=JSON.parse(line);
-    sessionId=event.thread_id||event.threadId||event.session_id||event.sessionId||sessionId;
-    if(sessionId&&sessionId!==lastSaved){lastSaved=sessionId;ctx.onSession?.(sessionId)}
-    if(event.type==='turn.started'||event.type==='item.started'||event.type==='item.completed')markStarted();
-    if(event.type==='turn.completed'&&event.usage)usage=event.usage;
-   }catch{}
-  };
-  // Do not allow a previous round's final response to masquerade as success.
-  await unlink(output).catch(error=>{if(error.code!=='ENOENT')throw error});
+  let sessionId=resume,lastSaved:string|undefined;
+  const client=new CodexAppServerClient({
+   onEvent:event=>ctx.onEvent?.(event),
+   onSession:id=>{sessionId=id;if(sessionId!==lastSaved){lastSaved=sessionId;ctx.onSession?.(sessionId)}},
+   onActivity:()=>markStarted(),
+  });
   const recoveryNote=!resume&&task.sessionId?'\n此前运行过当前项目，请先检查已有工程文件和用户已经回答的问题，从剩余进度继续；不要重复生成已完成的文件或要求用户重复确认。':'';
   const prompt=!resume&&task.sessionId&&ctx.fallbackPrompt?await ctx.fallbackPrompt():ctx.prompt;
+  const onAbort=()=>client.interrupt();
+  ctx.signal?.addEventListener('abort',onAbort,{once:true});
   try{
-   await run('/usr/bin/sandbox-exec',args,{
-    ...ctx,timeout:agentTimeoutMs(),stall:agentStallMs(),onLine,onSpawn:pid=>lease.attach(pid),processGroup:true,
+   await run('/usr/bin/sandbox-exec',['-f',isolationFile,'codex','app-server','--stdio'],{
+    ...ctx,timeout:agentTimeoutMs(),stall:agentStallMs(),onSpawn:pid=>lease.attach(pid),processGroup:true,
+    onStdin:(write)=>{
+     client.bind(write);
+     client.start({prompt:prompt+(prompt.includes(interactionProtocol)?'': '\n'+interactionProtocol)+recoveryNote,cwd:ctx.cwd,model:task.model,resumeId:resume,images:Array.isArray(task.images)?task.images:[]});
+    },
+    onLine:line=>client.line(line)?true:false,
     env:{...process.env,CODEX_HOME:codexHome,TMPDIR:taskTmp,TMP:taskTmp,TEMP:taskTmp,CFFIXED_USER_HOME:taskHome,XDG_CACHE_HOME:cacheEnv.XDG_CACHE_HOME,EARSHOT_HOME:cacheEnv.EARSHOT_HOME,XDG_CONFIG_HOME:path.join(taskHome,'.config'),...toolEnvironment()},
-    input:prompt+(prompt.includes(interactionProtocol)?'':'\n'+interactionProtocol)+recoveryNote
    });
   }catch(error:any){
    // Any failure (timeout, API 502, sandbox exit, module error) keeps the
    // session so retry resumes the same conversation instead of starting over.
-   if(sessionId)Object.assign(error,{sessionId});
+   if(sessionId||client.result().sessionId)Object.assign(error,{sessionId:sessionId||client.result().sessionId});
    throw error;
+  }finally{ctx.signal?.removeEventListener('abort',onAbort)}
+  client.finish();
+  const failure=client.error();
+  if(failure){
+   if(failure.name==='CodexResumeConflict')failure.name='Error';
+   if(sessionId||client.result().sessionId)Object.assign(failure,{sessionId:sessionId||client.result().sessionId});
+   throw failure;
   }
-  const final=(await readFile(output,'utf8')).trim();
-  const parsed=parseAgentFinalJson(final);
-  return {workDir:ctx.cwd,summary:parsed?.summary||(!parsed?.interaction?final:undefined),interaction:parsed?.interaction,sessionId,usage};
+  const result=client.result();
+  return {workDir:ctx.cwd,summary:result.summary,interaction:result.interaction,sessionId:result.sessionId||sessionId,usage:result.usage};
  };
  return await recoverCodexResume(resumeId,attempt,ctx.onLog,ctx.signal);
  }finally{lease.release()}

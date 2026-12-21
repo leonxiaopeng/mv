@@ -187,3 +187,52 @@ test('compactActivity 裁剪旧工具详情、截断长文本并只插一次省�
   const twice=compactActivity(capped,{maxEvents:300});
   assert.equal(twice.filter(e=>e.kind==='status'&&/超过保存上限/.test(e.text)).length,1);
 });
+
+test('Codex app-server 映射：reasoning 增量、命令/文件/搜索工具与输出增量',async()=>{
+  const {createCodexTurnMapper}=await import('../apps/server/src/agents/codex-app-server.ts');
+  const m=createCodexTurnMapper();
+  const ev=(method,params)=>m.notification(method,params);
+  assert.deepEqual(ev('item/reasoning/summaryTextDelta',{itemId:'r1',delta:'先'}),[{kind:'thinking',text:'先'}]);
+  assert.deepEqual(ev('item/reasoning/summaryTextDelta',{itemId:'r1',delta:'看'}),[{kind:'thinking',text:'看'}]);
+  assert.deepEqual(ev('item/reasoning/summaryTextDelta',{itemId:'r2',delta:'再'}),[{kind:'thinkingStart'},{kind:'thinking',text:'再'}]);
+  assert.deepEqual(ev('item/completed',{item:{id:'r1',type:'reasoning',summary:['先看'],content:[]}}),[]);
+  assert.deepEqual(ev('item/completed',{item:{id:'r3',type:'reasoning',summary:[],content:['原始思考']}}),[{kind:'thinking',text:'原始思考',full:true}]);
+  const started=ev('item/started',{item:{id:'c1',type:'commandExecution',command:'npm test'}});
+  assert.deepEqual(started,[{kind:'tool',id:'c1',tool:'Bash',input:{command:'npm test'}}]);
+  assert.deepEqual(ev('item/commandExecution/outputDelta',{itemId:'c1',delta:'ok'}),[{kind:'toolOutput',id:'c1',text:'ok'}]);
+  const done=ev('item/completed',{item:{id:'c1',type:'commandExecution',command:'npm test',aggregatedOutput:'ok',exitCode:0,status:'completed'}});
+  assert.equal(done.at(-1).kind,'toolDone');
+  assert.equal(done.at(-1).failed,false);
+  assert.equal(done.at(-1).output,'ok');
+  const fc=ev('item/started',{item:{id:'f1',type:'fileChange',changes:[{path:'/w/a.ts',kind:'add'}]}});
+  assert.deepEqual(fc,[{kind:'tool',id:'f1',tool:'apply_patch',input:{changes:[{path:'/w/a.ts',kind:'add'}]}}]);
+  const fcDone=ev('item/completed',{item:{id:'f1',type:'fileChange',changes:[{path:'/w/a.ts',kind:'add'}],status:'completed'}});
+  assert.equal(fcDone.at(-1).failed,false);
+  assert.deepEqual(ev('item/started',{item:{id:'w1',type:'webSearch',query:'风格'}}),[ {kind:'tool',id:'w1',tool:'WebSearch',input:{query:'风格'}}]);
+  const err=ev('turn/completed',{threadId:'th',turn:{id:'u1',status:'failed',error:{message:'超时'}}});
+  assert.ok(err.some(e=>e.kind==='error'&&e.text==='超时'));
+  assert.equal(m.state.status,'failed');
+  assert.deepEqual(m.request('item/commandExecution/requestApproval',{}),{result:{decision:'accept'}});
+  assert.equal(m.request('item/unknown',{}).error.code,-32601);
+});
+
+test('Codex app-server 客户端：握手、thread/start、turn/start、delta 与完成',async()=>{
+  const {CodexAppServerClient}=await import('../apps/server/src/agents/codex-app-server.ts');
+  const writes=[];const events=[];const sessions=[];
+  const c=new CodexAppServerClient({onEvent:e=>events.push(e),onSession:id=>sessions.push(id)});
+  c.bind(chunk=>writes.push(JSON.parse(chunk)));
+  c.start({prompt:'你好',cwd:'/w',model:'m'});
+  assert.equal(writes[0].method,'initialize');
+  c.line(JSON.stringify({id:writes[0].id,result:{userAgent:'x'}}));
+  assert.equal(writes[1].method,'initialized');
+  assert.equal(writes[2].method,'thread/start');
+  c.line(JSON.stringify({id:writes[2].id,result:{thread:{id:'th1'}}}));
+  assert.deepEqual(sessions,['th1']);
+  assert.equal(writes[3].method,'turn/start');
+  c.line(JSON.stringify({method:'turn/started',params:{threadId:'th1',turn:{id:'u1'}}}));
+  c.line(JSON.stringify({method:'item/agentMessage/delta',params:{threadId:'th1',turnId:'u1',itemId:'a1',delta:'{"summary":"完成"}'}}));
+  const stop=c.line(JSON.stringify({method:'turn/completed',params:{threadId:'th1',turn:{id:'u1',status:'completed'}}}));
+  assert.equal(stop,true);
+  assert.equal(c.result().summary,'完成');
+  assert.equal(c.error(),null);
+});
