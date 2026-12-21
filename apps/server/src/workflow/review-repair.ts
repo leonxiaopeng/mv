@@ -1,3 +1,4 @@
+import {createActivitySink} from '../agents/activity-store.ts';
 import {prepareSoundTools} from '../skills/sound-tools.ts';
 import {mkdir,cp,writeFile} from 'node:fs/promises';
 import path from 'node:path';
@@ -133,8 +134,10 @@ ${priorArtifact.nmt?'当前是 NMT HTML 工程：保留 studio-artifacts.json �
   else snapshotBaseScene(scene);
   let agentResult;
   const onSession=(sessionId:string)=>{if(job.sessionId===sessionId)return;job.sessionId=sessionId;project.agentSession={agent:reviewAgentId||agent.id,skill:config.skill,sessionId,stage:'review-repair',jobId:job.id,at:new Date().toISOString()};ctx.store.job(job);ctx.store.save(project)};
-  try{agentResult=await agent.execute(task,{cwd,prompt,onLog,signal:ctx.abort.signal,readDirs:reviewReadDirs.length?reviewReadDirs:undefined,onSession})}
+  const activity=createActivitySink(job,()=>ctx.store.job(job));
+  try{agentResult=await agent.execute(task,{cwd,prompt,onLog,signal:ctx.abort.signal,readDirs:reviewReadDirs.length?reviewReadDirs:undefined,onSession,onEvent:activity.onEvent})}
   catch(error:any){throw Object.assign(new Error(`${agentLabel} 执行失败：${error.message}`),{sessionId:error.sessionId||job.sessionId})}
+  finally{activity.finish()}
   if(agentResult?.sessionId)onSession(agentResult.sessionId);
   const summary=String(agentResult?.summary||'').trim();
   if(summary){note.replies.push({from:reviewAgentId,text:summary,at:new Date().toISOString()});onLog(`[审片返修] ${agentLabel}：${summary}\n`)}

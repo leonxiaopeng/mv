@@ -56,7 +56,7 @@ export function compactActivity(events:ActivityEvent[],{recentTools=20,maxEvents
     continue;
    }
    if((event.kind==='thinking'||event.kind==='text')&&typeof (event as any).text==='string'&&(event as any).text.length>MAX_OLD_TEXT){
-    out.push({...event,text:(event as any).text.slice(0,MAX_OLD_TEXT),truncated:true} as ActivityEvent);
+    out.push({...event,text:(event as any).text.slice(0,MAX_OLD_TEXT),truncated:true} as unknown as ActivityEvent);
     continue;
    }
   }

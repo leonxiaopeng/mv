@@ -19,6 +19,7 @@ import {sharedToolsNote,interactionProtocol} from '../skills/shared-tools.ts';
 import {stageContract} from '../skills/task-prompt.ts';
 import {presetGuidanceNote,isMaterialPreset} from '../skills/presets.ts';
 import {contextPath,ensureContextDir} from './context.ts';
+import {createActivitySink} from '../agents/activity-store.ts';
 
 // Non-creative job stages. Each handler completes the job and returns; the
 // job runner owns status archival, cleanup and scheduling of the next job.
@@ -184,7 +185,9 @@ export async function runConversationStage(ctx:any, project:any, job:any, projec
      ? await skill.prepareResumeTask(promptTask)+common
      : await freshPrompt();
     const onSession=(sessionId:string)=>{if(job.sessionId===sessionId)return;job.sessionId=sessionId;ctx.store.job(job);project.agentSession={agent:agent.id,skill:(config.skill||''),sessionId,stage:'conversation',jobId:job.id,at:new Date().toISOString()};ctx.store.save(project)};
-    const result=await agent.execute(task,{cwd,prompt,onLog,signal:ctx.abort.signal,readDirs,onSession,fallbackPrompt:freshPrompt});
+    const activity=createActivitySink(job,()=>ctx.store.job(job));
+    let result;
+    try{result=await agent.execute(task,{cwd,prompt,onLog,signal:ctx.abort.signal,readDirs,onSession,fallbackPrompt:freshPrompt,onEvent:activity.onEvent})}finally{activity.finish()}
     if(result?.sessionId){job.sessionId=result.sessionId;project.agentSession={agent:agent.id,skill:(config.skill||''),sessionId:result.sessionId,stage:'conversation',jobId:job.id,at:new Date().toISOString()};ctx.store.job(job);ctx.store.save(project)}
     for(const message of messages.filter((entry:any)=>entry.status==='queued'))ctx.store.updateMessage({...message,status:'delivered',taskId:job.id});
     const scriptChanged=await ctx.ingestStageScript(project,cwd,projectDir,onLog,{targetParagraph});

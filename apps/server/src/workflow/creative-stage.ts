@@ -1,3 +1,4 @@
+import {createActivitySink} from '../agents/activity-store.ts';
 import {prepareSoundTools} from '../skills/sound-tools.ts';
 import {randomUUID} from 'node:crypto';
 import {mkdir,cp,writeFile,readFile} from 'node:fs/promises';
@@ -238,8 +239,9 @@ export async function runCreativeStage(ctx:any,project:any,job:any,projectDir:st
      ctx.store.save(project);
     };
     const agentStarted=Date.now();
-    try{agentResult=await agent.execute(task,{cwd,prompt,onLog:appendLog,signal:ctx.abort.signal,readDirs,onSession,fallbackPrompt:freshPrompt})}
-    finally{job.agentDurationMs=Date.now()-agentStarted;ctx.store.job(job);await qaWatcher.close();workbenchWatcher?.close()}
+    const activity=createActivitySink(job,()=>ctx.store.job(job));
+    try{agentResult=await agent.execute(task,{cwd,prompt,onLog:appendLog,signal:ctx.abort.signal,readDirs,onSession,fallbackPrompt:freshPrompt,onEvent:activity.onEvent})}
+    finally{activity.finish();job.agentDurationMs=Date.now()-agentStarted;ctx.store.job(job);await qaWatcher.close();workbenchWatcher?.close()}
     job.usage=agentResult?.usage||null;
     if(agentResult?.sessionId){
      job.sessionId=agentResult.sessionId;

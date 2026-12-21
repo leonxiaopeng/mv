@@ -1,3 +1,4 @@
+import {createActivitySink} from '../agents/activity-store.ts';
 import {sharedToolsNote} from '../skills/shared-tools.ts';
 import {prepareSoundTools} from '../skills/sound-tools.ts';
 import {randomUUID} from 'node:crypto';
@@ -80,7 +81,9 @@ export async function runWorkbenchApply(ctx:any, project:any,job:any,projectDir:
 ${sharedToolsNote()}
 画面事件或声音时序变化后，重新生成 cue 并运行已注册声音检查，未运行或失败如实报告。
 最后只回复一两句中文：改了什么（文件与数值），哪些修改做不到以及原因。`;
-  const outcome=await agent.execute({id:job.id,stage:'production',brief:project.brief,model:config.model} as any,{cwd,prompt,onLog,signal:ctx.abort.signal,readDirs:[...await prepareSoundTools(cwd),...(typeof skill?.readDirs==='function'?await skill.readDirs():[])]});
+  const activity=createActivitySink(job,()=>ctx.store.job(job));
+  let outcome;
+  try{outcome=await agent.execute({id:job.id,stage:'production',brief:project.brief,model:config.model} as any,{cwd,prompt,onLog,signal:ctx.abort.signal,readDirs:[...await prepareSoundTools(cwd),...(typeof skill?.readDirs==='function'?await skill.readDirs():[])],onEvent:activity.onEvent})}finally{activity.finish()}
   if(ctx.abort.signal.aborted)throw new Error('用户取消');
   if(outcome?.interaction){ctx.pauseForInteraction(project,job,outcome.interaction,outcome.sessionId);return}
   if(outcome?.summary)ctx.store.message({id:randomUUID(),projectId:project.id,taskId:job.id,role:'agent',text:outcome.summary,createdAt:new Date().toISOString()});

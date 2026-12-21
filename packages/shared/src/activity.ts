@@ -6,8 +6,8 @@ export type ActivityEventInput =
  | {kind:'status';text:string}
  | {kind:'error';text:string}
  | {kind:'thinkingStart'}
- | {kind:'thinking';text:string;full?:boolean}
- | {kind:'text';text:string;full?:boolean}
+ | {kind:'thinking';text:string;full?:boolean;truncated?:boolean}
+ | {kind:'text';text:string;full?:boolean;truncated?:boolean}
  | {kind:'tool';id:string;tool:string;input?:unknown;detail?:string}
  | {kind:'toolOutput';id:string;text:string}
  | {kind:'toolDone';id:string;failed?:boolean;output?:string}
