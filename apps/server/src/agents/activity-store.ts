@@ -37,7 +37,7 @@ export function compactActivity(events:ActivityEvent[],{recentTools=20,maxEvents
  for(let i=source.length-1;i>=0;i--){
   if(source[i]?.kind==='tool'){
    seen++;
-   if(seen>recentTools){cutoff=i+1;break}
+   if(seen===recentTools){cutoff=i;break}
   }
  }
  const out:ActivityEvent[]=[];
@@ -82,7 +82,7 @@ export function createActivitySink(job:any,persist:()=>void,{intervalMs=500,rece
  job.activity=[];
  job.activityRev=0;
  let timer:ReturnType<typeof setTimeout>|undefined;
- let dirty=false;
+ let dirty=true;
  const schedule=()=>{
   if(timer)return;
   timer=setTimeout(()=>{timer=undefined;flush()},intervalMs);

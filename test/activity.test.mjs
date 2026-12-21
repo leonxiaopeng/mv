@@ -267,3 +267,83 @@ test('AgentActivity 使用共享 reducer，不再自己解析 CLI 日志展示�
   assert.doesNotMatch(src,/limit=4|limit=3/);
   assert.match(src,/parseAgentActivity/);
 });
+
+test('修复：长思考流式后完整块不重复（超过 2000 字）',()=>{
+  const long='a'.repeat(2500);
+  const steps=mergeActivity([
+    {at:1,kind:'thinking',text:long},
+    {at:2,kind:'text',text:long},
+    {at:3,kind:'thinking',text:long,full:true},
+    {at:4,kind:'text',text:long,full:true},
+  ]);
+  assert.equal(steps.filter(s=>s.kind==='thinking').length,1);
+  assert.equal(steps.filter(s=>s.kind==='text').length,1);
+  assert.equal(steps[0].text.length,2000);
+});
+
+test('修复：重复的完整文本（不同轮次）不被去重吞掉',()=>{
+  const steps=mergeActivity([
+    {at:1,kind:'text',text:'已完成检查',full:true},
+    {at:2,kind:'tool',id:'t1',tool:'Bash',input:{command:'ls'}},
+    {at:3,kind:'toolDone',id:'t1',failed:false},
+    {at:4,kind:'text',text:'已完成检查',full:true},
+  ]);
+  assert.equal(steps.filter(s=>s.kind==='text').length,2);
+});
+
+test('修复：sink 构造时清空旧记录会在 flush 时立即落库',()=>{
+  const job={id:'j1',activity:[{kind:'status',at:1,text:'old'}],activityRev:5};
+  let writes=0;
+  const sink=createActivitySink(job,()=>{writes++},{intervalMs:10000});
+  assert.deepEqual(job.activity,[]);
+  sink.flush();
+  assert.equal(writes,1);
+  sink.finish();
+});
+
+test('修复：文件名含空格时仍只显示 basename',()=>{
+  assert.equal(activityTarget({kind:'tool',tool:'Read',input:{file_path:'/Users/me/My Project/a.ts'}}),'a.ts');
+});
+
+test('修复：formatElapsed 不出现 60s / 1m 60s',()=>{
+  assert.equal(formatElapsed(59999),'59s');
+  assert.equal(formatElapsed(119500),'1m 59s');
+  assert.equal(formatElapsed(4200),'4s');
+  assert.equal(formatElapsed(80000),'1m 20s');
+});
+
+test('修复：compactActivity 恰好保留最近 20 个工具的详情',()=>{
+  const events=[];
+  for(let i=0;i<25;i++)events.push({at:i,kind:'tool',id:'t'+i,tool:'Bash',input:{command:'echo '+i}},{at:i,kind:'toolDone',id:'t'+i,failed:false,output:'out'+i});
+  const compacted=compactActivity(events,{recentTools:20,maxEvents:300});
+  assert.equal(compacted.find(e=>e.kind==='tool'&&e.id==='t4').input,undefined);
+  assert.ok(compacted.find(e=>e.kind==='tool'&&e.id==='t5').input);
+  assert.equal(compacted.find(e=>e.kind==='toolDone'&&e.id==='t4').output,undefined);
+  assert.ok(compacted.find(e=>e.kind==='toolDone'&&e.id==='t5').output);
+});
+
+test('修复：Codex 握手（initialize/thread/resume）不算 turn 已开始',async()=>{
+  const {CodexAppServerClient}=await import('../apps/server/src/agents/codex-app-server.ts');
+  const writes=[];let activity=0;
+  const c=new CodexAppServerClient({onActivity:()=>{activity++}});
+  c.bind(chunk=>writes.push(JSON.parse(chunk)));
+  c.start({prompt:'hi',cwd:'/w',resumeId:'old'});
+  c.line(JSON.stringify({id:writes[0].id,result:{}}));
+  assert.equal(writes.at(-1).method,'thread/resume');
+  assert.equal(activity,0);
+  c.line(JSON.stringify({id:writes.at(-1).id,result:{thread:{id:'old'}}}));
+  assert.equal(writes.at(-1).method,'turn/start');
+  assert.equal(activity,0);
+  // turn/start 成功才算真正开始
+  const turnReq=writes.at(-1);
+  c.line(JSON.stringify({id:turnReq.id,result:{turn:{id:'u1'}}}));
+  assert.ok(activity>=1);
+});
+
+test('修复：job-runner 节流延迟不会为负；/jobs 也走 trimJobs',async()=>{
+  const {readFile}=await import('node:fs/promises');
+  const runner=await readFile(new URL('../apps/server/src/workflow/job-runner.ts',import.meta.url),'utf8');
+  assert.match(runner,/Math\.max\(0,\s*400-\(now-lastLogPersist\)/);
+  const routes=await readFile(new URL('../apps/server/src/routes/projects.ts',import.meta.url),'utf8');
+  assert.match(routes,/operation==='jobs'\?trimJobs\(store\.jobs\(id\)\)/);
+});

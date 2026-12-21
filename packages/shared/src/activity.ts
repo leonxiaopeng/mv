@@ -127,8 +127,19 @@ export function mergeActivity(events:ActivityEvent[],{finished=false}:{finished?
      if(current.trim().startsWith(text.trim())){return}
      if(text.trim().startsWith(current.trim())){open.text=sliceText(text,MAX_TEXT);return}
      open.finishedAt=at;
-    } else if(steps.some(step=>step.kind===kind&&(step.text||'').includes(text.trim())&&text.trim())){
-     return;
+    } else {
+     // A streamed block may have been closed by the next block (e.g. text)
+     // before the CLI's full assistant message repeats it. Match only the most
+     // recent same-kind step when nothing but thinking/text came after it, so a
+     // genuinely repeated line after a tool call is kept.
+     let lastSame=-1;
+     for(let i=steps.length-1;i>=0;i--){if(steps[i].kind===kind){lastSame=i;break}}
+     if(lastSame>=0&&steps.slice(lastSame+1).every(step=>step.kind==='thinking'||step.kind==='text')){
+      const previous=steps[lastSame];const current=previous.text||'';
+      if(current.trim()===text.trim()){previous.text=sliceText(text,MAX_TEXT);return}
+      if(text.trim().startsWith(current.trim())){previous.text=sliceText(text,MAX_TEXT);return}
+      if(current.trim().startsWith(text.trim()))return;
+     }
     }
     steps.push({id:`${kind}-${index}`,kind,text:sliceText(text,MAX_TEXT),startedAt:at,finishedAt:at});
     return;
@@ -274,7 +285,7 @@ export function activityTarget(step:ActivityStep):string{
  let detail=String(raw);
  const kind=activityFace(step).kind;
  const line=kind==='command'?firstLine(detail):detail.split('\n')[0].trim();
- if(['read','edit'].includes(kind)&&!/\s/.test(line))return basename(line);
+ if(['read','edit'].includes(kind)&&!line.includes('\n'))return basename(line);
  return line.length>120?line.slice(0,119)+'…':line;
 }
 
@@ -344,9 +355,9 @@ export function thoughtLine(text:string,streaming=false):string{
 export function formatElapsed(ms:number):string{
  const value=Math.max(0,Number(ms)||0);
  if(value<1000)return `${Math.round(value)}ms`;
- const seconds=value/1000;
- if(seconds<60)return `${Math.round(seconds)}s`;
+ const seconds=Math.floor(value/1000);
+ if(seconds<60)return `${seconds}s`;
  const minutes=Math.floor(seconds/60);
- const rest=Math.round(seconds%60);
+ const rest=seconds%60;
  return rest?`${minutes}m ${rest}s`:`${minutes}m`;
 }

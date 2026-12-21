@@ -239,7 +239,6 @@ export class CodexAppServerClient {
   const text=String(line||'').trim();
   if(!text.startsWith('{'))return false;
   let message:any;try{message=JSON.parse(text)}catch{return false}
-  this.onActivity?.();
   if(message.id!=null&&message.method===undefined){
    const kind=this.pending.get(message.id);
    if(kind)this.pending.delete(message.id);
@@ -270,6 +269,7 @@ export class CodexAppServerClient {
    if(kind==='turn/start'){
     const turnId=String(message.result?.turn?.id||'');
     if(turnId&&!this.mapper.state.turnId)this.mapper.state.turnId=turnId;
+    this.onActivity?.();
     return false;
    }
    return false;
@@ -282,6 +282,7 @@ export class CodexAppServerClient {
   if(typeof message.method==='string'){
    const events=this.mapper.notification(message.method,message.params||{});
    for(const event of events)this.onEvent?.(event);
+   if(events.length)this.onActivity?.();
    return this.mapper.state.status!=='running';
   }
   return false;

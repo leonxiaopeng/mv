@@ -22,7 +22,7 @@ export async function runJob(ctx:any){
    log=(log+sanitizeLog(text)).slice(-30000);
    const now=Date.now();
    if(now-lastLogPersist>=400){if(logTimer){clearTimeout(logTimer);logTimer=undefined}persistLog();return}
-   if(!logTimer){logTimer=setTimeout(()=>{logTimer=undefined;persistLog()},400-lastLogPersist+10);logTimer.unref?.()}
+   if(!logTimer){logTimer=setTimeout(()=>{logTimer=undefined;persistLog()},Math.max(0,400-(now-lastLogPersist))+10);logTimer.unref?.()}
   };
   try{
    job.status='running';job.startedAt=new Date().toISOString();ctx.store.job(job);
