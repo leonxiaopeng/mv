@@ -7,7 +7,7 @@ export function CapabilityPanel({project,preset,report}:{project:any;preset:any;
  const checks=report?.checks||[];
  return <section className="panel capability-panel">
   <span className="eyebrow">CAPABILITIES</span><h3>Agent · Skill · 可用能力</h3>
-  <p><strong>Agent</strong> {project.config?.production?.agent||project.config?.storyboard?.agent||'—'} · <strong>Skill</strong> {report?.skillId||preset?.skillId}</p>
+  <p><strong>Agent</strong> {project.config?.production?.agent||project.config?.storyboard?.agent||'—'} · {preset?.builtin?<span><strong>方式</strong> 平台内置流程（LLM + 平台能力，不使用 Skill）</span>:<span><strong>Skill</strong> {report?.skillId||preset?.skillId}</span>}</p>
   {preset?.guidance?.length?<ul className="guidance">{preset.guidance.map((line:string)=><li key={line}>{line}</li>)}</ul>:null}
   {manifest?<div className="capability-list">
    {Object.entries(manifest.capabilities||{}).map(([key,value]:any)=><div key={key} className={'capability '+(value.available?'ok':'fail')}>

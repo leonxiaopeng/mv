@@ -12,11 +12,16 @@ export function aspectRatio(aspect:string){
  return width>0&&height>0?width/height:null;
 }
 // An artifact's width/height must match the project's chosen screen ratio.
-export function assertAspect(aspect:string|undefined,artifact:any){
+export function aspectWarning(aspect:string|undefined,artifact:any):string|null{
  const expected=aspectRatio(aspect||'');
- if(!expected||!artifact?.width||!artifact?.height)return;
+ if(!expected||!artifact?.width||!artifact?.height)return null;
  const actual=artifact.width/artifact.height;
- if(Math.abs(actual-expected)>.01)throw new Error(`产物画幅 ${artifact.width}×${artifact.height} 与项目画面比例 ${aspect} 不一致`);
+ if(Math.abs(actual-expected)<=.01)return null;
+ return `产物画幅 ${artifact.width}×${artifact.height} 与项目画面比例 ${aspect} 不一致（按 Skill 实际产物继续，仅提示）`;
+}
+// Kept for callers that only want a non-blocking check.
+export function assertAspect(aspect:string|undefined,artifact:any){
+ return aspectWarning(aspect,artifact);
 }
 // CLI transcripts are incomplete, so missing read events cannot prove a Skill
 // file was not opened. Keep the existence check and report read evidence without
@@ -53,79 +58,81 @@ export function verifySkillSources({claimed,observed,roots}:{claimed:string[];ob
  if(parts.length)return {existence:absent.length?'warning':'passed',readEvidence:parts.join('；'),...(absent.length?{missing:absent}:{})};
  return {existence:'passed',readEvidence:`${claimed.length} 项全部在运行记录中找到`};
 }
-// The plan is the machine-checkable record of what the agent understood and
-// decided before writing any animation. Human review happens on this record;
-// the storyboard stage may not start until the user approves it.
+// The plan is the platform-facing review record. Skills own their creative
+// workflow and output shape, so this only enforces the invariants the platform
+// actually consumes downstream (stable scene ids, a renderable plan object).
+// Everything else is filled with display defaults instead of rejecting a
+// Skill-native artifact for not matching one template.
 export function validatePlan(plan){
- assert(plan&&(plan.schemaVersion===1||plan.schemaVersion===2),'方案 schemaVersion 必须为 1 或 2');
- assert(plan.understanding&&typeof plan.understanding.summary==='string'&&plan.understanding.summary.trim(),'方案必须包含素材理解摘要');
- if(plan.understanding.narrationAsset!==undefined)assert(typeof plan.understanding.narrationAsset==='string','narrationAsset 必须是字符串');
- assert(plan.style&&typeof plan.style.direction==='string'&&plan.style.direction.trim(),'方案必须包含视觉方向');
- assert(Array.isArray(plan.scenes)&&plan.scenes.length>0&&plan.scenes.length<=200,'方案必须包含镜头规划');
+ assert(plan&&typeof plan==='object'&&!Array.isArray(plan),'方案必须是对象');
+ if(!Array.isArray(plan.scenes))plan.scenes=[];
+ if(!plan.understanding||typeof plan.understanding!=='object'||Array.isArray(plan.understanding))plan.understanding={};
+ if(typeof plan.understanding.summary!=='string')plan.understanding.summary=String(plan.understanding.summary??'');
+ if(plan.understanding.narrationAsset!==undefined&&typeof plan.understanding.narrationAsset!=='string')plan.understanding.narrationAsset=String(plan.understanding.narrationAsset);
+ if(!plan.style||typeof plan.style!=='object'||Array.isArray(plan.style))plan.style={};
+ if(typeof plan.style.direction!=='string')plan.style.direction=String(plan.style.direction??'');
  const ids=new Set();
+ let auto=0;
+ plan.scenes=plan.scenes.filter((scene:any)=>scene&&typeof scene==='object'&&!Array.isArray(scene));
  for(const scene of plan.scenes){
-  assert(typeof scene.id==='string'&&scene.id&&!ids.has(scene.id),'方案镜头 ID 缺失或重复');ids.add(scene.id);
-  assert(typeof scene.purpose==='string'&&scene.purpose.trim(),'方案镜头缺少叙事目的：'+scene.id);
-  assert(typeof scene.narration==='string','方案镜头缺少口播字段：'+scene.id);
-  assert(typeof scene.visual==='string'&&scene.visual.trim(),'方案镜头缺少画面设计：'+scene.id);
-  if(scene.durationSeconds!==undefined)assert(Number.isFinite(scene.durationSeconds)&&scene.durationSeconds>0,'方案镜头时长无效：'+scene.id);
-  if(scene.motion!==undefined){assert(Array.isArray(scene.motion),'镜头的动效建议必须是数组：'+scene.id);for(const item of scene.motion)assert(['motion_recipe','remotion_graphic','native_editor','none'].includes(item?.kind),'镜头动效建议类型无效：'+scene.id)}
+  if(typeof scene.id!=='string'||!scene.id){do{auto++}while(ids.has(`s${auto}`));scene.id=`s${auto}`}
+  if(ids.has(scene.id)){let n=2;let candidate=`${scene.id}-${n}`;while(ids.has(candidate))candidate=`${scene.id}-${++n}`;scene.originalId=scene.id;scene.id=candidate}
+  ids.add(scene.id);
+  if(scene.purpose!==undefined&&typeof scene.purpose!=='string')scene.purpose=String(scene.purpose);
+  if(scene.narration!==undefined&&typeof scene.narration!=='string')scene.narration=String(scene.narration);
+  if(scene.visual!==undefined&&typeof scene.visual!=='string')scene.visual=String(scene.visual);
+  if(scene.durationSeconds!==undefined&&(!Number.isFinite(Number(scene.durationSeconds))||Number(scene.durationSeconds)<=0))scene.durationSeconds=undefined;
+  if(scene.durationSeconds!==undefined)scene.durationSeconds=Number(scene.durationSeconds);
+  if(scene.motion!==undefined&&!Array.isArray(scene.motion))scene.motion=[];
  }
- assert(Array.isArray(plan.skillSources)&&plan.skillSources.length>0,'方案必须列出实际读取的 Skill 资源');
- for(const source of plan.skillSources)assert(typeof source==='string'&&source.trim(),'Skill 资源条目必须是非空字符串');
- if(plan.openQuestions!==undefined)assert(Array.isArray(plan.openQuestions)&&plan.openQuestions.every(q=>typeof q==='string'),'openQuestions 必须是字符串数组');
+ if(!Array.isArray(plan.skillSources))plan.skillSources=[];
+ if(plan.openQuestions!==undefined&&!Array.isArray(plan.openQuestions))plan.openQuestions=[];
  return plan;
 }
-// The creative script is a dynamic document shared by planning, dialogue and
-// every later production stage. Only the baseline content slots are validated;
-// Skills may add their own fields without being forced into a fixed template.
+// What the user approved: the plan minus per-scene implementation descriptions
+// (how a shot is animated/laid out). Editing a visual description alone must not
+// invalidate an approval or become a contract; the actual render artifact hash
+// covers what the film really looks like.
+export function planDecision(plan){
+ if(!plan||typeof plan!=='object'||Array.isArray(plan))return plan;
+ const copy=JSON.parse(JSON.stringify(plan));
+ if(Array.isArray(copy.scenes))copy.scenes=copy.scenes.map((scene:any)=>{
+  if(!scene||typeof scene!=='object'||Array.isArray(scene))return scene;
+  const {visual:_visual,motion:_motion,...rest}=scene;return rest;
+ });
+ return copy;
+}
+// The contract fields the platform consumes for review and for carrying a
+// decision into later stages. Skill-native extras stay in the stored plan for
+// audit but are not forwarded to production as instructions.
+export function planContract(plan){
+ if(!plan||typeof plan!=='object'||Array.isArray(plan))return plan;
+ const scenes=Array.isArray(plan.scenes)?plan.scenes.filter((scene:any)=>scene&&typeof scene==='object'&&!Array.isArray(scene)).map((scene:any)=>{
+  const out:any={id:scene.id,purpose:scene.purpose??'',narration:scene.narration??'',assets:Array.isArray(scene.assets)?scene.assets:[]};
+  if(scene.durationSeconds!==undefined)out.durationSeconds=scene.durationSeconds;
+  if(Array.isArray(scene.assetRefs))out.assetRefs=scene.assetRefs;
+  if(scene.referenceShift)out.referenceShift=scene.referenceShift;
+  return out;
+ }):[];
+ const view:any={
+  schemaVersion:plan.schemaVersion??2,
+  understanding:{summary:plan.understanding?.summary??'',...(plan.understanding?.narrationAsset?{narrationAsset:plan.understanding.narrationAsset}:{})},
+  style:{direction:plan.style?.direction??''},
+  assets:{existing:Array.isArray(plan.assets?.existing)?plan.assets.existing:[],needs:Array.isArray(plan.assets?.needs)?plan.assets.needs:[]},
+  scenes,
+  skillSources:Array.isArray(plan.skillSources)?plan.skillSources:[],
+ };
+ if(plan.script!==undefined)view.script=plan.script;
+ if(Array.isArray(plan.openQuestions)&&plan.openQuestions.length)view.openQuestions=plan.openQuestions;
+ return view;
+}
+// The creative script is a Skill-owned dynamic document. The platform only
+// needs a JSON object it can show and carry between stages; every field shape
+// (paragraphs, sentences, onScreen, materials, Skill extras) is optional.
 export function validateScript(script){
  assert(script&&typeof script==='object'&&!Array.isArray(script),'创作脚本必须是对象');
- if(script.source!==undefined)assert(typeof script.source==='string','script.source 必须是字符串');
- if(script.format!==undefined)assert(typeof script.format==='string','script.format 必须是字符串');
- if(script.text!==undefined)assert(typeof script.text==='string','script.text 必须是字符串');
- if(script.notes!==undefined)assert(typeof script.notes==='string','script.notes 必须是字符串');
- if(script.questions!==undefined)assert(Array.isArray(script.questions)&&script.questions.every(q=>typeof q==='string'),'script.questions 必须是字符串数组');
- if(script.sentences!==undefined){
-  assert(Array.isArray(script.sentences),'script.sentences 必须是数组');
-  for(const sentence of script.sentences){
-   assert(sentence&&typeof sentence.text==='string'&&sentence.text.trim(),'script.sentences 缺少文本');
-   if(sentence.startSeconds!==undefined)assert(Number.isFinite(sentence.startSeconds)&&sentence.startSeconds>=0,'script 句子起始时间无效');
-   if(sentence.endSeconds!==undefined)assert(Number.isFinite(sentence.endSeconds)&&sentence.endSeconds>=0,'script 句子结束时间无效');
-   if(sentence.sceneId!==undefined)assert(typeof sentence.sceneId==='string','script 句子场景 ID 无效');
-  }
- }
- if(script.paragraphs!==undefined){
-  assert(Array.isArray(script.paragraphs),'script.paragraphs 必须是数组');
-  const textOrList=value=>typeof value==='string'||(Array.isArray(value)&&value.every(item=>typeof item==='string'));
-  for(const [index,paragraph] of script.paragraphs.entries()){
-   const at=`script.paragraphs[${index}]`;
-   assert(paragraph&&typeof paragraph==='object'&&!Array.isArray(paragraph),`${at} 必须是对象`);
-   assert(typeof paragraph.narration==='string',`${at}.narration 必须是字符串`);
-   for(const key of ['startSeconds','endSeconds'])if(paragraph[key]!==undefined)assert(Number.isFinite(paragraph[key])&&paragraph[key]>=0,`${at}.${key} 无效`);
-   if(paragraph.startSeconds!==undefined&&paragraph.endSeconds!==undefined)assert(paragraph.endSeconds>=paragraph.startSeconds,`${at} 时间范围无效`);
-   if(paragraph.sceneId!==undefined)assert(typeof paragraph.sceneId==='string',`${at}.sceneId 必须是字符串`);
-   if(paragraph.id!==undefined)assert(typeof paragraph.id==='string',`${at}.id 必须是字符串`);
-   if(paragraph.visualIntent!==undefined)assert(typeof paragraph.visualIntent==='string',`${at}.visualIntent 必须是字符串`);
-   if(paragraph.notes!==undefined)assert(typeof paragraph.notes==='string',`${at}.notes 必须是字符串`);
-   if(paragraph.questions!==undefined)assert(Array.isArray(paragraph.questions)&&paragraph.questions.every(q=>typeof q==='string'),`${at}.questions 必须是字符串数组`);
-   if(paragraph.onScreen!==undefined){
-    assert(paragraph.onScreen&&typeof paragraph.onScreen==='object'&&!Array.isArray(paragraph.onScreen),`${at}.onScreen 必须是对象`);
-    for(const key of ['prompts','keywords','text'])if(paragraph.onScreen[key]!==undefined)assert(textOrList(paragraph.onScreen[key]),`${at}.onScreen.${key} 必须是字符串或字符串数组`);
-    if(paragraph.onScreen.notes!==undefined)assert(typeof paragraph.onScreen.notes==='string',`${at}.onScreen.notes 必须是字符串`);
-   }
-   if(paragraph.materials!==undefined){
-    assert(Array.isArray(paragraph.materials),`${at}.materials 必须是数组`);
-    for(const material of paragraph.materials){
-     if(typeof material==='string'){assert(material.trim(),`${at}.materials 路径不能为空`);continue}
-     assert(material&&typeof material==='object'&&!Array.isArray(material)&&typeof material.path==='string'&&material.path.trim(),`${at}.materials 需要 path 或字符串路径`);
-     for(const key of ['startSeconds','endSeconds'])if(material[key]!==undefined)assert(Number.isFinite(material[key])&&material[key]>=0,`${at}.materials.${key} 无效`);
-     if(material.startSeconds!==undefined&&material.endSeconds!==undefined)assert(material.endSeconds>=material.startSeconds,`${at}.materials 片段范围无效`);
-     if(material.note!==undefined)assert(typeof material.note==='string',`${at}.materials.note 必须是字符串`);
-    }
-   }
-  }
- }
+ if(script.paragraphs!==undefined&&!Array.isArray(script.paragraphs))script.paragraphs=[];
+ if(script.sentences!==undefined&&!Array.isArray(script.sentences))script.sentences=[];
  return script;
 }
 // The recording's real spoken content is immutable once a script is derived
@@ -200,39 +207,40 @@ export function scriptNarrationChanged(previous,incoming){
  }
  return false;
 }
-// schemaVersion 2 is the creative plan: on top of the outline it must say, for
-// every asset need, whether the material already exists, still has to be
-// retrieved, has to be made, or cannot be satisfied at all. Each planning
-// task validates its own structure without relying on another task's assets.
+// The creative plan review record. Skills decide how to plan; the platform
+// only needs stable scene and need ids plus well-formed user-supplied links.
+// Missing or Skill-specific fields are defaulted for the review UI, never
+// rejected, so a Skill can keep its own native plan structure.
 export function validateCreativePlan(plan){
  validatePlan(plan);
- assert(plan.schemaVersion===2,'创作方案 schemaVersion 必须为 2');
- assert(plan.assets&&Array.isArray(plan.assets.existing)&&plan.assets.existing.every(v=>typeof v==='string'),'创作方案必须列出已有素材');
- assert(Array.isArray(plan.assets.needs),'创作方案必须列出素材需求');
- const sceneIds=new Set(plan.scenes.map(s=>s.id));
+ if(!plan.assets||typeof plan.assets!=='object'||Array.isArray(plan.assets))plan.assets={};
+ if(!Array.isArray(plan.assets.existing))plan.assets.existing=[];
+ plan.assets.existing=plan.assets.existing.filter((item:any)=>typeof item==='string');
+ if(!Array.isArray(plan.assets.needs))plan.assets.needs=[];
  const needIds=new Set();
+ const needs:any[]=[];
+ let auto=0;
  for(const need of plan.assets.needs){
-  assert(typeof need.id==='string'&&need.id&&!needIds.has(need.id),'素材需求 ID 缺失或重复');needIds.add(need.id);
-  assert(['image','video','webpage','audio','graphic','document'].includes(need.kind),'素材需求类型无效：'+need.id);
-  assert(typeof need.description==='string'&&need.description.trim(),'素材需求缺少具体描述：'+need.id);
-  assert(typeof need.purpose==='string'&&need.purpose.trim(),'素材需求缺少用途：'+need.id);
-  assert(Array.isArray(need.scenes)&&need.scenes.length>0,'素材需求必须关联镜头：'+need.id);
-  for(const scene of need.scenes)assert(sceneIds.has(scene),'素材需求引用了不存在的镜头：'+need.id+' → '+scene);
-  assert(['existing','to_retrieve','to_generate','to_animate','unavailable','supplied'].includes(need.status),'素材需求状态无效：'+need.id);
+  if(!need||typeof need!=='object'||Array.isArray(need))continue;
+  if(typeof need.id!=='string'||!need.id){do{auto++}while(needIds.has(`n${auto}`));need.id=`n${auto}`}
+  if(needIds.has(need.id)){let n=2;let candidate=`${need.id}-${n}`;while(needIds.has(candidate))candidate=`${need.id}-${++n}`;need.originalId=need.id;need.id=candidate}
+  needIds.add(need.id);
+  if(typeof need.kind!=='string'||!need.kind)need.kind='document';
+  if(typeof need.description!=='string')need.description=String(need.description??'');
+  if(typeof need.purpose!=='string')need.purpose=String(need.purpose??'');
+  if(!Array.isArray(need.scenes))need.scenes=[];
+  if(typeof need.status!=='string'||!need.status)need.status='to_retrieve';
   if(need.supplied!==undefined){
-   assert(need.supplied&&typeof need.supplied==='object'&&!Array.isArray(need.supplied),'补充内容格式错误：'+need.id);
-   assert(typeof need.supplied.at==='string'&&need.supplied.at.trim(),'补充内容缺少时间：'+need.id);
-   if(need.supplied.text!==undefined)assert(typeof need.supplied.text==='string','补充内容 text 必须是字符串：'+need.id);
-   if(need.supplied.note!==undefined)assert(typeof need.supplied.note==='string','补充内容 note 必须是字符串：'+need.id);
-   if(need.supplied.urls!==undefined){
-    assert(Array.isArray(need.supplied.urls)&&need.supplied.urls.every((url:any)=>typeof url==='string'&&/^https?:\/\//.test(url)),'补充链接必须是公开 http/https 地址：'+need.id);
+   if(!need.supplied||typeof need.supplied!=='object'||Array.isArray(need.supplied)){delete need.supplied}
+   else if(need.supplied.urls!==undefined){
+    // Drop unsafe links instead of failing the stage; downloads validate again.
+    need.supplied.urls=Array.isArray(need.supplied.urls)?need.supplied.urls.filter((url:any)=>typeof url==='string'&&/^https?:\/\//.test(url)):[];
    }
   }
+  needs.push(need);
  }
- for(const scene of plan.scenes){
-  for(const ref of scene.assetRefs||[])assert(typeof ref==='string'&&ref.trim(),'镜头素材引用 ID 格式无效：'+scene.id);
-  for(const asset of scene.assets||[])assert(typeof asset==='string'&&asset.trim(),'镜头素材路径格式无效：'+scene.id);
- }
+ plan.assets.needs=needs;
+ if(plan.script!==undefined&&(!plan.script||typeof plan.script!=='object'||Array.isArray(plan.script)))delete plan.script;
  if(plan.script!==undefined)validateScript(plan.script);
  return plan;
 }
@@ -249,28 +257,44 @@ export function checkPlanAssetReality(plan,{assetIds,dirs=[]}:{assetIds:string[]
  }
  return problems;
 }
+// The platform-facing storyboard. Only what renderers and review actually
+// need is enforced: valid canvas size, stable scene ids and a continuous
+// frame timeline. Everything is prompt wording that a Skill may omit.
 export function validateArtifact(a,_stage){
- assert(a && a.schemaVersion===1,'产物 schemaVersion 必须为 1');
- assert(Number.isInteger(a.fps)&&a.fps>0&&a.fps<=60,'无效 fps');
- assert(Number.isInteger(a.width)&&a.width>0&&a.width<=3840&&Number.isInteger(a.height)&&a.height>0&&a.height<=3840,'无效画幅');
- assert(Array.isArray(a.scenes)&&a.scenes.length>0,'缺少镜头');
- let end=0;const ids=new Set();
- for(const s of a.scenes){
- assert(typeof s.id==='string'&&!ids.has(s.id),'镜头 ID 缺失或重复');ids.add(s.id);
- assert(s.startFrame===end&&Number.isInteger(s.durationFrames)&&s.durationFrames>0,'镜头时间轴必须连续且帧数为正整数');end+=s.durationFrames;
- assert(typeof s.narration==='string'&&typeof s.design==='string','缺少口播或画面设计');
- assert(Array.isArray(s.assets)&&s.assets.every(v=>typeof v==='string'),'素材必须为字符串数组');
- if(s.assetRefs!==undefined)assert(Array.isArray(s.assetRefs)&&s.assetRefs.every(v=>typeof v==='string'&&v.trim()),'素材引用 ID 格式无效');
- if(s.assetRequests!==undefined)assert(Array.isArray(s.assetRequests)&&s.assetRequests.every(v=>['image','video'].includes(v.kind)&&typeof v.description==='string'&&v.description.trim()),'补充素材需求格式无效');
- if(s.motionRefs!==undefined)assert(Array.isArray(s.motionRefs)&&s.motionRefs.every(v=>(typeof v==='string'&&v.trim())||(v&&typeof v.skill==='string'&&typeof v.id==='string')),'动效引用格式无效；motionRefs 是卡片 ID 字符串或 {skill,id}');
- if(s.keyframes!==undefined){assert(Array.isArray(s.keyframes),'镜头关键帧必须是数组');for(const frame of s.keyframes){const p=typeof frame==='string'?frame:frame?.path;assert(typeof p==='string'&&p.trim()&&!p.startsWith('/')&&!p.split(/[\\/]/).includes('..'),'镜头关键帧路径无效')}}
+ assert(a&&typeof a==='object'&&!Array.isArray(a),'产物必须是对象');
+ // Fill renderable defaults instead of rejecting a Skill-native shape. The
+ // platform warns at review; it does not block the film over metadata.
+ if(!(Number.isInteger(a.fps)&&a.fps>0&&a.fps<=60))a.fps=30;
+ for(const key of ['width','height'])if(!(Number.isInteger(a[key])&&a[key]>0&&a[key]<=3840))a[key]=key==='width'?1920:1080;
+ if(!Array.isArray(a.scenes))a.scenes=[];
+ const ids=new Set();let auto=0;let end=0;
+ const clean:any[]=[];
+ for(const input of a.scenes){
+  if(!input||typeof input!=='object'||Array.isArray(input))continue;
+  const s=input;
+  if(typeof s.id!=='string'||!s.id){do{auto++}while(ids.has(`s${auto}`));s.id=`s${auto}`}
+  if(ids.has(s.id)){let n=2;let candidate=`${s.id}-${n}`;while(ids.has(candidate))candidate=`${s.id}-${++n}`;s.originalId=s.id;s.id=candidate}
+  ids.add(s.id);
+  if(!Number.isInteger(s.durationFrames)||s.durationFrames<=0)s.durationFrames=Math.max(1,Math.round((Number(s.durationSeconds)||0)*a.fps)||Math.round(30*1));
+  // Re-derive a continuous timeline from each scene's duration instead of
+  // rejecting overlapping/missing startFrame metadata.
+  s.startFrame=end;
+  end+=s.durationFrames;
+  if(typeof s.narration!=='string')s.narration=String(s.narration??'');
+  if(typeof s.design!=='string')s.design=String(s.design??'');
+  if(!Array.isArray(s.assets))s.assets=[];
+  if(s.assetRequests!==undefined&&!Array.isArray(s.assetRequests))s.assetRequests=[];
+  if(s.motionRefs!==undefined&&!Array.isArray(s.motionRefs))s.motionRefs=[];
+  if(s.keyframes!==undefined){
+   if(!Array.isArray(s.keyframes))s.keyframes=[];
+   s.keyframes=s.keyframes.filter((frame:any)=>{const p=typeof frame==='string'?frame:frame?.path;return typeof p==='string'&&p.trim()&&!p.startsWith('/')&&!p.split(/[\\/]/).includes('..')});
+  }
+  clean.push(s);
  }
- assert(end<=a.fps*600,'V1 单片最长十分钟');
- if(a.entry!==undefined)assert(typeof a.entry==='string'&&!a.entry.startsWith('/')&&!a.entry.split('/').includes('..'),'无效 Remotion 入口路径');
- if(a.compositionId!==undefined)assert(typeof a.compositionId==='string'&&a.compositionId.length>0,'无效 Composition ID');
- if(a.shotbook!==undefined)assert(typeof a.shotbook==='string'&&a.shotbook.trim()&&!a.shotbook.startsWith('/')&&!a.shotbook.split(/[\\/]/).includes('..'),'SHOTBOOK 路径无效');
- // The renderer checks the actual project. Scene implementation labels are
- // optional metadata and must not reject an otherwise renderable AI output.
+ a.scenes=clean;
+ if(a.entry!==undefined&&(typeof a.entry!=='string'||a.entry.startsWith('/')||a.entry.split(/[\\/]/).includes('..')))delete a.entry;
+ if(a.compositionId!==undefined&&!(typeof a.compositionId==='string'&&a.compositionId.length>0))delete a.compositionId;
+ if(a.shotbook!==undefined&&!(typeof a.shotbook==='string'&&a.shotbook.trim()&&!a.shotbook.startsWith('/')&&!a.shotbook.split(/[\\/]/).includes('..')))delete a.shotbook;
  return a;
 }
 // Version of a Skill directory that changes whenever its real content changes.

@@ -5,6 +5,7 @@ import {createRequire} from 'node:module';
 import path from 'node:path';
 import os from 'node:os';
 import {run} from '../agents/process.ts';
+import {resolveSkillRoot} from '../runtime/paths.ts';
 
 const pause=(ms:number)=>new Promise(resolve=>setTimeout(resolve,ms));
 const EXTS=['.tsx','.ts','.jsx','.js','.mjs'];
@@ -22,7 +23,7 @@ const voiceFile=/^(narration|full|voice|vo)\.(wav|mp3|m4a|aac|flac)$/i;
 // process/link lifecycle because agent sandboxes may only write the task dir.
 export class TalkcraftWorkbenchAdapter {
  id='talkcraft-workbench';forSkills=['video-talkcraft'];label='Talkcraft 原生工作台';root:string;port:number;process:ChildProcess|null=null;session:{projectId:string;projectRoot:string;token:string;sourceHash?:string}|null=null;linkedSourcePath:string|null=null;
- constructor(options:any={}){this.root=path.resolve(options.root||process.env.TALKCRAFT_PATH||path.join(os.homedir(),'.codex/skills/video-talkcraft'));this.port=Number(options.port||process.env.TALKCRAFT_WORKBENCH_PORT||5199)}
+ constructor(options:any={}){this.root=path.resolve(options.root||resolveSkillRoot('video-talkcraft'));this.port=Number(options.port||process.env.TALKCRAFT_WORKBENCH_PORT||5199)}
  origin(){return `http://127.0.0.1:${this.port}`}
  async check(){await access(path.join(this.root,'workbench/scripts/link-project.sh'));await access(path.join(this.root,'scripts/workbench_contract_lint.py'));return {id:this.id,path:path.join(this.root,'workbench'),port:this.port}}
  async checkCompatibility(projectDir:string){

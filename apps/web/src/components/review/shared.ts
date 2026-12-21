@@ -7,7 +7,10 @@ export type ReviewShape={type:ReviewTool;points:{x:number;y:number}[]};
 export const TOOLS:[ReviewTool,string][]=[['ellipse','1 椭圆圈'],['arrow','2 箭头'],['rect','3 矩形'],['pen','4 自由笔']];
 export const SPEEDS=[0.5,1,1.5];
 export const DISPLAY_STATUS:Record<string,string>={待处理:'待改',再改:'待改',失败:'待改',改中:'改中',待看:'待看',通过:'通过'};
-export const REVIEW_AGENT_NAMES:Record<string,string>={codex:'Codex',claude:'Claude'};
+// Agent display names come from the project's registered agents; no agent id
+// is hardcoded in the UI.
+export const agentLabel=(agentId:string)=>agentId&&agentId!=='manual'?agentId.charAt(0).toUpperCase()+agentId.slice(1):'手动';
+export const projectAgents=(project:any):string[]=>(Array.isArray(project?.agents)?project.agents:[]).filter((id:any)=>typeof id==='string'&&id&&id!=='manual');
 export const clamp=(value:number,min:number,max:number)=>Math.min(max,Math.max(min,value));
 export const fmt=(seconds:number)=>{const safe=Number.isFinite(seconds)?Math.max(0,seconds):0;return `${String(Math.floor(safe/60)).padStart(2,'0')}:${(safe%60).toFixed(3).padStart(6,'0')}`};
 export const mediaUrl=(projectId:string,file:string)=>`/review-media/${projectId}/${file.split('/').map(encodeURIComponent).join('/')}`;
@@ -69,9 +72,9 @@ export function noteProgressText(note:any,now:number){
  return text;
 }
 
-export function isNoteWorking(note:any){
- const agent=['codex','claude'].includes(note?.assignee)?note.assignee:(note?.owner==='Claude'?'claude':note?.owner==='Codex'?'codex':'manual');
- return Boolean(REVIEW_AGENT_NAMES[agent])&&note?.status==='改中'&&note?.owner===REVIEW_AGENT_NAMES[agent]&&!/没做成|返修失败/.test(note?.progressStage||'');
+export function isNoteWorking(note:any,agents:string[]=[]){
+ const assignee=note?.assignee&&note.assignee!=='manual'?note.assignee:(note?.owner?agents.find(id=>agentLabel(id)===note.owner):'manual');
+ return Boolean(assignee&&assignee!=='manual'&&(agents.length===0||agents.includes(assignee)))&&note?.status==='改中'&&note?.owner===agentLabel(assignee)&&!/没做成|返修失败/.test(note?.progressStage||'');
 }
 
 export function versionLabel(project:any,sceneId:string,versionId:string){

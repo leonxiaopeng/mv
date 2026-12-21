@@ -10,6 +10,7 @@ import {hasRecordedNarration} from '../workflow/script.ts';
 import {motionLibraryFor} from '../workflow/motion-cards.ts';
 import {hasReferenceBreakdown,referenceAlignmentRows} from '../breakdown/reference.ts';
 import {phaseStatus} from '../workflow/phase-status.ts';
+import {flowFor} from '../workflow/flow.ts';
 
 const trimRevision=(revision:any)=>{
  if(!revision||typeof revision!=='object')return revision;
@@ -29,7 +30,7 @@ const projectSkillWorkflow=async(project:any,skills:Record<string,any>={})=>{
   checkpoints:manifest.checkpoints||[],
  };
 };
-const publicProject=(project:any,{jobs=[],uploadsRoot=null,liveWorkbench=null,skillWorkflow=null}:any={})=>{
+const publicProject=(project:any,{jobs=[],uploadsRoot=null,liveWorkbench=null,skillWorkflow=null,agents=[]}:any={})=>{
  // The provider-only path of a material record is a controller detail; the UI
  // only needs the project-relative path and analysis result. Expose the upload
  // folder itself so users can see where confirmed material is stored.
@@ -38,7 +39,7 @@ const publicProject=(project:any,{jobs=[],uploadsRoot=null,liveWorkbench=null,sk
  const uploadDir=project.sourceFolder&&uploadsRoot?path.join(String(uploadsRoot),...String(project.sourceFolder).split('/')):null;
  const revisions=Object.fromEntries(Object.entries(project.revisions||{}).map(([stage,revision]:any)=>[stage,trimRevision(revision)]));
  const revisionHistory=(project.revisionHistory||[]).map((entry:any)=>({...entry,revision:trimRevision(entry.revision)}));
- return {...project,script,narrationLocked:hasRecordedNarration(project,script),assetManifest:manifest,uploadDir,revisions,revisionHistory,jobs:trimJobs(jobs),liveWorkbench:liveWorkbench||project.liveWorkbench||null,skillWorkflow};
+ return {...project,flow:flowFor(project),agents,script,narrationLocked:hasRecordedNarration(project,script),assetManifest:manifest,uploadDir,revisions,revisionHistory,jobs:trimJobs(jobs),liveWorkbench:liveWorkbench||project.liveWorkbench||null,skillWorkflow};
 };
 
 // Project-scoped API. Everything user-visible about plans, assets and
@@ -94,7 +95,7 @@ export async function projectRoutes({req,res,parts,store,workflow,json,body,base
   if(operation.startsWith('asset-frame/')){const filename=operation.slice('asset-frame/'.length);const manifest=project.assetManifest;const allowed=(manifest?.assets||[]).flatMap((asset:any)=>asset.keyframes||[]).some((file:string)=>path.basename(file)===filename);if(!allowed)throw new Error('关键帧不属于当前项目');const file=contextPath(projectDir(project),path.join('keyframes',filename));res.writeHead(200,{'Content-Type':'image/jpeg','Cache-Control':'private, max-age=600'});res.end(await readFile(file));return true}
   if(!operation){
   const skillWorkflow=await projectSkillWorkflow(project,skills||{});
-  const payload=publicProject(project,{jobs:store.jobs(id),uploadsRoot:workflow.uploadsRoot,liveWorkbench:workflow.liveWorkbenchFor?.(id)||null,skillWorkflow});
+  const payload=publicProject(project,{jobs:store.jobs(id),uploadsRoot:workflow.uploadsRoot,liveWorkbench:workflow.liveWorkbenchFor?.(id)||null,skillWorkflow,agents:Object.keys(workflow.agents||{})});
   if(payload.review)payload.review={...payload.review,pipeline:workflow.reviewPipeline(project)};
   json(res,200,payload);
   return true;
@@ -113,7 +114,7 @@ export async function projectRoutes({req,res,parts,store,workflow,json,body,base
   if(noteAction==='dispatch')result=workflow.dispatchReviewNote(id,noteId,String(input.agent||input.assignee||''));
   else if(noteAction==='respond'){
    result=workflow.respondReviewNote(id,noteId,String(input.action||''),String(input.text||''));
-   if(String(input.action||'')==='reopen'&&input.autoDispatch&&['codex','claude'].includes(result?.assignee))result=workflow.dispatchReviewNote(id,noteId,result.assignee);
+   if(String(input.action||'')==='reopen'&&input.autoDispatch&&String(result?.assignee||'')!=='manual'&&workflow.agents?.[result?.assignee])result=workflow.dispatchReviewNote(id,noteId,result.assignee);
   }
   else throw new Error('未知审片操作');
   json(res,200,result);return true;
@@ -125,7 +126,7 @@ export async function projectRoutes({req,res,parts,store,workflow,json,body,base
    result=workflow.setReviewShotStatus(id,sceneId,input);
    if(String(input.status||'')==='再改'&&input.autoDispatch){
     const candidates=(result.notes||[]).filter((note:any)=>note.sceneId===sceneId&&['再改','待处理','失败'].includes(note.status));
-    const target=[...candidates].reverse().find((note:any)=>['codex','claude'].includes(note.assignee));
+    const target=[...candidates].reverse().find((note:any)=>note.assignee&&note.assignee!=='manual'&&workflow.agents?.[note.assignee]);
     if(target)result={...result,note:workflow.dispatchReviewNote(id,target.id,target.assignee)};
    }
   }
@@ -142,6 +143,7 @@ export async function projectRoutes({req,res,parts,store,workflow,json,body,base
  }
  switch(operation){
   case 'preview/refresh':result=workflow.refreshPreview(id,input);break;
+  case 'audio-review/run':result=workflow.startAudioReview(id);break;
   case 'review/notes':{const note=await workflow.createReviewNote(id,input);result=input.dispatch?workflow.dispatchReviewNote(id,note.id,String(input.assignee||input.agent||'')):note;break}
   case 'editor/open':{
    const project=store.get(id),editor=workflow.editorFor(project),revision=project.revisions.production||project.revisions.storyboard;
@@ -157,7 +159,7 @@ export async function projectRoutes({req,res,parts,store,workflow,json,body,base
   case 'plan/approve':{
    const planProject=store.get(id);
    if(planProject.revisions?.plan?.styleFrames?.length&&input.styleConfirmed!==true)throw new Error('请先查看并确认风格帧与视觉方向，再批准创作方案');
-   result=workflow.approve(id,'plan',input.hash);break;
+   result=workflow.approve(id,'plan',input.hash,{confirmOpenNeeds:input.confirmOpenNeeds===true});break;
   }
   case 'keyframes/approve':result=workflow.approve(id,'keyframes',input.hash);break;
   case 'storyboard/approve':result=workflow.approve(id,'storyboard',input.hash);break;
@@ -166,6 +168,7 @@ export async function projectRoutes({req,res,parts,store,workflow,json,body,base
   case 'revisions':case 'revise':result=workflow.revise(id,input.stage,input.feedback,{sceneId:input.sceneId,visualNotes:input.visualNotes,assets:input.assets});break;
   case 'script':case 'script/save':case 'script/edit':result=await workflow.editScript(id,input.script??input);break;
   case 'script/paragraph':result=workflow.postScriptParagraph(id,input);break;
+  case 'draft/feedback':result=workflow.submitDraftFeedback(id,input);break;
   case 'plan/replan':case 'replan':result=workflow.replan(id,input.feedback);break;
   case 'retry':result=workflow.retry(id);break;
   case 'conversation/message':result=workflow.postMessage(id,input.text);break;
@@ -225,7 +228,7 @@ export async function projectRoutes({req,res,parts,store,workflow,json,body,base
    if(project.status!=='CREATED')throw new Error('项目已开始，不能更换制作预设；请新建项目');
    const preset=assertPreset(input.preset);
    project.preset=preset.id;project.config.preset=preset.id;
-   for(const stage of ['plan','keyframes','storyboard','production'])project.config[stage]={...project.config[stage],skill:preset.skillId};
+   for(const stage of ['plan','keyframes','storyboard','production'])project.config[stage]=preset.builtin?(()=>{const next={...project.config[stage]};delete next.skill;return next})():{...project.config[stage],skill:preset.skillId};
    store.save(project);result=project.config;break;
   }
   default:throw new Error('未知项目操作');

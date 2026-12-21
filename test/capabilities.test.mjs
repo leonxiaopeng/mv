@@ -70,7 +70,6 @@ test('实验预设必须真实检查动效来源与兼容性，不能只靠同�
  assert.ok(report.motionSkill);
 });
 test('Table-VideoSOP 场景检查点使用自己的名称，不写死 Talkcraft 步骤',async t=>{
- for(const name of ['table-video-prepare','table-video-execute']){await mkdir(path.join(path.dirname(await fixtureSkill(t)),name),{recursive:true})}
  const root=await fixtureSkill(t,{withCards:false});
  const table=new TableVideoAdapter({root});
  const manifest=await table.describe();
@@ -105,7 +104,6 @@ test('内置预设区分正式与实验，并各自声明所需能力',()=>{
 });
 
 test('Table-VideoSOP 审片与导出阶段不再伪装成 AI 制作阶段',async t=>{
- for(const name of ['table-video-prepare','table-video-execute']){await mkdir(path.join(path.dirname(await fixtureSkill(t)),name),{recursive:true})}
  const root=await fixtureSkill(t,{withCards:false});
  const manifest=await new TableVideoAdapter({root}).describe();
  const production=manifest.phases.filter(phase=>phase.platform==='production');
@@ -115,4 +113,16 @@ test('Table-VideoSOP 审片与导出阶段不再伪装成 AI 制作阶段',async
  assert.equal(review.length,1);
  assert.match(review[0].title,/审片|交付/);
  assert.ok(manifest.phases.some(phase=>/正式动画|总装/.test(phase.title)));
+});
+
+test('创建项目接受 Skill 声明的受支持创作模式并拒绝不支持的模式',async t=>{
+ const {createProjectInput}=await import('../apps/server/src/routes/create-project.ts');
+ const preset={id:'demo',skillId:'demo-skill'};
+ const skill={id:'demo-skill',runtime:async()=>({modes:[{id:'template',label:'模板',supported:true},{id:'guided',label:'共同创作',supported:false,note:'尚不支持'}]})};
+ const run=(creationMode)=>createProjectInput({input:{preset:'demo',creationMode},uploadsRoot:'/tmp/uploads',presets:{demo:preset},skills:{'demo-skill':skill},breakdown:{}});
+ assert.equal((await run('template')).creationMode,'template');
+ const guided=await run('guided');
+ assert.equal(guided.creationMode,'guided');
+ assert.match(guided.creationModeNotice,/共同创作/);
+ await assert.rejects(()=>run('unknown'),/未知创作模式/);
 });

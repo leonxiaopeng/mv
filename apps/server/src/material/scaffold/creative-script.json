@@ -1,0 +1,22 @@
+{
+  "source": "用户口播/文字需求",
+  "format": "narration",
+  "paragraphs": [
+    {
+      "id": "p1",
+      "narration": "第一句口播",
+      "startSeconds": 0,
+      "endSeconds": 2,
+      "sceneId": "s1",
+      "visualIntent": "大字逐字出现"
+    },
+    {
+      "id": "p2",
+      "narration": "第二句口播",
+      "startSeconds": 2,
+      "endSeconds": 4,
+      "sceneId": "s2",
+      "visualIntent": "图片放大"
+    }
+  ]
+}

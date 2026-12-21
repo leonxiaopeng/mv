@@ -5,7 +5,7 @@ import type {PresetId,Stage} from '../../../../packages/shared/src/types.ts';
 export interface PresetDefinition {
   id:PresetId;
   title:string;
-  skillId:string;
+  skillId:string|null;
   experimental:boolean;
   description:string;
   requires:string[];
@@ -14,10 +14,15 @@ export interface PresetDefinition {
   nativeEditor:'preferred'|'generic';
   flow?:Stage[];
   requiresReference?:boolean;
-  // External whole-film style library offered on the create page. Only the
-  // Table-VideoSOP presets declare it; Talkcraft and Shotcraft keep their own
-  // style systems and leave it null.
+  referenceMode?:boolean;
+  // External whole-film style library offered on the create page. Declared by
+  // Table-VideoSOP presets and the built-in material-creation preset; Talkcraft
+  // and Shotcraft keep their own style systems and leave it null.
   styleLibrary?:string|null;
+  // 平台内置流程：不依赖外部 Skill 目录/SKILL.md，平台自带任务提示与阶段处理。
+  builtin?:boolean;
+  // 创建项目时固定渲染目标（目前用于素材创作的 NMT HTML 路线）。
+  renderTarget?:'nmt';
   guidance:string[];
 }
 
@@ -73,16 +78,20 @@ export const presets:Record<string,PresetDefinition>={
   },
   'chaipian-remake':{
     id:'chaipian-remake',
-    title:'拆片复刻 · 用我的素材复刻拆片结构',
-    skillId:'video-talkcraft',
-    experimental:true,
-    description:'选一次已完成的拆片（chaipian）作为参考，上传自己的口播/音频、字幕、图片与视频素材，按参考的镜头结构、节奏和画面做法生成新片；成片审核后可在工作台继续修改。',
-    requires:['workflow','storyboard','motion_recipes','visual_design'],
-    optional:['sound_design','native_editor','asset_guidance'],
-    nativeEditor:'preferred',
-    styleLibrary:null,
-    requiresReference:true,
-    guidance:['先读拆片成果：拍摄结构、关系摆法、字处理和节奏按参考复刻，口播、文字、角色、画面和声音全部换成用户自己的','用户的口播音频与字幕是新的口播事实来源，参考口播只用来理解画面做法','以共享时间轴引擎交审（storyboard.json + timeline.json），动效只用公共组件并填写参数，缺合适组件写候选而不是新建','成片审核后在工作台继续修改'],
+    title:'素材创作',
+    skillId:null,
+    experimental:false,
+    description:'上传已有素材（口播、字幕、图片、视频、文稿）和文字需求，直接一次生成脚本、分镜、HTML 动效工程、音效与可播放初稿；不需要先拆片，参考视频也完全可选；审稿时只局部更新受影响镜头，通过后正式渲染、质检并导出。',
+    requires:['workflow','visual_design','storyboard','asset_guidance'],
+    optional:['sound_design'],
+    nativeEditor:'generic',
+    flow:['plan','production'],
+    builtin:true,
+    renderTarget:'nmt',
+    styleLibrary:'lemo-opuscar',
+    requiresReference:false,
+    referenceMode:true,
+    guidance:['直接以用户上传的素材（口播、字幕、图片、视频、文稿）和文字需求创作；不需要先拆片，参考视频或已有拆片完全可选，不要因为没有参考而停顿或去其他项目寻找参考','首轮一次产出完整初稿：参考分析（若有）、脚本、分镜、素材匹配与缺口、HTML/CSS/JS 工程（每镜独立入口）、音效与问题清单；不要中途停下来逐步确认','渲染统一走 NMT HTML 确定性协议：浏览器逐帧截图一次（不启用运动模糊多采样）、按镜头独立缓存、FFmpeg 合成；不使用 Remotion','静态参考、字幕与镜内动效放在所属镜头入口/依赖里；只修改受影响镜头，不整片重做','声音先检索项目音效缓存与共享音效库，合适就复用；确无候选才调用注册表工具生成，保留来源与授权；工具缺失如实标未检查，不冒充通过','未提供配音时不依赖语音合成：产出无口播初稿并列出配音缺口；所有检查结果如实写入问题清单与质检报告'],
   },
   'onetake-complete':{
     id:'onetake-complete',
@@ -100,4 +109,13 @@ export const presets:Record<string,PresetDefinition>={
 };
 
 export function assertPreset(id:string){const preset=presets[id];if(!preset)throw new Error(`未知制作预设：${id}`);return preset}
+/** 平台内置流程预设（素材创作）：不读取外部 Skill 目录，由平台提供任务书与阶段处理。 */
+export function isMaterialPreset(presetId:string|undefined|null){return Boolean(presetId&&presets[presetId]?.builtin)}
 export function presetForSkill(skillId:string,experimental=false){return Object.values(presets).find(preset=>preset.skillId===skillId&&preset.experimental===experimental)}
+/** Platform contract lines for the selected preset, injected into every
+ *  creative-stage prompt so the user's choice actually reaches the Agent. */
+export function presetGuidanceNote(presetId:string|undefined|null){
+ if(!presetId||presetId==='custom')return '';
+ const guidance=presets[presetId]?.guidance;
+ return guidance?.length?`\n【预设要求】${guidance.join('；')}`:'';
+}

@@ -128,8 +128,18 @@ export async function buildTimelineProject({cwd,storyboard,assetManifest}:{cwd:s
  let subtitles:Timeline['subtitles']=null;
  const subtitleAsset=assetManifest?.assets?.find?.((asset:any)=>asset.type==='subtitle');
  if(subtitleAsset){const built=await subtitleTrack({cwd,relative:subtitleAsset.relativePath,fps:storyboard.fps});subtitles=built.subtitles;warnings.push(...built.warnings)}
- const compiled=compileTimeline({storyboard,sidecar:sidecarInfo.sidecar,subtitles,narrationAsset,themes:(storyboard as any).theme});
- const aligned=alignToStoryboard(normalizeTimeline(validateTimeline(compiled)),storyboard,warnings);
+ let compiled=compileTimeline({storyboard,sidecar:sidecarInfo.sidecar,subtitles,narrationAsset,themes:(storyboard as any).theme});
+ let valid:any;
+ try{valid=validateTimeline(compiled)}
+ catch(error:any){
+  // A sidecar layer shape the shared engine does not accept must not abort
+  // the film: fall back to the storyboard-derived timeline with a notice.
+  warnings.push(`timeline.json 存在引擎无法接受的字段（${error.message}），本次按分镜生成时间轴`);
+  compiled=compileTimeline({storyboard,sidecar:null,subtitles,narrationAsset,themes:(storyboard as any).theme});
+  try{valid=validateTimeline(compiled)}
+  catch(inner:any){warnings.push(`故事板生成的时间轴仍有无效字段（${inner.message}），已按最小结构渲染`);valid={...compiled,scenes:compiled.scenes.map(scene=>({...scene,layers:(scene.layers||[]).filter((layer:any)=>layer&&['text','image','video','callout','chart','code','motion'].includes(layer.kind))}))}}
+ }
+ const aligned=alignToStoryboard(normalizeTimeline(valid),storyboard,warnings);
  const reconciled=await reconcileLayers(cwd,aligned);
  const timeline=normalizeTimeline(reconciled.timeline);
  warnings.push(...reconciled.warnings);

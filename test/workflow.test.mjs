@@ -23,7 +23,7 @@ async function setup(t,{planScenes,planFile='creative-plan.json'}={}){
  const renderer={check:async()=>{},render:async(cwd,a,output)=>writeFile(output,'test-only')};
  const w=new Workflow({store,root,uploadsRoot:path.join(root,'uploads'),agents:{replacement:agent},skills:{alternative:skill},artifacts:{indexed:new IndexedArtifactAdapter()},renderer});
  const config=Object.fromEntries(['plan','storyboard','production'].map(s=>[s,{agent:'replacement',skill:'alternative',artifact:'indexed'}]));
- const p=w.create({title:'test',brief:'test',config});
+ const p=w.create({aspect:'9:16',title:'test',brief:'test',config});
  return {w,store,p,agent,skill};
 }
 // analysis → plan review
@@ -381,11 +381,16 @@ test('重启恢复运行中的任务',async t=>{
  assert.equal(other.next().id,job.id);
  other.db.close();
 });
-test('协议拒绝重叠时间轴',()=>{const a=artifact();a.scenes[0].startFrame=10;assert.throws(()=>validateArtifact(a,'storyboard'))});
-test('方案校验拒绝缺叙事目的或未列 Skill 依据',()=>{
+test('协议把重叠的镜头时间轴自动重排为连续时间轴，不阻断制作',()=>{const a=artifact();a.scenes[0].startFrame=10;assert.equal(validateArtifact(a,'storyboard').scenes[0].startFrame,0)});
+test('方案校验只强制平台下游需要的字段，其余按 Skill 原生内容兼容',()=>{
  const ok=validatePlan(plan());assert.equal(ok.schemaVersion,2);
- assert.throws(()=>validatePlan({...plan(),scenes:[{id:'one',purpose:'',narration:'',visual:'x'}]}),/叙事目的/);
- assert.throws(()=>validatePlan({...plan(),skillSources:[]}),/Skill 资源/);
+ const missingPurpose=validatePlan({...plan(),scenes:[{id:'one',purpose:'',narration:'',visual:'x'}]});
+ assert.equal(missingPurpose.scenes[0].purpose,'');
+ assert.deepEqual(validatePlan({...plan(),skillSources:undefined}).skillSources,[]);
+ const fixed=validatePlan({...plan(),scenes:[{id:'one'},{id:'one'}]});
+ assert.equal(fixed.scenes[0].id,'one');
+ assert.equal(fixed.scenes[1].id,'one-2');
+ assert.equal(fixed.scenes[1].originalId,'one');
 });
 test('未经批准的制作任务即使进入队列也必须拒绝',async t=>{
  const {w,store,p}=await setup(t);
@@ -413,12 +418,13 @@ test('实时日志在任务结束前持久化',async t=>{
  await approvePlan(w,store,p);await w.tick();
  assert.equal(store.get(p.id).status,'PRODUCTION');
 });
-test('创作方案必须是 schemaVersion 2 并列出素材需求',async t=>{
+test('Skill 原生方案缺少平台模板字段时仍可进入审核并补齐展示默认值',async t=>{
  const {w,store,p}=await setup(t,{planScenes:()=>({...plan(),schemaVersion:1,assets:undefined})});
  await toPlanReview(w,p);
  const x=store.get(p.id);
- assert.equal(x.status,'FAILED');
- assert.match(x.error,/schemaVersion 2/);
+ assert.equal(x.status,'PLAN_REVIEW',x.error);
+ assert.deepEqual(x.revisions.plan.plan.assets.needs,[]);
+ assert.deepEqual(x.revisions.plan.plan.assets.existing,[]);
 });
 test('方案不因独立任务中的素材路径未进入清单而失败',async t=>{
  const {w,store,p}=await setup(t,{planScenes:()=>({...plan(),scenes:[{id:'one',purpose:'开场',narration:'示例',visual:'推进',durationSeconds:2,assets:['fake/missing.png']}]})});
@@ -432,24 +438,28 @@ test('已有素材需求不依赖其他任务的素材清单',async t=>{
  const x=store.get(p.id);
  assert.equal(x.status,'PLAN_REVIEW',x.error);
 });
-test('创作方案只检查本任务的素材字段格式',()=>{
+test('创作方案只强制素材需求 ID 与准确链接，Skill 自定义字段不阻断',()=>{
  const need={id:'n1',kind:'image',description:'参考图',purpose:'开场',scenes:['one'],status:'existing',assetId:'a_real'};
  const input={...plan(),assets:{existing:['a_real'],needs:[need]}};
  assert.equal(validateCreativePlan(input),input);
  assert.equal(validateCreativePlan({...input,assets:{existing:['a_other'],needs:[{...need,assetId:'n1'}]}}).assets.existing[0],'a_other');
- assert.throws(()=>validateCreativePlan({...input,scenes:[{...input.scenes[0],assetRefs:[null]}]}),/素材引用 ID 格式无效/);
+ assert.equal(validateCreativePlan({...input,scenes:[{...input.scenes[0],assetRefs:[null]}]}).scenes[0].assetRefs[0],null);
+ const fixed=validateCreativePlan({...input,assets:{existing:[],needs:[{...need,id:''}]}});
+ assert.ok(fixed.assets.needs[0].id);
 });
 test('validateCreativePlan 接受 supplied 状态与补充内容，拒绝非法链接',()=>{
  const base={schemaVersion:2,understanding:{summary:'x'},style:{direction:'x'},assets:{existing:[],needs:[{id:'n1',kind:'document',description:'安装命令',purpose:'s01 演示',scenes:['s01'],status:'to_retrieve'}]},scenes:[{id:'s01',purpose:'x',narration:'',visual:'x',assetRefs:['n1']}],skillSources:['SKILL.md']};
  const supplied={...base,assets:{existing:[],needs:[{...base.assets.needs[0],status:'supplied',supplied:{text:'npm i -g foo',urls:['https://github.com/a/b'],note:'README',at:'2026-12-19T00:00:00.000Z'}}]}};
  assert.equal(validateCreativePlan(supplied),supplied);
- assert.throws(()=>validateCreativePlan({...base,assets:{existing:[],needs:[{...base.assets.needs[0],status:'supplied',supplied:{text:'x',urls:['javascript:alert(1)'],at:'now'}}]}}),/补充链接/);
- assert.throws(()=>validateCreativePlan({...base,assets:{existing:[],needs:[{...base.assets.needs[0],status:'supplied',supplied:'text'}]}}),/补充内容/);
+ const unsafe=validateCreativePlan({...base,assets:{existing:[],needs:[{...base.assets.needs[0],status:'supplied',supplied:{text:'x',urls:['javascript:alert(1)','https://ok.example/a'],at:'now'}}]}});
+ assert.deepEqual(unsafe.assets.needs[0].supplied.urls,['https://ok.example/a']);
+ const malformed=validateCreativePlan({...base,assets:{existing:[],needs:[{...base.assets.needs[0],status:'supplied',supplied:'text'}]}});
+ assert.equal(malformed.assets.needs[0].supplied,undefined);
 });
 test('分镜引用未登记素材或编造动效卡时记录警告，不中断制作',async t=>{
  for(const [mutation,pattern,check] of [
   [(a)=>{a.scenes[0].assets=['invented.png']},/未登记的素材/,()=>{}],
-  [(a)=>{a.scenes[0].motionRefs=['made-up-card']},/不存在的动效配方/,(a)=>{assert.deepEqual(a.scenes[0].motionRefs,[])}],
+  [(a)=>{a.scenes[0].motionRefs=['made-up-card']},/未在当前 Skill 动效库检测到的配方/,(a)=>{assert.deepEqual(a.scenes[0].motionRefs,['made-up-card'])}],
  ]){
   const {w,store,p,agent}=await setup(t);
   const execute=agent.execute;
@@ -526,13 +536,13 @@ test('素材分析记录客观信息与 AI 推断分开，并保留关键帧',as
  assert.equal(inferred.description,'讲解用的提纲');
  assert.equal(inferred.inference.by,'agent');
 });
-test('创作方案里编造的动效卡 ID 被移除并标注，不阻断规划审核',async t=>{
+test('创作方案里未登记的动效卡 ID 保留原文并标注待审核',async t=>{
  const {w,store,p}=await setup(t,{planScenes:()=>({...plan(),scenes:[{id:'one',purpose:'开场',narration:'示例',visual:'推进',durationSeconds:2,motion:[{kind:'motion_recipe',id:'not-a-real-card'}]}]})});
  await toPlanReview(w,p);
  const x=store.get(p.id);
  assert.equal(x.status,'PLAN_REVIEW',x.error);
- assert.match((x.revisions.plan.plan.warnings||[]).join('\n'),/动效配方不存在/);
- assert.deepEqual(x.revisions.plan.plan.scenes[0].motion,[]);
+ assert.match((x.revisions.plan.plan.warnings||[]).join('\n'),/动效配方尚未在注册表核实/);
+ assert.deepEqual(x.revisions.plan.plan.scenes[0].motion,[{kind:'motion_recipe',id:'not-a-real-card'}]);
 });
 test('创作方案引用真实存在的动效卡可以通过（来自 Skill 动效库）',async t=>{
  const {w,store,p,skill}=await setup(t,{planScenes:()=>({...plan(),scenes:[{id:'one',purpose:'开场',narration:'示例',visual:'推进',durationSeconds:2,motion:[{kind:'motion_recipe',id:'card-a'}]}]})});
@@ -648,4 +658,46 @@ test('高清导出只做校验和渲染，不调用任何 AI 执行器',async t=
  const job=store.jobs(p.id).find(j=>j.stage==='export');
  assert.match(job.log,/只做校验与渲染，不调用 AI/);
  assert.match(job.log,/output\/final\.mp4/);
+});
+
+test('画幅与项目比例不同只提示不阻断，界面仍可审核',async t=>{
+ const {w,store,p}=await setup(t);
+ const project=store.get(p.id);project.aspect='16:9';store.save(project);
+ await approvePlan(w,store,p);await w.tick();await w.tick();
+ const x=store.get(p.id);
+ assert.equal(x.status,'PRODUCTION',x.error);
+ const warnings=x.revisions.keyframes?.artifact?.reviewWarnings||[];
+ assert.ok(warnings.some(item=>/画幅/.test(item)),warnings.join('\n'));
+ const revision=x.revisions.storyboard||x.revisions.keyframes;
+ assert.ok(revision);
+ assert.doesNotThrow(()=>w.approve(p.id,'storyboard',revision.hash));
+});
+test('占位镜头与旧预览信息不再阻止用户批准成片',async t=>{
+ const {w,store,p}=await setup(t);
+ await toDelivery(w,store,p);
+ const project=store.get(p.id);
+ project.revisions.production.artifact.placeholderScenes=['one'];
+ project.revisions.production.previewStale=true;
+ store.save(project);
+ const hash=project.revisions.production.hash;
+ assert.doesNotThrow(()=>w.approve(p.id,'production',hash));
+ assert.equal(store.get(p.id).approvals.some(item=>item.stage==='production'),true);
+});
+test('方案缺少镜头时仍可进入方案审核，由用户决定是否返修',async t=>{
+ const {w,store,p}=await setup(t,{planScenes:()=>({...plan(),scenes:[]})});
+ await toPlanReview(w,p);
+ const x=store.get(p.id);
+ assert.equal(x.status,'PLAN_REVIEW',x.error);
+ assert.equal(x.revisions.plan.plan.scenes.length,0);
+});
+test('同一阶段失败后可以连续重试，不再被平台重试上限卡住',async t=>{
+ const {w,store,p,agent}=await setup(t);
+ const original=agent.execute;
+ agent.execute=async()=>{throw new Error('temporary failure')};
+ await toPlanReview(w,p);
+ const failed=store.get(p.id);assert.equal(failed.status,'FAILED');
+ for(let i=0;i<3;i++){w.retry(p.id);await w.tick();assert.equal(store.get(p.id).status,'FAILED')}
+ agent.execute=original;
+ w.retry(p.id);await w.tick();await w.tick();
+ assert.equal(store.get(p.id).status,'PLAN_REVIEW',store.get(p.id).error);
 });

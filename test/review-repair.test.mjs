@@ -75,7 +75,7 @@ async function setup(t,{codexBehavior,claudeBehavior,withCodex=true,withClaude=f
   const {content:_content,...meta}=item;
   projectAssets.push({...meta,name:path.basename(item.relativePath),relativePath:item.relativePath,path:file});
  }
- const p=w.create({title:'审片项目',brief:'测试审片返修',config,assets:projectAssets});
+ const p=w.create({aspect:'16:9',title:'审片项目',brief:'测试审片返修',config,assets:projectAssets});
  return {w,store,p,renderer,renderCalls,sceneRenderCalls,codexCalls,claudeCalls,dir};
 }
 
@@ -188,7 +188,7 @@ test('审片台：人工通过只确认意见与版本，不代替用户批准�
  assert.deepEqual(sceneRenderCalls.map(call=>call.sceneId),['s2','s2']);
 });
 
-test('审片台：Codex 意外改动其他镜头时拒绝写入版本并标记失败',async t=>{
+test('审片台：返修改动其他镜头时仍写入版本，并在意见上提示需审核确认',async t=>{
  const {w,store,p,sceneRenderCalls}=await setup(t,{codexBehavior:async(task,ctx)=>{
   const file=path.join(ctx.cwd,'artifact.json');
   const next=JSON.parse(await readFile(file,'utf8'));
@@ -202,16 +202,14 @@ test('审片台：Codex 意外改动其他镜头时拒绝写入版本并标记�
  await w.tick();
  const project=store.get(p.id);
  const saved=project.review.notes.find(item=>item.id==='N001');
- assert.equal(saved.status,'失败');
- assert.match(saved.log.at(-1).stage,/其他镜头|其他已批准镜头/);
- assert.equal(project.review.versions.s2,undefined);
- assert.equal(sceneRenderCalls.length,0);
+ assert.equal(saved.status,'待看');
+ assert.match(saved.hints.join('\n'),/其他镜头/);
+ assert.ok(project.review.versions.s2);
+ assert.equal(project.revisions.production.reviewRepair?.versionId,'V001');
  assert.equal(project.status,'DELIVERY_REVIEW');
- assert.equal(project.error?true:false,true);
- assert.equal(project.revisions.production.reviewRepair,undefined);
 });
 
-test('审片台：不修改镜头起止时间；未配置 Codex 时明确报错',async t=>{
+test('审片台：镜头时长变化作为审核提示保留；未配置 Codex 时明确报错',async t=>{
  const changed=await setup(t,{codexBehavior:async(task,ctx)=>{
   const file=path.join(ctx.cwd,'artifact.json');
   const next=JSON.parse(await readFile(file,'utf8'));
@@ -224,17 +222,19 @@ test('审片台：不修改镜头起止时间；未配置 Codex 时明确报错'
  changed.w.dispatchReviewNote(changed.p.id,note.id);
  await changed.w.tick();
  let project=changed.store.get(changed.p.id);
- assert.equal(project.review.notes.find(item=>item.id==='N001').status,'失败');
- assert.match(project.review.notes.find(item=>item.id==='N001').log.at(-1).stage,/不得修改该镜的起止时间与时长/);
+ const saved=project.review.notes.find(item=>item.id==='N001');
+ assert.equal(saved.status,'待看');
+ assert.match(saved.hints.join('\n'),/起止时间或时长/);
 
  const missing=await setup(t,{withCodex:false});
  await complete(missing.w,missing.store,missing.p);
- const second=await missing.w.createReviewNote(missing.p.id,{stage:'production',sceneId:'s2',text:'需要 codex'});
+ missing.w.agents={};
+ const second=await missing.w.createReviewNote(missing.p.id,{stage:'production',sceneId:'s2',text:'需要执行器'});
  missing.w.dispatchReviewNote(missing.p.id,second.id);
  await missing.w.tick();
  project=missing.store.get(missing.p.id);
  assert.equal(project.review.notes[0].status,'失败');
- assert.match(project.review.notes[0].log.at(-1).stage,/未配置 Codex 执行器/);
+ assert.match(project.review.notes[0].log.at(-1).stage,/未配置审片返修执行器/);
 });
 
 test('审片台：保存归一化圈注形状，镜头通过/再改更新意见与版本状态',async t=>{
@@ -337,7 +337,7 @@ test('审片台：所选素材必须真实存在，交给 Codex 时要求在当�
 });
 
 
-test('审片台：返修产物未真正使用所选动效卡或素材时标记失败',async t=>{
+test('审片台：返修产物未使用所选动效卡或素材时保留版本并在意见上提示',async t=>{
  const cards=[{id:'alt-block-lines',name:'双色块对句',category:'字幕花字',description:'两行对句错峰出现',source:'template/cards/alt-block-lines.tsx'}];
  const {w,store,p}=await setup(t,{motionCards:cards});
  await complete(w,store,p);
@@ -346,9 +346,9 @@ test('审片台：返修产物未真正使用所选动效卡或素材时标记�
  await w.tick();
  let project=store.get(p.id);
  let saved=project.review.notes.find(item=>item.id===note.id);
- assert.equal(saved.status,'失败');
- assert.match(saved.log.at(-1).stage,/没有套用所选动效卡/);
- assert.equal(project.review.versions.s2,undefined);
+ assert.equal(saved.status,'待看');
+ assert.match(saved.hints.join('\n'),/未登记所选动效卡/);
+ assert.ok(project.review.versions.s2);
 
  const assetPath='assets/images/cover.png';
  const assetProject=await setup(t,{assets:[{relativePath:assetPath,type:'image',content:'fake-png'}]});
@@ -358,11 +358,12 @@ test('审片台：返修产物未真正使用所选动效卡或素材时标记�
  await assetProject.w.tick();
  project=assetProject.store.get(assetProject.p.id);
  saved=project.review.notes.find(item=>item.id===assetNote.id);
- assert.equal(saved.status,'失败');
- assert.match(saved.log.at(-1).stage,/没有使用所选素材/);
+ assert.equal(saved.status,'待看');
+ assert.match(saved.hints.join('\n'),/未引用所选素材/);
+ assert.ok(project.review.versions.s2);
 });
 
-test('审片台：单镜返修后必须先重新合成整片预览才能批准成片',async t=>{
+test('审片台：单镜返修后可直接批准成片，整片预览可再刷新',async t=>{
  const {w,store,p,renderCalls}=await setup(t);
  await complete(w,store,p);
  const note=await w.createReviewNote(p.id,{stage:'production',sceneId:'s2',text:'调整第二镜'});
@@ -372,7 +373,6 @@ test('审片台：单镜返修后必须先重新合成整片预览才能批准�
  let revision=project.revisions.production;
  assert.equal(revision.previewStale,true);
  const rendersBefore=renderCalls.length;
- assert.throws(()=>w.approve(p.id,'production',revision.hash),/重新合成整片预览/);
  w.refreshPreview(p.id,{stage:'production'});
  await w.tick();
  project=store.get(p.id);

@@ -38,7 +38,7 @@ async function setup(t){
  const renderer={check:async()=>{checks++},render:async(cwd,a,output,quality)=>{renders++;await mkdir(path.dirname(output),{recursive:true});await writeFile(output,`video-${quality}`)}};
  const w=new Workflow({store,root,uploadsRoot:path.join(root,'uploads'),agents:{replacement:agent},skills:{alternative:skill},artifacts:{indexed:new IndexedArtifactAdapter()},renderer});
  const config=Object.fromEntries(['plan','keyframes','storyboard','production'].map(s=>[s,{agent:'replacement',skill:'alternative',artifact:'indexed'}]));
- const p=w.create({title:'test',brief:'test',config});
+ const p=w.create({aspect:'9:16',title:'test',brief:'test',config});
  return {w,store,p,calls,rendererStats:()=>({checks,renders})};
 }
 

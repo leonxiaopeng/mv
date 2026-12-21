@@ -54,18 +54,20 @@ async function setup(t,executeOverride){
  const renderer={check:async()=>{},render:async(cwd,a,output)=>{await mkdir(path.dirname(output),{recursive:true});await writeFile(output,'test-only')}};
  const w=new Workflow({store,root,uploadsRoot:path.join(root,'uploads'),agents:{replacement:agent},skills:{alternative:skill},artifacts:{indexed:new IndexedArtifactAdapter()},renderer});
  const config=Object.fromEntries(['plan','keyframes','storyboard','production'].map(stage=>[stage,{agent:'replacement',skill:'alternative',artifact:'indexed'}]));
- const p=w.create({title:'script',brief:'script',config});
+ const p=w.create({aspect:'9:16',title:'script',brief:'script',config});
  return {w,store,p,agent,skill,root};
 }
 async function toPlanReview(w,p){w.start(p.id);await w.tick();await w.tick()}
 
-test('creative-plan 的创作脚本接受语义段落、画面文字、素材片段、意图、问题及 Skill 自定义字段',()=>{
+test('creative-plan 的创作脚本保留 Skill 自定义结构，不强制固定段落格式',()=>{
  const input=plan();
  assert.equal(validateCreativePlan(input).script.paragraphs[0].skillExtra.beat,'hook');
- assert.throws(()=>validateCreativePlan({...plan(),script:{...creativeScript(),paragraphs:[{narration:123}]}}),/narration 必须是字符串/);
- assert.throws(()=>validateCreativePlan({...plan(),script:{...creativeScript(),paragraphs:[{narration:'x',startSeconds:5,endSeconds:2}]}}),/时间范围无效/);
- assert.throws(()=>validateCreativePlan({...plan(),script:{...creativeScript(),paragraphs:[{narration:'x',onScreen:{prompts:[1]}}]}}),/onScreen.prompts/);
- assert.throws(()=>validateCreativePlan({...plan(),script:{...creativeScript(),paragraphs:[{narration:'x',materials:[{note:'missing path'}]}]}}),/需要 path/);
+ // Skill-owned script shapes are accepted as-is; only a non-object script is rejected.
+ assert.equal(validateCreativePlan({...plan(),script:{...creativeScript(),paragraphs:[{narration:123}]}}).script.paragraphs[0].narration,123);
+ assert.equal(validateCreativePlan({...plan(),script:{...creativeScript(),paragraphs:[{narration:'x',startSeconds:5,endSeconds:2}]}}).script.paragraphs[0].startSeconds,5);
+ assert.deepEqual(validateCreativePlan({...plan(),script:{...creativeScript(),paragraphs:[{onScreen:{prompts:[1]}}]}}).script.paragraphs[0].onScreen.prompts,[1]);
+ assert.equal(validateCreativePlan({...plan(),script:{...creativeScript(),materials:[{note:'missing path'}]}}).script.materials[0].note,'missing path');
+ assert.equal(validateCreativePlan({...plan(),script:'not-an-object'}).script,undefined);
 });
 
 test('规划产出动态脚本文件，直接编辑会保存并刷新待审方案版本',async t=>{
@@ -131,11 +133,12 @@ test('对话阶段接入 Skill、素材清单和脚本文件；Agent 直接改�
  w.postMessage(p.id,'把画面关键词改成更有冲击力，并补充素材说明');
  await w.tick();
  assert.ok(seen,'conversation agent should run');
- assert.ok(seen.readDirs&&seen.readDirs.length===1);
+ assert.ok(seen.readDirs?.includes(path.join(root,'fixture-skill')));
+ assert.ok(JSON.parse(await readFile(path.join(seen.cwd,'skills_producer/context/sound-tools.json'),'utf8')).tools.some(tool=>tool.role==='review'));
  assert.equal(seen.hasManifest,true);
  assert.match(seen.prompt,/creative-script\.json/);
  assert.match(seen.prompt,/Skill 对话任务/);
- assert.match(seen.prompt,/已有录音或字幕的真实口播内容必须保留/);
+ assert.match(seen.prompt,/已有录音或字幕的真实口播内容/);
  assert.equal(seen.current.paragraphs[0].narration,'大家好。今天我们讲三个重点。');
  const project=store.get(p.id);
  assert.equal(project.status,'PLAN_REVIEW',project.error);
@@ -225,18 +228,13 @@ test('Skill 任务书在规划/对话/后续阶段明确动态脚本与对话协
  await mkdir(path.join(root,'references'),{recursive:true});await writeFile(path.join(root,'SKILL.md'),'# skill');await writeFile(path.join(root,'references/rules.md'),'# rules');
  const adapter=new NativeSkillAdapter({id:'fixture-skill',env:'FIXTURE_SKILL_PATH',candidates:['/nonexistent'],required:['SKILL.md','references/rules.md'],intro:'测试 Skill'},{root});
  const planPrompt=await adapter.prepareTask({id:'j1',stage:'plan',brief:'说明',assets:[]});
- assert.match(planPrompt,/paragraphs/);
- assert.match(planPrompt,/语义段落/);
- assert.match(planPrompt,/画面提示词/);
- assert.match(planPrompt,/动态文档/);
+ assert.match(planPrompt,/可选 script/);
+ assert.match(planPrompt,/Skill 原生/);
  const conversationPrompt=await adapter.prepareTask({id:'j2',stage:'conversation',brief:'说明',assets:[],script:creativeScript()});
  assert.match(conversationPrompt,/创作对话协作阶段/);
  assert.match(conversationPrompt,/creative-script\.json/);
- assert.match(conversationPrompt,/而不是只给修改建议/);
- assert.match(conversationPrompt,/真实口播内容/);
- const keyPrompt=await adapter.prepareTask({id:'j3',stage:'keyframes',brief:'说明',assets:[]});
- assert.match(keyPrompt,/creative-script\.json/);
- assert.match(keyPrompt,/保留/);
+ assert.match(conversationPrompt,/保存到当前原生产物/);
+ assert.match(conversationPrompt,/真实口播原文/);
 });
 
 test('单段 AI 修改只采纳目标段落，其他段落与全局脚本字段保持原样，真实口播继续锁定',async t=>{
@@ -316,4 +314,73 @@ test('mergeLockedNarration 保留录音口播与时间但采纳视觉字段',()=
  assert.equal(merged.script.paragraphs[0].narration,previous.paragraphs[0].narration);
  assert.equal(merged.script.paragraphs[0].startSeconds,0);
  assert.deepEqual(merged.script.paragraphs[0].onScreen.keywords,['新词']);
+});
+
+test('没有脚本的 Skill 在对话中直接修改 creative-plan.json，保留 Skill 原生字段并刷新待审版本',async t=>{
+ let savedPlan=null;
+ const nativePlan={...plan(),script:undefined,onetake:{concepts:['概念A','概念B','概念C'],chosenConcept:'概念B',look:'ember',beatSheet:[{t:0,beat:'点出现'},{t:2,beat:'点变标题'}]}};
+ const {w,store,p,root}=await setup(t,async(task,{cwd})=>{
+  if(task.stage==='plan'){await writeFile(path.join(cwd,'creative-plan.json'),JSON.stringify(nativePlan));return {workDir:cwd}}
+  if(task.stage==='conversation'){
+   const file=path.join(cwd,'creative-plan.json');
+   const current=JSON.parse(await readFile(file,'utf8'));
+   savedPlan=JSON.parse(JSON.stringify(current));
+   current.onetake.chosenConcept='概念C';
+   current.onetake.beatSheet=[{t:0,beat:'点从卡片飞出'},{t:2,beat:'标题落定'}];
+   current.style.direction='换成一镜到底的位移动效';
+   await writeFile(file,JSON.stringify(current,null,2));
+   return {workDir:cwd,summary:'已调整概念与节拍表'};
+  }
+  return {workDir:cwd};
+ });
+ await toPlanReview(w,p);
+ let project=store.get(p.id);
+ assert.equal(project.status,'PLAN_REVIEW',project.error);
+ assert.equal(project.script??null,null);
+ assert.equal(project.revisions.plan.plan.onetake.chosenConcept,'概念B');
+ const oldHash=project.revisions.plan.hash;
+ w.postMessage(p.id,'把概念换成第三个，节拍更紧凑');
+ await w.tick();
+ project=store.get(p.id);
+ assert.equal(project.status,'PLAN_REVIEW',project.error);
+ assert.equal(project.revisions.plan.plan.onetake.chosenConcept,'概念C');
+ assert.deepEqual(project.revisions.plan.plan.onetake.beatSheet.map(item=>item.beat),['点从卡片飞出','标题落定']);
+ assert.equal(project.revisions.plan.plan.style.direction,'换成一镜到底的位移动效');
+ assert.notEqual(project.revisions.plan.hash,oldHash);
+ assert.equal(project.script??null,null);
+ assert.equal(project.checkpoints.plan.status,'pending');
+});
+
+test('方案批准后对话修改 creative-plan.json 会作废审批并回到方案待审',async t=>{
+ const nativePlan={...plan(),script:undefined,onetake:{concepts:['A','B','C'],chosenConcept:'B',look:'ember',beatSheet:['点出现','点变标题']}};
+ const {w,store,p}=await setup(t,async(task,{cwd})=>{
+  if(task.stage==='plan'){await writeFile(path.join(cwd,'creative-plan.json'),JSON.stringify(nativePlan));return {workDir:cwd}}
+  if(task.stage==='conversation'){
+   const file=path.join(cwd,'creative-plan.json');
+   const current=JSON.parse(await readFile(file,'utf8'));
+   current.onetake.chosenConcept='A';
+   await writeFile(file,JSON.stringify(current,null,2));
+   return {workDir:cwd,summary:'已改概念'};
+  }
+  if(task.stage==='keyframes'){
+   await mkdir(path.join(cwd,'src'),{recursive:true});await writeFile(path.join(cwd,'src/index.tsx'),'animated');await writeFile(path.join(cwd,'artifact.json'),JSON.stringify(artifact()));
+  }
+  return {workDir:cwd};
+ });
+ await toPlanReview(w,p);
+ const project=store.get(p.id);
+ w.approve(p.id,'plan',project.revisions.plan.hash);
+ await w.tick();
+ assert.equal(store.get(p.id).revisions.keyframes!==undefined,true,'keyframes revision exists');
+ await w.tick();
+ assert.equal(store.get(p.id).revisions.storyboard!==undefined,true,'storyboard revision exists');
+ w.postMessage(p.id,'方案批准后把概念换成第一个');
+ await w.tick();
+ const updated=store.get(p.id);
+ assert.equal(updated.revisions.plan.plan.onetake.chosenConcept,'A');
+ assert.equal(updated.checkpoints.plan.status,'pending');
+ assert.equal(updated.approvals.length,0);
+ assert.equal(updated.revisions.keyframes,undefined);
+ assert.equal(updated.revisions.storyboard,undefined);
+ assert.equal(updated.status,'PLAN_REVIEW',updated.error);
 });

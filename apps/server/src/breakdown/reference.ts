@@ -19,6 +19,9 @@ export interface ReferenceBreakdownMeta {
   source?: string;
   videoFile?: string;
   originalName?: string;
+  width?: number;
+  height?: number;
+  aspect?: string;
   copiedAt?: string;
 }
 
@@ -51,6 +54,7 @@ export function buildReferenceSnapshot(record: any): ReferenceBreakdownSnapshot 
   const source = cells[1] && cells[1] !== '来源' ? cells[1] : undefined;
   const director = cells[3] && cells[3] !== '执行者' ? cells[3] : undefined;
   const highlights = cells.length >= 7 ? cells[cells.length - 1] : undefined;
+  const videoInfo = record.videoInfo && typeof record.videoInfo === 'object' ? record.videoInfo : null;
   return {
     meta: {
       id: String(record.id),
@@ -62,6 +66,9 @@ export function buildReferenceSnapshot(record: any): ReferenceBreakdownSnapshot 
       source,
       videoFile: record.videoFile || undefined,
       originalName: record.originalName || undefined,
+      width: Number.isFinite(Number(videoInfo?.width)) && Number(videoInfo?.width) > 0 ? Number(videoInfo.width) : undefined,
+      height: Number.isFinite(Number(videoInfo?.height)) && Number(videoInfo?.height) > 0 ? Number(videoInfo.height) : undefined,
+      aspect: typeof videoInfo?.aspect === 'string' ? videoInfo.aspect : undefined,
     },
     scenes: scenes.map((scene: any) => ({
       id: scene.id, start: scene.start, end: scene.end,
@@ -93,6 +100,8 @@ export async function injectReferenceBreakdown(cwd: string, reference: Reference
     source: meta.source || meta.originalName || meta.videoFile || '',
     sceneCount: scenes.length,
     totalSeconds: Math.round(totalSeconds * 100) / 100,
+    ...(meta.width && meta.height ? {width: meta.width, height: meta.height} : {}),
+    ...(meta.aspect ? {aspect: meta.aspect} : {}),
     highlights: meta.highlights || '',
     documents: ['镜头表.json', '镜头表.md', '统计.md', '总结.md', '切点.txt'].filter(name => reference.documents?.[name] !== undefined),
     note: '原片与截帧仅用于研究，不随项目复制、不进入成片；复刻时结构、构图与动作可借鉴，文字、角色、画面和声音必须全部换成用户自己的素材。',
@@ -106,30 +115,14 @@ export async function injectReferenceBreakdown(cwd: string, reference: Reference
   return dir;
 }
 
-const textSummary = (text: any) => `${text?.content || ''}（${[text?.font, text?.color, text?.treatment, text?.height !== undefined ? text.height + '%高' : ''].filter(Boolean).join('/')}）`;
 
 /** The platform prompt block that tells the agent how to use the study context. */
 export function referenceBreakdownNote(reference: ReferenceBreakdownSnapshot | null | undefined) {
   if (!hasReferenceBreakdown(reference)) return '';
   const meta = reference.meta || ({} as ReferenceBreakdownMeta);
   const scenes = reference.scenes || [];
-  const lines = scenes.map(scene => {
-    const seconds = (Number(scene.end) - Number(scene.start)).toFixed(2);
-    return `镜${scene.id} ${Number(scene.start).toFixed(2)}–${Number(scene.end).toFixed(2)}s（${seconds}s）｜${scene.kind || '—'}｜${scene.role || '—'}｜要观众明白：${scene.point || '—'}｜关系：${(scene.relation?.types || []).join('、') || '—'}${scene.relation?.detail ? '（' + scene.relation.detail + '）' : ''}｜载体：${(scene.carriers || []).join('、') || '—'}｜底：${scene.ground?.tone || '—'}${scene.ground?.detail ? '（' + scene.ground.detail + '）' : ''}｜字：${(scene.texts || []).map(textSummary).join('；') || '无'}｜动作：${scene.motion || '—'}｜比喻：${scene.metaphor || '无'}｜特别做法：${scene.note || '无'}｜原口播：${scene.line || '无'}`;
-  });
-  return `\n【拆片复刻 · 只读参考】本项目基于一次已完成的拆片成果「${meta.title}」（${scenes.length} 镜）进行复刻创作，不重做拆片。
-工作目录 skills_producer/context/reference-breakdown/ 提供拆片结果：index.json（索引）、镜头表.json / 镜头表.md（逐镜拆解）、统计.md（节奏与载体/字处理/关系统计）、总结.md（比喻画法、新做法、候选配方）、切点.txt。原片与截帧属于研究资料，不在本项目内；禁止在成片中使用、复制或复刻原片的画面、角色、logo、文字和声音。
-复刻规则：
-1. 借鉴的是结构而不是内容：逐镜对齐参考的镜头数、时长与切点节奏、画面结构（载体、构图、关系摆法、字的大小与处理、底色调）、动效方向与快慢、比喻的表达方式；把原口播、原文字、原角色、原画面全部替换成用户自己的素材、口播、音频与字幕。
-2. 用户上传的音频/字幕/文案是新片的真实口播来源（时间与原文以真实文件为准）；用户上传的图片/视频/录屏只能以真实存在的文件出现在镜头里，不伪造、不把参考截帧当素材、不把待补素材说成已有。参考口播只用来理解每句口播对应的画面做法（role/point/relation）。
-3. 用户的口播是主轴：每句口播（音频/SRT/文稿中的完整一句）是原子单位，但允许一个镜头包含多句、或一个长句后续被拆开；新镜头以用户口播的真实起止时间切分。参考镜头时长与新口播不一致时按语义对齐切点，允许合并或拆分参考镜头。切分规则：每个新镜头至少包含用户的一句完整口播（标题镜/无口播镜除外，但必须在 script 中说明），参考的切点只做对齐参考。
-4. 每个新镜头都必须在 creative-plan.json 里写 referenceShift，说明它对应哪几个参考镜头；如果和参考不是 1:1（合并 / 拆分 / 新增 / 删去），reason 必须写具体原因（如「参考镜002 10.9s 讲解四个问题，用户第2–3句只有7.4s，合并成一个镜头」）。平台校验：缺 referenceShift、或使用了 merge/split/insert/drop 却没写 reason，方案不会通过。格式：
-   "referenceShift":{"referenceScenes":["001"],"relation":"match|merge|split|insert|drop","reason":"match 可省略；其余关系必填"}
-   示例（2:1 合并）：{"referenceScenes":["001","002"],"relation":"merge","reason":"…"}；1:1 拆分到多个新镜：每个新镜都写 relation:"split" 并写 reason；参考没有对应而新增的镜头写 {"referenceScenes":[],"relation":"insert","reason":"…"}；参考镜头有做法但用户口播里没有对应内容，在被替代的位置写 {"referenceScenes":["004"],"relation":"drop","reason":"…"}。
-5. 镜头表里的原文字（texts[].content）只说明「这里要有多大的字、什么字体/颜色/处理」；新片里每一条字必须换成与用户本段口播匹配的新文字。统计.md 里的载体、字处理和关系做法在新片保持同等水平，不要整套换成别的风格。
-6. 素材缺口写入 assets.needs（先查用户素材；确实需要外部检索/生成的写 to_retrieve / to_generate），不要编造素材。
-拆片逐镜摘要：
-${lines.join('\n') || '（镜头表为空）'}\n`;
+  const frame = meta.width && meta.height ? `原片 ${meta.width}×${meta.height}${meta.aspect ? `（约 ${meta.aspect}）` : ''}；` : '';
+  return `\n【拆片复刻 · 只读参考】用户选用了「${meta.title}」（${scenes.length} 镜）。${frame}拆片逐镜摘要与统计见 skills_producer/context/reference-breakdown/镜头表.json、镜头表.md、统计.md、总结.md。先以用户素材设计叙事，借鉴结构与节奏，可重排、合并、拆分、删减或新增镜头，不要求逐镜复刻；禁止在成片中使用原片的画面、文字和声音；新片文字依据用户素材和创作要求；已有口播时与实际口播匹配，未提供口播或音频时由 Skill 规划新配音、配乐或无口播方案，交用户审核。成片画面比例按项目设置（task.aspect），参考原片比例只作结构依据。方案 scenes[].referenceShift 登记参考镜头、relation（match/merge/split/insert/drop）及非 match 的原因。\n`;
 }
 
 export function hasReferenceBreakdown(reference: any): reference is ReferenceBreakdownSnapshot {

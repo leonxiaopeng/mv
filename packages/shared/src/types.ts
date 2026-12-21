@@ -1,3 +1,4 @@
+import type {SoundEvent,NmtProject} from './sound.ts';
 export type Stage = 'plan' | 'keyframes' | 'storyboard' | 'production';
 export type InteractionType='question'|'choice'|'approval'|'revision_request'|'clarification';
 export interface AgentQuestion {
@@ -112,7 +113,7 @@ export interface VideoPlan {
   openQuestions?:string[];
 }
 export type AnyPlan = VideoPlan | CreativePlan;
-export interface VideoTask {id:string;stage:Stage;sceneId?:string;targetSceneId?:string;focusScene?:VideoScene;skillId?:string;brief:string;assets:string[];approvedPlan?:AnyPlan;approvedStoryboard?:Storyboard;script?:PlanScript|null;feedback:{stage:Stage;text:string;at:string;sceneId?:string|null;visualNotes?:string;assets?:string[]}[];model?:string;assetManifest?:AssetManifest;skillManifest?:SkillManifest;preset?:ProductionPreset;planTemplate?:string}
+export interface VideoTask {renderTarget?:'nmt'|'native';id:string;stage:Stage;sceneId?:string;targetSceneId?:string;focusScene?:VideoScene;skillId?:string;brief:string;assets:string[];approvedPlan?:AnyPlan;approvedStoryboard?:Storyboard;script?:PlanScript|null;feedback:{stage:Stage;text:string;at:string;sceneId?:string|null;visualNotes?:string;assets?:string[]}[];model?:string;assetManifest?:AssetManifest;skillManifest?:SkillManifest;preset?:ProductionPreset;planTemplate?:string}
 export interface AgentResult {workDir:string;summary?:string;interaction?:Partial<AgentInteraction>;sessionId?:string}
 export interface ExecutionContext {cwd:string;prompt:string;signal:AbortSignal;onLog:(text:string)=>void;readDirs?:string[]}
 export interface AgentAdapter {id:string;check():Promise<unknown>;execute(task:VideoTask,context:ExecutionContext):Promise<AgentResult>}
@@ -121,7 +122,7 @@ export interface RenderManifest {artifact:Storyboard;cwd:string;jobId:string;has
 export interface RendererAdapter {id:string;check():Promise<unknown>;render(cwd:string,artifact:Storyboard,output:string,quality?:'pilot'|'preview'|'final'):Promise<void>;styleFrames?(video:string,firstSceneFrames:number,fps:number,outputDir:string):Promise<string[]>}
 export interface VideoEditorAdapter {id:string;forSkills:string[];check():Promise<unknown>;checkCompatibility(projectDir:string):Promise<{compatible:boolean;report:string}>;open(projectId:string,projectDir:string):Promise<{url:string;token:string}>;collectChanges(projectDir:string):Promise<{path:string;size:number}[]>;close(projectId:string):Promise<void>;renderPreview?(project:any):Promise<string>;verify?(projectId:string,token:string,project:any):unknown}
 export interface Artifact {path:string;type:string;sha256:string}
-export interface VideoProjectManifest {schemaVersion:1;artifacts:Artifact[];storyboard:Storyboard;workDir:string;stage:Stage;source?:{root:string;entry:string;componentModule?:string;componentExport?:string;compositionId:string};preview?:string;shotbook?:string;motionSources?:Record<string,string>;adapterId?:string}
+export interface VideoProjectManifest {nmt?:NmtProject;engine?:string;schemaVersion:1;artifacts:Artifact[];storyboard:Storyboard;workDir:string;stage:Stage;source?:{root:string;entry:string;componentModule?:string;componentExport?:string;compositionId:string};preview?:string;shotbook?:string;motionSources?:Record<string,string>;adapterId?:string}
 export interface ArtifactAdapter {id:string;check():Promise<unknown>;discover(workDir:string):Promise<Artifact[]>;normalize(artifacts:Artifact[],context:{workDir:string;stage:Stage}):Promise<VideoProjectManifest>;validate(manifest:VideoProjectManifest):Promise<VideoProjectManifest>;collect(workDir:string,stage:Stage):Promise<VideoProjectManifest>;verify(manifest:VideoProjectManifest):Promise<boolean>}
 
 // —— 素材 ——
@@ -244,6 +245,8 @@ export interface ProductionPreset {
   /** When set, creating a project with this preset requires an existing
    *  finished breakdown (拆片复刻) as the study reference. */
   requiresReference?:boolean;
+  /** Offer optional breakdown study context without requiring it. */
+  referenceMode?:boolean;
   styleLibrary?:string|null;
   guidance:string[];
 }

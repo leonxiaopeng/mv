@@ -1,0 +1,60 @@
+{
+  "schemaVersion": 1,
+  "tools": [
+    {
+      "id": "lumina-sfx",
+      "role": "physical",
+      "root": "~/.codex/skills/lumina-sfx",
+      "rootEnv": "LUMINA_SFX_ROOT",
+      "entry": "SKILL.md",
+      "source": "https://github.com/LuminaBench/lumina-sfx",
+      "purpose": "真实物体、材质、环境与实体接触声音；保留录音来源与许可",
+      "requiredFiles": [
+        "scripts/search.mjs",
+        "scripts/remix.mjs",
+        "catalog.json"
+      ]
+    },
+    {
+      "id": "shouzhuo-sfx",
+      "role": "motion",
+      "root": "~/.codex/skills/shouzhuo-sfx",
+      "rootEnv": "SHOUZHUO_SFX_ROOT",
+      "entry": "SKILL.md",
+      "source": "https://github.com/Shouzhuo03/Shouzhuo-SFX-skill",
+      "purpose": "从实际动画时间轴提取动作，以速度峰值、接触或落定帧对齐屏幕动效声音",
+      "requiredFiles": [
+        "scripts/render_sfx.py"
+      ]
+    },
+    {
+      "id": "earshot",
+      "role": "review",
+      "root": "~/.codex/skills/earshot",
+      "rootEnv": "EARSHOT_SKILL_ROOT",
+      "entry": "SKILL.md",
+      "command": "~/.local/share/mv-tools/earshot/.venv/bin/earshot",
+      "commandEnv": "EARSHOT_COMMAND",
+      "source": "https://github.com/Leonxlnx/earshot",
+      "purpose": "timeline --cues 检查同步，realness 检查真实感，critique/measure 检查混音；数字与模型意见必须附证据，听感交用户确认",
+      "requiredFiles": []
+    }
+  ],
+  "preferences": {
+    "physical": [
+      "lumina-sfx"
+    ],
+    "motion": [
+      "shouzhuo-sfx"
+    ],
+    "review": [
+      "earshot"
+    ]
+  },
+  "fallback": [
+    "reuse-local",
+    "use-alternative",
+    "omit-optional-sfx",
+    "report-unchecked"
+  ]
+}

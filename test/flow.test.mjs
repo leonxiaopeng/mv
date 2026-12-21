@@ -23,6 +23,8 @@ test('onetake 预设注册并声明 flow',()=>{
  assert.deepEqual(preset.flow,['plan','production']);
  assert.equal(preset.nativeEditor,'generic');
  assert.equal(presets['talkcraft-complete'].flow,undefined);
+ assert.deepEqual(assertPreset('chaipian-remake').flow,['plan','production']);
+ assert.equal(assertPreset('chaipian-remake').builtin,true);
 });
 
 import {mkdtemp,mkdir,readFile,writeFile,rm} from 'node:fs/promises';
@@ -50,7 +52,7 @@ async function setupOnetake(t){
  const renders=[];
  const renderer={check:async()=>{},render:async(cwd,a,output,quality)=>{renders.push({quality,engine:a.renderEngine,compPath:a.compPath});await writeFile(output,'test-only')}};
  const w=new Workflow({store,root,uploadsRoot:path.join(root,'uploads'),agents:{replacement:agent},skills:{onetake:skill},artifacts:{indexed:new IndexedArtifactAdapter()},renderer});
- const p=w.create({title:'onetake',brief:'做一个发布短片',preset:'onetake-complete',config:{plan:{agent:'replacement',skill:'onetake',artifact:'indexed'},storyboard:{agent:'replacement',skill:'onetake',artifact:'indexed'},production:{agent:'replacement',skill:'onetake',artifact:'indexed'}}});
+ const p=w.create({aspect:'16:9',title:'onetake',brief:'做一个发布短片',preset:'onetake-complete',config:{plan:{agent:'replacement',skill:'onetake',artifact:'indexed'},storyboard:{agent:'replacement',skill:'onetake',artifact:'indexed'},production:{agent:'replacement',skill:'onetake',artifact:'indexed'}}});
  return {w,store,p,renders,prompts,skillRoot};
 }
 test('onetake 预设：方案批准后直接进入整片制作，跳过关键帧与首镜',async t=>{
@@ -145,4 +147,24 @@ test('comp 产物审片意见转为整片 production 返修并更新意见状态
  const doneNote=x.review.notes.find(item=>item.id===note.id);
  assert.equal(doneNote.status,'待看');
  assert.ok(x.revisions.production);
+});
+
+test('画面比例在创建时校验且产物必须匹配',async t=>{
+ const {w,store,p}=await setupOnetake(t);
+ assert.throws(()=>w.create({title:'bad',brief:'b',preset:'onetake-complete',aspect:'16:9:1',config:p.config}),/无效画面比例/);
+ const created=w.create({title:'wide',brief:'b',preset:'onetake-complete',aspect:'16:9',config:p.config});
+ assert.equal(store.get(created.id).aspect,'16:9');
+});
+
+test('方案批准后不因素材策略弹窗阻断，直接进入制作并可正常出片',async t=>{
+ const {w,store,p}=await setupOnetake(t);
+ w.start(p.id);await w.tick();await w.tick();
+ const project=store.get(p.id);
+ project.assetManifest={schemaVersion:1,assets:[{id:'a_v',type:'video',relativePath:'clip.mp4'}]};
+ store.save(project);
+ w.approve(p.id,'plan',project.revisions.plan.hash);
+ assert.equal(store.next().stage,'production');
+ await w.tick();
+ const done=store.get(p.id);
+ assert.equal(done.status,'DELIVERY_REVIEW',done.error);
 });

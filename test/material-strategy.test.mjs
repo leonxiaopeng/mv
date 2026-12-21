@@ -53,23 +53,15 @@ test('只有待检索素材缺口时也会弹窗确认自动检索策略',()=>{
  assert.ok(result.options.some(option=>option.value==='keep'));
 });
 
-test('批准方案后流程停在平台弹窗，回答策略才继续关键帧并注入任务',async t=>{
+test('素材策略提示不再阻断方案批准后的流程（平台只提示不替 Skill 决定）',async t=>{
  const root=await mkdtemp(path.join(os.tmpdir(),'material-strategy-'));t.after(()=>rm(root,{recursive:true,force:true}));
  const store=new Store(root);t.after(()=>store.db.close());
  const seen=[];
- const agent={id:'replacement',check:async()=>{},execute:async(task,{cwd,prompt})=>{
-  seen.push({task,prompt});
+ const agent={id:'replacement',check:async()=>{},execute:async(task,{cwd})=>{
+  seen.push(task);
   if(task.stage==='keyframes'){
-   for(const scene of plan().scenes){
-    await mkdir(path.join(cwd,'design-keyframes',scene.id),{recursive:true});
-    await writeFile(path.join(cwd,'design-keyframes',scene.id,'01-入场.svg'),'<svg/>');
-   }
-   const foundRel='video-001/found/openverse/cover.png';
-   const foundFile=path.join(cwd,'public/assets',...foundRel.split('/'));
-   await mkdir(path.dirname(foundFile),{recursive:true});
-   await writeFile(foundFile,Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Z1f8AAAAASUVORK5CYII=','base64'));
-   await writeFile(path.join(cwd,'found-assets.json'),JSON.stringify([{relativePath:foundRel,title:'检索封面',provider:'openverse',url:'https://img.example.com/cover.png',query:'team',needId:'n1',license:{status:'pending_review',note:'CC0'}}]));
-   const storyboard={schemaVersion:1,fps:30,width:1080,height:1920,scenes:plan().scenes.map((scene,index)=>({id:scene.id,startFrame:index*60,durationFrames:60,narration:'示例',design:'演示',assets:index===0?['bg.png','video-001/found/openverse/cover.png']:['bg.png'],keyframes:[`design-keyframes/${scene.id}/01-入场.svg`],implementation:{engine:'remotion',componentId:`C${index}`}}))};
+   for(const scene of plan().scenes){await mkdir(path.join(cwd,'design-keyframes',scene.id),{recursive:true});await writeFile(path.join(cwd,'design-keyframes',scene.id,'01-入场.svg'),'<svg/>')}
+   const storyboard={schemaVersion:1,fps:30,width:1080,height:1920,scenes:plan().scenes.map((scene,index)=>({id:scene.id,startFrame:index*60,durationFrames:60,narration:'示例',design:'演示',assets:['bg.png'],keyframes:[`design-keyframes/${scene.id}/01-入场.svg`],implementation:{engine:'remotion',componentId:`C${index}`}}))};
    await writeFile(path.join(cwd,'storyboard.json'),JSON.stringify(storyboard));
    return {workDir:cwd};
   }
@@ -82,50 +74,18 @@ test('批准方案后流程停在平台弹窗，回答策略才继续关键帧�
  const renderer={check:async()=>{},render:async(cwd,a,output)=>{await mkdir(path.dirname(output),{recursive:true});await writeFile(output,'test-only')}};
  const w=new Workflow({store,root,uploadsRoot:path.join(root,'uploads'),agents:{replacement:agent},skills:{alternative:skill},artifacts:{indexed:new IndexedArtifactAdapter()},renderer});
  const config=Object.fromEntries(['plan','keyframes','storyboard','production'].map(stage=>[stage,{agent:'replacement',skill:'alternative',artifact:'indexed'}]));
- const created=w.create({title:'material',brief:'material',config});
+ const created=w.create({aspect:'9:16',title:'material',brief:'material',config});
  const project=store.get(created.id);
- const value=plan();
- project.sourceFolder='video-001';
- project.assetManifest=manifest();
- project.status='PLAN_REVIEW';
+ project.sourceFolder='video-001';project.assetManifest=manifest();project.status='PLAN_REVIEW';
  project.checkpoints={plan:{id:'plan',stage:'plan',title:'创作方案审核',status:'pending'}};
- project.revisions.plan={plan:value,hash:'plan-hash',cwd:path.join(root,created.id,'scenes','plan-fixture'),jobId:'plan-fixture'};
+ project.revisions.plan={plan:plan(),hash:'plan-hash',cwd:path.join(root,created.id,'scenes','plan-fixture'),jobId:'plan-fixture'};
  store.save(project);
  w.approve(created.id,'plan','plan-hash');
- let x=store.get(created.id);
- assert.equal(x.status,'WAITING_INPUT',x.error);
- assert.equal(x.revisions.keyframes,undefined);
- const pending=store.interactions(created.id).filter(item=>item.status==='pending');
- assert.equal(pending.length,1);
- assert.equal(pending[0].source,'platform');
- assert.equal(pending[0].platform,'material-strategy');
- assert.equal(pending[0].stage,'keyframes');
- const waiting=store.jobs(created.id).find(job=>job.id===pending[0].taskId);
- assert.equal(waiting.status,'waiting');
- assert.equal(seen.length,0);
- w.answerInteraction(created.id,pending[0].interactionId,pending[0].version,'explore');
- x=store.get(created.id);
- assert.equal(x.materialStrategy.mode,'explore');
- assert.match(x.materialStrategy.label,/全库探索素材/);
- assert.equal(store.interactions(created.id)[0].status,'answered');
- assert.equal(store.messages(created.id).at(-1).text,x.materialStrategy.label);
- const queued=store.next();
- assert.equal(queued.stage,'keyframes');
- assert.equal(queued.interactionAnswer.answer,'explore');
+ assert.equal(store.next().stage,'keyframes');
  await w.tick();
- x=store.get(created.id);
+ const x=store.get(created.id);
  assert.equal(x.status,'PRODUCTION',x.error);
- assert.ok(x.revisions.keyframes);
- assert.equal(seen.length,1);
- assert.equal(seen[0].task.materialStrategy.mode,'explore');
- assert.match(seen[0].prompt,/平台弹窗确认的素材策略/);
- assert.match(seen[0].prompt,/充分探索素材库/);
- assert.match(seen[0].prompt,/asset-finder\.mjs/);
- const found=x.assetManifest.assets.find(asset=>asset.relativePath==='video-001/found/openverse/cover.png');
- assert.ok(found);
- assert.equal(found.source.provider,'openverse');
- assert.ok(x.assets.some(asset=>asset.relativePath==='video-001/found/openverse/cover.png'&&asset.origin==='agent_found'));
- await readFile(path.join(w.root,'uploads','video-001/found/openverse/cover.png'));
+ assert.equal(store.interactions(created.id).some(item=>item.platform==='material-strategy'),false);
 });
 test('已补充内容的 need 不再算作待检索缺口',()=>{
  const value=plan();

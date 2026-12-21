@@ -1,0 +1,197 @@
+import path from 'node:path';
+import {createServer} from 'node:http';
+import {createReadStream} from 'node:fs';
+import {mkdir,readFile,writeFile,rename,rm,cp,stat} from 'node:fs/promises';
+import {createHash} from 'node:crypto';
+import {browserPath} from './engine.ts';
+import {safeFile,fileHash} from '../../server/src/artifacts/collector.ts';
+import {run} from '../../server/src/agents/process.ts';
+import {mimeForFile} from '../../../packages/shared/src/assets.ts';
+import type {NmtProject} from '../../../packages/shared/src/sound.ts';
+import {muxAudio} from '../../server/src/artifacts/audio-mix.ts';
+import {prepareSoundEvents} from '../../server/src/skills/sound-events.ts';
+
+export const NMT_RENDER_VERSION=1;
+export async function installHtmlClock(page:any){
+ await page.evaluateOnNewDocument(()=>{
+  const w=window as any;const NativeDate=Date;let state=1;w.__mvTime=0;
+  w.__mvClock=(t:number)=>{w.__mvTime=t;state=1};
+  class FixedDate extends NativeDate{constructor(...args:any[]){if(args.length)super(args[0]);else super(w.__mvTime*1000)}static now(){return w.__mvTime*1000}}
+  w.Date=FixedDate;Math.random=()=>{state=(Math.imul(state,1664525)+1013904223)>>>0;return state/4294967296};
+  w.setInterval=()=>{throw new Error('确定性 HTML 禁止 setInterval 驱动画面，请用 renderAt(t)')};
+ });
+}
+
+const digest=(value:any)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const quoted=(value:string)=>"'"+value.replace(/'/g,"'\\''")+"'";
+
+export async function serveHtmlProject(cwd:string){
+ const server=createServer(async(req,res)=>{
+  try{
+   const relative=decodeURIComponent(new URL(req.url!,'http://localhost').pathname.slice(1));
+   const file=await safeFile(cwd,relative);const size=(await stat(file)).size;
+   const range=/^bytes=(\d+)-(\d*)$/.exec(String(req.headers.range||''));
+   const headers={'Content-Type':mimeForFile(file),'Cache-Control':'no-store','Accept-Ranges':'bytes'};
+   if(range){
+    const start=Number(range[1]),end=Math.min(Number(range[2]||size-1),size-1);
+    if(start>end){res.writeHead(416);res.end();return}
+    res.writeHead(206,{...headers,'Content-Range':`bytes ${start}-${end}/${size}`,'Content-Length':end-start+1});
+    createReadStream(file,{start,end}).pipe(res);
+   }else{res.writeHead(200,{...headers,'Content-Length':size});createReadStream(file).pipe(res)}
+  }catch{res.writeHead(404);res.end('Not found')}
+ });
+ await new Promise<void>((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve)});
+ return {url:`http://127.0.0.1:${(server.address() as any).port}`,close:()=>new Promise<void>(resolve=>server.close(()=>resolve()))};
+}
+
+/** NMT-compatible protocol; no factory workflow or upstream project is copied. */
+export async function openHtmlPage(browser:any,url:string,width:number,height:number){
+ const page=await browser.newPage();await installHtmlClock(page);await page.setViewport({width,height,deviceScaleFactor:1});
+ const errors:string[]=[];page.on('pageerror',(e:any)=>errors.push(e.message));
+ await page.goto(url+'?render=1',{waitUntil:'networkidle0',timeout:30000});
+ await page.evaluate(async()=>{
+  const w=window as any;
+  if(typeof w.renderAt!=='function')throw new Error('HTML 缺少确定性 renderAt(t)');
+  if(!w.ready)throw new Error('HTML 缺少资源就绪 Promise ready');
+  await w.ready;await document.fonts.ready;
+  await Promise.all(Array.from(document.images).map(img=>img.decode()));
+ });
+ return {page,errors};
+}
+
+export async function seekHtmlPage(page:any,time:number){
+ await page.evaluate(async(t:number)=>{
+  const w=window as any;
+  // Arbitrary-time, repeatable rendering is the authored contract. Any CSS /
+  // WAAPI animation is explicitly paused and moved to the same clock.
+  w.__mvClock?.(t);await w.renderAt(t);
+  for(const animation of document.getAnimations()){animation.pause();animation.currentTime=t*1000}
+  await Promise.all(Array.from(document.querySelectorAll('video')).filter(v=>v.getClientRects().length).map(async(video:any)=>{
+   video.pause();if(video.frameReady)await video.frameReady;
+   if(video.seeking)await new Promise<void>((resolve,reject)=>{
+    const timer=setTimeout(()=>reject(new Error('视频帧解码超时')),10000);
+    video.addEventListener('seeked',()=>{clearTimeout(timer);resolve()},{once:true});
+   });
+  }));
+  // Commit layout, then let the compositor publish that exact state.
+  void document.documentElement.offsetHeight;
+  await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+ },time);
+}
+
+export async function buildHtmlPlayer(cwd:string,a:any){
+ await mkdir(path.join(cwd,'player'),{recursive:true});
+ const spec=JSON.stringify({nmt:a.nmt,fps:a.fps,width:a.width,height:a.height,scenes:a.scenes}).replace(/</g,'\\u003c');
+ await writeFile(path.join(cwd,'player/index.html'),`<!doctype html><meta charset="utf-8"><style>body{margin:0;background:#151820;color:white;font:14px sans-serif}#view{position:relative;overflow:hidden;width:100%;aspect-ratio:${a.width}/${a.height}}iframe{border:0;transform-origin:0 0;position:absolute}nav{display:flex;gap:8px;padding:8px}input{flex:1}</style><div id="view"><iframe id="picture" sandbox="allow-scripts allow-same-origin"></iframe></div><audio id="audio" src="audio.m4a" preload="metadata"></audio><nav><button id="play">播放</button><select id="scene"><option value="">整片</option></select><input id="seek" type="range" min="0" step="1"><output id="time"></output></nav><script>
+const spec=${spec};const picture=document.querySelector('#picture'),slider=document.querySelector('#seek'),select=document.querySelector('#scene');
+const audio=document.querySelector('#audio');function stop(){playing=false;audio.pause()}
+const total=spec.scenes.reduce((n,s)=>Math.max(n,s.startFrame+s.durationFrames),0);slider.max=total-1;let frame=0,playing=false,last=0,loaded='',pending=Promise.resolve();
+for(const s of spec.scenes){const o=document.createElement('option');o.value=s.id;o.textContent=s.id;select.append(o)}
+function limits(){const s=spec.scenes.find(s=>s.id===select.value);return s?[s.startFrame,s.startFrame+s.durationFrames]:[0,total]}
+async function draw(f){const s=spec.scenes.find(s=>f>=s.startFrame&&f<s.startFrame+s.durationFrames)||spec.scenes.at(-1);const segment=spec.nmt.scenes?.[s.id];const entry=segment?.entry||spec.nmt.entry;
+if(entry!==loaded){loaded=entry;await new Promise(resolve=>{picture.onload=resolve;picture.src='project/'+entry.split('/').map(encodeURIComponent).join('/')+'?render=1'});await picture.contentWindow.ready}
+const t=(segment&&segment.timeOrigin!=='global'?f-s.startFrame:f)/spec.fps;await picture.contentWindow.renderAt(t);await Promise.all([...picture.contentDocument.querySelectorAll('video')].map(async v=>{v.pause();if(v.frameReady)await v.frameReady}));for(const a of picture.contentDocument.getAnimations()){a.pause();a.currentTime=t*1000}
+slider.value=f;document.querySelector('#time').textContent=(f/spec.fps).toFixed(2)+'s';frame=f;}
+function seek(f){pending=pending.then(()=>draw(Math.max(0,Math.min(total-1,Math.round(f))))).catch(e=>{document.querySelector('#time').textContent=e.message});return pending}
+slider.oninput=()=>{stop();audio.currentTime=+slider.value/spec.fps;seek(+slider.value)};select.onchange=()=>{stop();audio.currentTime=limits()[0]/spec.fps;seek(limits()[0])};document.querySelector('#play').onclick=()=>{if(playing)stop();else{playing=true;last=performance.now();audio.currentTime=frame/spec.fps;audio.play().catch(()=>{})}};
+async function tick(now){if(playing&&now-last>=1000/spec.fps){const next=frame+Math.max(1,Math.floor((now-last)*spec.fps/1000));last=now;if(next>=limits()[1])stop();await seek(Math.min(next,limits()[1]-1))}requestAnimationFrame(tick)}
+window.addEventListener('message',e=>{if(e.source===parent&&e.data?.type==='seek'){stop();audio.currentTime=e.data.frame/spec.fps;seek(e.data.frame)}});new ResizeObserver(()=>{picture.width=spec.width;picture.height=spec.height;picture.style.transform='scale('+document.querySelector('#view').clientWidth/spec.width+')'}).observe(document.querySelector('#view'));seek(0);requestAnimationFrame(tick);
+</script>`);
+}
+
+async function inputHashes(cwd:string,files:string[]){
+ return Promise.all([...new Set(files)].sort().map(async file=>({file,sha256:await fileHash(await safeFile(cwd,file))})));
+}
+
+export async function renderHtml({cwd,artifact:a,output,quality='preview',sceneId,signal,onLog=()=>{},partial=false,forceSingleSample=false,onlyScenes}:{cwd:string;artifact:any;output:string;quality?:string;sceneId?:string;signal?:AbortSignal;onLog?:(s:string)=>void;partial?:boolean;forceSingleSample?:boolean;onlyScenes?:string[]}){
+ const spec:NmtProject=a.nmt;if(!spec?.entry)throw new Error('NMT 产物缺少 HTML 入口');
+ // 素材创作固定每帧只截图一次：忽略产物里的运动模糊多采样声明。
+ const samples=forceSingleSample?1:(spec.motionBlurSamples??1);
+ if(!Number.isInteger(samples)||samples<1||samples>8)throw new Error('motionBlurSamples 必须为 1–8，默认 1');
+ const only=Array.isArray(onlyScenes)?new Set(onlyScenes):null;
+ const scenes=(sceneId?a.scenes.filter((s:any)=>s.id===sceneId):quality==='pilot'?a.scenes.slice(0,1):a.scenes).filter((s:any)=>!only||only.has(s.id));
+ if(!scenes.length)throw new Error('没有可渲染片段');
+ const root=path.join(cwd,'.runtime/nmt');await mkdir(root,{recursive:true});await mkdir(path.dirname(output),{recursive:true});
+ await buildHtmlPlayer(cwd,a);
+ const server=await serveHtmlProject(cwd);
+ const {default:puppeteer}=await import('puppeteer-core');let browser:any;
+ const clips:string[]=[],actual:any[]=[],renderedScenes:string[]=[],reusedScenes:string[]=[],failed:Array<{sceneId:string;error:string}>=[],renderedSceneIds:string[]=[];let captures=0;
+ const started=Date.now();
+ try{
+  for(const scene of scenes){
+   if(signal?.aborted)throw new Error('用户取消');
+   try{
+     const segment=spec.scenes?.[scene.id];const entry=segment?.entry||spec.entry;
+     const local=Boolean(segment&&segment.timeOrigin!=='global');
+     const recordFile=path.join(root,digest({scene:scene.id,entry,quality})+'.json');
+     let prior:any;try{prior=JSON.parse(await readFile(recordFile,'utf8'))}catch{}
+     // Required declarations cover dependencies that aren't requested by the
+     // browser (e.g. data in workers); requested local assets are also tracked.
+     const files=[entry,...(spec.dependencies||[]),...(segment?.dependencies||[]),...(prior?.dependencies||[])];
+     const settings={version:NMT_RENDER_VERSION,entry,local,offset:local?0:scene.startFrame,frames:scene.durationFrames,fps:a.fps,width:a.width,height:a.height,quality,samples};
+     let key=digest({settings,files:await inputHashes(cwd,files)});
+     let clip=path.join(root,key+'.mp4');
+     if(prior?.key===key&&prior.clipSha===await fileHash(clip).catch(()=>null)){
+      clips.push(clip);actual.push(...(prior.events||[]).map((e:any)=>({...e,sceneId:scene.id,frame:scene.startFrame+e.localFrame})));reusedScenes.push(scene.id);renderedSceneIds.push(scene.id);onLog(`[NMT 缓存] ${scene.id}\n`);continue;
+     }
+     if(!browser)browser=await puppeteer.launch({executablePath:browserPath(),headless:true,pipe:true,args:['--force-color-profile=srgb','--hide-scrollbars','--disable-background-timer-throttling']});
+     const dependencies=new Set(files);const page=await browser.newPage();await installHtmlClock(page);
+     await page.setViewport({width:a.width,height:a.height,deviceScaleFactor:1});
+     const errors:string[]=[];page.on('pageerror',(e:any)=>errors.push(e.message));
+     await page.setRequestInterception(true);
+     page.on('request',(request:any)=>{
+      const url=new URL(request.url());
+      if(url.origin===server.url){dependencies.add(decodeURIComponent(url.pathname.slice(1)));void request.continue()}
+      else if(['data:','blob:','about:'].includes(url.protocol))void request.continue();
+      else{errors.push('导出禁止未固定的外部资源：'+url.origin);void request.abort()}
+     });
+     await page.goto(server.url+'/'+entry.split('/').map(encodeURIComponent).join('/')+'?render=1',{waitUntil:'networkidle0'});
+     await page.evaluate(async()=>{const w=window as any;if(!w.ready||typeof w.renderAt!=='function')throw new Error('HTML 必须提供 ready 和 renderAt(t)');await w.ready;await document.fonts.ready;await Promise.all(Array.from(document.images).map(img=>img.decode()))});
+     const events=await page.evaluate(()=>Array.isArray((window as any).CUES)?(window as any).CUES:[]);
+     const normalized=events.map((e:any)=>({...e,sceneId:scene.id,localFrame:Number.isInteger(e.localFrame)?e.localFrame:Math.round(Number(e.t??e.time)*a.fps)-(local?0:scene.startFrame)})).filter((e:any)=>e.localFrame>=0&&e.localFrame<scene.durationFrames);
+     actual.push(...normalized.map((e:any)=>({...e,frame:scene.startFrame+e.localFrame})));
+     const frames=path.join(root,'frames-'+digest(scene.id));await rm(frames,{recursive:true,force:true});await mkdir(frames);
+     try{
+      const count=scene.durationFrames*samples;
+      for(let index=0;index<count;index++){
+       if(signal?.aborted)throw new Error('用户取消');
+       const frame=Math.floor(index/samples),sub=index%samples;
+       const t=((local?0:scene.startFrame)+frame+(samples===1?0:(sub+.5)/samples))/a.fps;
+       await seekHtmlPage(page,t);
+       if(errors.length)throw new Error(errors.join('；'));
+       await page.screenshot({type:'png',path:path.join(frames,String(index).padStart(6,'0')+'.png')});captures++;
+       if(index%samples===samples-1)onLog(`[NMT] ${scene.id} ${frame+1}/${scene.durationFrames} 帧\n`);
+      }
+      // Include resources discovered lazily by seek/renderAt in the final key.
+      key=digest({settings,files:await inputHashes(cwd,[...dependencies])});clip=path.join(root,key+'.mp4');
+      const tmp=clip+'.partial.mp4';
+      const args=['-y','-v','error','-framerate',String(a.fps*samples),'-i',path.join(frames,'%06d.png')];
+      if(samples>1)args.push('-vf',`tmix=frames=${samples},select=eq(mod(n\\,${samples})\\,${samples-1}),setpts=N/(${a.fps}*TB)`);
+      args.push('-r',String(a.fps),'-frames:v',String(scene.durationFrames),'-an','-c:v','libx264','-preset','fast','-crf',quality==='final'?'18':'25','-pix_fmt','yuv420p',tmp);
+      await run('ffmpeg',args,{cwd,signal,timeout:120000});await rename(tmp,clip);
+      await writeFile(recordFile,JSON.stringify({key,clipSha:await fileHash(clip),dependencies:[...dependencies],events:normalized}));
+     }finally{await page.close();await rm(frames,{recursive:true,force:true})}
+
+   clips.push(clip);renderedScenes.push(scene.id);renderedSceneIds.push(scene.id);
+   }catch(sceneError:any){
+    if(signal?.aborted)throw sceneError;
+    if(!partial){failed.push({sceneId:scene.id,error:String(sceneError?.message||sceneError)});throw sceneError;}
+    failed.push({sceneId:scene.id,error:String(sceneError?.message||sceneError)});onLog(`[NMT] 镜头 ${scene.id} 渲染失败：${sceneError?.message||sceneError}\n`);
+   }
+  }
+  if(!clips.length&&failed.length)throw Object.assign(new Error(`所有镜头渲染失败：${failed.map(f=>`${f.sceneId} ${f.error}`).join('；')}`),{failedScenes:failed.map(f=>f.sceneId),renderErrors:failed});
+ }finally{if(browser)await browser.close();await server.close()}
+ const concat=path.join(root,'concat-'+digest(clips)+'.txt');await writeFile(concat,clips.map(clip=>'file '+quoted(clip)).join('\n'));
+ const silent=path.join(root,'silent-'+digest(clips)+'.mp4');
+ await run('ffmpeg',['-y','-v','error','-f','concat','-safe','0','-i',concat,'-c','copy',silent],{cwd,signal,timeout:120000});
+ const sound=await prepareSoundEvents(cwd,a,{actual,changedSceneIds:scenes.map((s:any)=>s.id)});
+ const tracks=[...(spec.audioTracks||[]),...sound.events.filter(e=>e.status==='resolved'&&e.file&&Number.isInteger(e.frame)).map(e=>({file:e.file!,startFrame:e.frame-(e.anchorOffsetFrames||0),durationFrames:e.durationFrames,gainDb:e.gainDb,sourceOffsetSeconds:e.sourceOffsetSeconds,kind:'sfx' as const}))];
+ const renderedScenesList=scenes.filter((s:any)=>renderedSceneIds.includes(s.id));
+ const mixed=await muxAudio(cwd,silent,output,tracks,{fps:a.fps,startFrame:renderedScenesList[0]?.startFrame||0,durationFrames:renderedScenesList.reduce((n:number,s:any)=>n+s.durationFrames,0),signal});
+ if(!sceneId)await rm(path.join(cwd,'player/audio.m4a'),{force:true});
+ if(!sceneId&&tracks.length){
+  await run('ffmpeg',['-y','-v','error','-i',output,'-vn','-c:a','copy',path.join(cwd,'player/audio.m4a')],{cwd,signal,timeout:30000}).catch(()=>{});
+ }
+ const result={engine:'nmt',soundEvents:sound.events,captures,renderedScenes,reusedScenes,durationMs:Date.now()-started,warnings:[...sound.warnings,...mixed.warnings],...(failed.length?{partial:true,failedScenes:failed.map(f=>f.sceneId),renderErrors:failed}:{})};
+ await writeFile(path.join(root,'last-render.json'),JSON.stringify(result,null,2));return result;
+}

@@ -1,7 +1,9 @@
 import {access,readFile} from 'node:fs/promises';
 import path from 'node:path';
 import {existsSync} from 'node:fs';
-import {home,NativeSkillAdapter,toolInstalled,type NativeSkillSpec} from './native.ts';
+import {NativeSkillAdapter,browserExecutable,type NativeSkillSpec} from './native.ts';
+import {spawnSync} from 'node:child_process';
+import {skillCandidateDirs,toolModulePaths} from '../runtime/paths.ts';
 import {ShotcraftWorkbenchAdapter} from '../editors/shotcraft.ts';
 import {createRequire} from 'node:module';
 import type {MotionRecipe,SkillRuntimeInfo} from '../../../../packages/shared/src/types.ts';
@@ -38,7 +40,7 @@ async function shotcraftRecipes(root:string):Promise<MotionRecipe[]>{
 // the Skill or in the controller. The CLI resolves it from a temp dir through
 // this absolute path, so agents never need to install puppeteer themselves.
 function captureModule(root:string):string|null{
- for(const base of [path.join(root,'package.json'),path.join(process.cwd(),'package.json'),import.meta.url]){
+ for(const base of [path.join(root,'package.json'),path.join(process.cwd(),'package.json'),...toolModulePaths().map(dir=>path.join(dir,'package.json')),import.meta.url]){
   try{return createRequire(base).resolve('puppeteer-core')}catch{}
  }
  return null;
@@ -50,7 +52,7 @@ function captureModule(root:string):string|null{
 export const shotcraftSpec:NativeSkillSpec={
   id:'video-shotcraft',
   env:'SHOTCRAFT_PATH',
-  candidates:[home('.agents/skills/video-shotcraft'),home('.claude/skills/video-shotcraft')],
+  candidates:skillCandidateDirs('video-shotcraft'),
   required:['SKILL.md','references/pipeline.md','references/guided-free-creation.md','template/TEMPLATE.md','references/shots'],
   optional:{'截图工具':'playwright-core'}, // informational; the bundled capture script needs the browser only
   soundSources:['assets/scripts/sfx-source.py'],
@@ -65,10 +67,6 @@ export const shotcraftSpec:NativeSkillSpec={
   resources:['references/pipeline.md','references/guided-free-creation.md','references/aesthetic-rules.md','references/final-review.md','references/sound-design.md','references/sfx-sourcing.md','references/music-beat-sync.md','references/workbench.md','template/TEMPLATE.md'],
   motionRecipes:shotcraftRecipes,
   detail:'以镜头配方卡、真实页面截图流程、Ink Press 模板与声音设计为能力；没有平台可接入的原生编辑器。',
-  intro:`这是 video-shotcraft（电影感产品视频）：从真实页面截图、镜头卡和 Ink Press 模板出发，用 Remotion 制作整片或单镜头。
-请按 Skill 自身文档（references/pipeline.md 或 template/TEMPLATE.md）选择合适工作方式推进到完整分镜与首镜实现。若 Skill 规则要求用户确认关键选择且现有材料无法推导，或遇到必须由用户拍板的歧义，请使用平台统一交互协议向用户提问并等待回答（问题与选项基于当前项目真实页面/素材），不要自行假设用户已确认；平台方案/分镜/成片审批由工作台审核按钮负责。
-页面截图工具：如果当前环境有 puppeteer，可以启动本地 dev server 并按 references/pipeline.md 阶段 4 采集整页截图、元素切片和 layout.json；如果没有，不要安装，改用用户素材文件夹里的真实截图或录屏，并在摘要说明哪些功能镜头因此改用已有素材。
-模板模式会自带一套演示截图与音效：只把它们当结构参考，不得把模板的演示产品画面冒充用户素材；需要替换的截图缺失时明确说明。`,
 };
 
 export class ShotcraftAdapter extends NativeSkillAdapter{
@@ -120,7 +118,7 @@ export class ShotcraftAdapter extends NativeSkillAdapter{
   async runtime():Promise<SkillRuntimeInfo>{
     const root=await this.locate();
     this.workbench||=new ShotcraftWorkbenchAdapter({root});
-    const sfx=toolInstalled('python3',[]);
+    const sfx=spawnSync('python3',['--version'],{timeout:3000}).status===0;
     return {
       workbenchLabel:'Shotcraft 动效工作台',
       openWorkbench:(cwd:string)=>this.workbench!.open(cwd),
@@ -153,4 +151,4 @@ export class ShotcraftAdapter extends NativeSkillAdapter{
   }
   async readDirs(){return [await this.locate()]}
 }
-export const browserExecutable=()=>[process.env.CHROME_PATH,process.env.REMOTION_CHROME_EXECUTABLE,process.env.ASSET_CAPTURE_CHROME,'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome','/Applications/Chromium.app/Contents/MacOS/Chromium'].find(file=>file&&existsSync(file))||null;
+export {browserExecutable};

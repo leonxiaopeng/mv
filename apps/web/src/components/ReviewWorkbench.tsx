@@ -1,6 +1,6 @@
 import React,{useEffect,useRef,useState} from 'react';
 import {api} from '../api/client';
-import {TOOLS,SPEEDS,REVIEW_AGENT_NAMES,clamp,fmt,paintShape,pipelineText as pipelineTextFor,versionLabel,shotStatusFor,fileName,mediaUrl} from './review/shared';
+import {TOOLS,SPEEDS,agentLabel,projectAgents,clamp,fmt,paintShape,pipelineText as pipelineTextFor,versionLabel,shotStatusFor,fileName,mediaUrl} from './review/shared';
 import type {ReviewTool as Tool,ReviewShape as Shape} from './review/shared';
 import {MotionPicker,AssetPicker,NoteComposer} from './review/NotePickers';
 import {NotesPanel} from './review/NotesPanel';
@@ -11,6 +11,7 @@ export function ReviewWorkbench({project,revision,stage,stageLabel,action,histor
  history?:any[];viewJobId?:string;onSelectRevision?:(id:string)=>void;viewingOld?:boolean;
  approveLabel:string;canApprove:boolean;onApprove:()=>void;locked:boolean;warnings?:string[];stageLabel?:string}){
  const fps=revision?.artifact?.fps||30;
+ const agents=projectAgents(project);
  const scenes=revision?.artifact?.scenes||[];
  const totalFrames=scenes.reduce((sum:number,scene:any)=>sum+scene.durationFrames,0);
  const duration=totalFrames/fps||1;
@@ -372,7 +373,7 @@ export function ReviewWorkbench({project,revision,stage,stageLabel,action,histor
    if(card)fallbackParts.push(`套用动效卡「${card.name||card.id}」`);
    if(selectedAssets.length)fallbackParts.push(`使用素材：${selectedAssets.map((asset:any)=>asset.name||fileName(asset.relativePath)).join('、')}`);
    const text=noteText.trim()||fallbackParts.join('；');
-   const assignedAgent=['codex','claude'].includes(assignee)?assignee:'manual';
+   const assignedAgent=agents.includes(assignee)?assignee:'manual';
    const ok=await action('review/notes',{stage,sceneId:scene.id,text,timeSeconds:time,frame:Math.round(time*fps),markedImage,frameImage,shapes:strokes,scope:globalScope?'global':'shot',assignee:assignedAgent,dispatch:assignedAgent!=='manual',motionCard:card?{skill:motionLibrary?.skill||card.skill||'',id:card.id,name:card.name}:null,assets:selectedAssets.map((asset:any)=>({relativePath:asset.relativePath,role:asset.role,startSeconds:asset.startSeconds,endSeconds:asset.endSeconds}))});
    if(!ok)throw Error('发送审片意见失败');
    setNoteText('');setStrokes([]);setDrawing(null);setNoteCard(null);setPickerOpen(false);setPickerCard(null);
@@ -380,7 +381,7 @@ export function ReviewWorkbench({project,revision,stage,stageLabel,action,histor
    const sentParts=[];
    if(card)sentParts.push(`动效卡「${card.name||card.id}」`);
    if(selectedAssets.length)sentParts.push(`${selectedAssets.length} 个素材`);
-   const assigneeLabel=REVIEW_AGENT_NAMES[assignedAgent];
+   const assigneeLabel=assignedAgent==='manual'?'':agentLabel(assignedAgent);
    toast(sentParts.length?`已发送${sentParts.join(' + ')}${assigneeLabel?` · 交给 ${assigneeLabel}`:''}`:'已发送审片意见'+(assigneeLabel?` · 交给 ${assigneeLabel}`:''));
   }catch(e:any){toast(e.message)}finally{setBusy(false)}
  };
@@ -388,7 +389,7 @@ export function ReviewWorkbench({project,revision,stage,stageLabel,action,histor
   await runAction(`review/notes/${note.id}/respond`,{action:actionName,text},actionName==='approve'?`${note.id} 已通过`:'已标记再改');
   if(actionName==='reopen'){setReopenTarget(null);setReopenText('')}
  };
- const dispatchNote=async(note:any,agent:string='codex')=>{await runAction(`review/notes/${note.id}/dispatch`,{agent},`${note.id} 已交给 ${REVIEW_AGENT_NAMES[agent]||agent}`)};
+ const dispatchNote=async(note:any,agent:string=agents[0]||'')=>{if(!agent)return;await runAction(`review/notes/${note.id}/dispatch`,{agent},`${note.id} 已交给 ${agentLabel(agent)}`)};
  const approveShot=async()=>{await runAction(`review/shots/${scene.id}/status`,{stage,status:'通过'},`镜头 ${scene.id} 已通过`)};
  const startReopen=(target:{kind:'shot'|'note';id:string})=>{pause();setReopenTarget(target);setReopenText('');requestAnimationFrame(()=>reopenInputRef.current?.focus())};
  const submitReopen=async()=>{
@@ -396,7 +397,7 @@ export function ReviewWorkbench({project,revision,stage,stageLabel,action,histor
   if(!reopenTarget)return;
   const ok=reopenTarget.kind==='note'
    ?await runAction(`review/notes/${reopenTarget.id}/respond`,{action:'reopen',text,autoDispatch:true},'已补充再改要求')
-   :await runAction(`review/shots/${scene.id}/status`,{stage,status:'再改',text,timeSeconds:currentTime,frame:Math.round(currentTime*fps),assignee:['codex','claude'].includes(assignee)?assignee:'manual',autoDispatch:true},'已补充再改要求');
+   :await runAction(`review/shots/${scene.id}/status`,{stage,status:'再改',text,timeSeconds:currentTime,frame:Math.round(currentTime*fps),assignee:agents.includes(assignee)?assignee:'manual',autoDispatch:true},'已补充再改要求');
   if(ok){setReopenTarget(null);setReopenText('')}
  };
  const jumpToNote=(note:any)=>{
@@ -447,6 +448,7 @@ export function ReviewWorkbench({project,revision,stage,stageLabel,action,histor
  const lockedNow=locked||viewingOld;
 
  return <div className="nmt-review">
+  {revision.artifact?.nmt&&<a href={`/player/${project.id}/${revision.jobId}/index.html`} target="_blank" rel="noreferrer">打开 HTML 实时预览（整片 / 镜头定位 / 片段播放）</a>}
   <div className="nmt-top">
    <strong>审片台</strong>
    <span className="nmt-stage">{stageLabel||(stage==='storyboard'?'分镜与首镜样片':'成片审片')}</span>
@@ -506,7 +508,7 @@ export function ReviewWorkbench({project,revision,stage,stageLabel,action,histor
       {userAssets.length>0&&<button type="button" className={`nmt-asset-toggle ${noteAssets.length?'selected':''}`} disabled={lockedNow} aria-expanded={assetPickerOpen} title="从项目素材选择或拖入意见框，要求这一镜使用这些素材" onClick={()=>{if(assetPickerOpen)setAssetPickerOpen(false);else openAssetPicker()}}>▤ 素材<em>{noteAssets.length?`已选 ${noteAssets.length}`:userAssets.length}</em></button>}
       {motionLibrary&&motionCards.length>0&&<button type="button" className={`nmt-motion-toggle ${noteCard?'selected':''}`} disabled={lockedNow} aria-expanded={pickerOpen} title={motionLibrary.labels?.cardTitle||'从当前 Skill 选择动效卡'} onClick={()=>{if(pickerOpen)setPickerOpen(false);else openPicker()}}>✦ 动效卡<em>{noteCard?'已选':motionCards.length}</em></button>}
       <label className="nmt-global"><input type="checkbox" checked={globalScope} onChange={event=>setGlobalScope(event.target.checked)}/>全片同类都改</label>
-      <label className="nmt-assignee">交给 <select value={assignee} onChange={event=>{setAssignee(event.target.value);try{localStorage.setItem('studio-review-assignee',event.target.value)}catch{}}}><option value="manual">手动</option><option value="codex">Codex</option><option value="claude">Claude</option></select></label>
+      <label className="nmt-assignee">交给 <select value={agents.includes(assignee)?assignee:'manual'} onChange={event=>{setAssignee(event.target.value);try{localStorage.setItem('studio-review-assignee',event.target.value)}catch{}}}><option value="manual">手动</option>{agents.map(name=><option key={name} value={name}>{agentLabel(name)}</option>)}</select></label>
      </span>
     </div>
     {pickerOpen&&motionLibrary&&<MotionPicker motionLibrary={motionLibrary} motionCards={motionCards} filteredCards={filteredCards} cardCategories={cardCategories} cardQuery={cardQuery} setCardQuery={setCardQuery} cardCategory={cardCategory} setCardCategory={setCardCategory} pickerCard={pickerCard} setPickerCard={setPickerCard} sceneMotionRefs={sceneMotionRefs} cardThumb={cardThumb} cardPreview={cardPreview} lockedNow={lockedNow} onApply={applyCard} onClose={()=>setPickerOpen(false)}/>}
@@ -529,7 +531,7 @@ export function ReviewWorkbench({project,revision,stage,stageLabel,action,histor
     <ShotInfo scene={scene} sceneStart={sceneStart} sceneEnd={sceneEnd} shotStatus={shotStatus} statusLabel={statusLabel} scenePipeline={scenePipeline} isComp={isComp} motionCardName={motionCardName} sceneMotionRefs={sceneMotionRefs} entries={entries} selectedVersion={selectedVersion} currentVersionId={currentVersionId} lockedNow={lockedNow} busy={busy} project={project}
      onSelectVersion={versionId=>{setSelectedVersion(versionId);requestAnimationFrame(()=>{syncVisible();resizeCanvas()})}}
      onSwitchVersion={versionId=>{void switchVersion(versionId)}} onApproveShot={()=>{void approveShot()}} onStartReopen={()=>startReopen({kind:'shot',id:scene.id})}/>
-    <NotesPanel projectId={project.id} notes={visibleNotes} filter={filter} setFilter={setFilter} now={now} lockedNow={lockedNow} busy={busy} showReopenForm={showReopenForm} reopenText={reopenText} setReopenText={setReopenText} reopenInputRef={reopenInputRef}
+    <NotesPanel projectId={project.id} agents={agents} notes={visibleNotes} filter={filter} setFilter={setFilter} now={now} lockedNow={lockedNow} busy={busy} showReopenForm={showReopenForm} reopenText={reopenText} setReopenText={setReopenText} reopenInputRef={reopenInputRef}
      onSubmitReopen={()=>{void submitReopen()}} onCancelReopen={()=>{setReopenTarget(null);setReopenText('')}}
      onJump={jumpToNote} onRespond={(note,actionName)=>{void respondNote(note,actionName)}} onStartReopen={note=>startReopen({kind:'note',id:note.id})} onDispatch={(note,agent)=>{void dispatchNote(note,agent)}}/>
    </div>

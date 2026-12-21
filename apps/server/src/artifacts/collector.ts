@@ -44,10 +44,17 @@ export class IndexedArtifactAdapter {
  // renders it. An explicit `timeline`/`engine` field, a storyboard-only layout,
  // or a bare timeline.json (when no Remotion project is indexed) selects it;
  // an indexed Remotion project with nothing else stays native.
- const engine=index.engine||(index.timeline?'timeline':index.remotion?'native':index.comp?'comp':has('storyboard.json')?'timeline':'native');
+ const engine=index.engine||(index.timeline?'timeline':index.nmt?'nmt':index.remotion?'native':index.comp?'comp':has('storyboard.json')?'timeline':'native');
  const timelineIndex=engine==='timeline'?(typeof index.timeline==='string'?index.timeline:has('timeline.json')?'timeline.json':null):null;
  if(engine==='timeline'&&!timelineIndex)assert(has('storyboard.json'),'时间轴工程必须提供 storyboard.json');
  if(timelineIndex)await safeFile(workDir,timelineIndex);
+ let nmt:any=null;
+ if(engine==='nmt'){
+  assert(index.nmt&&typeof index.nmt.entry==='string','nmt 引擎必须索引 nmt.entry');
+  nmt=index.nmt;await safeFile(workDir,nmt.entry);
+  for(const file of nmt.dependencies||[])await safeFile(workDir,file);
+  for(const segment of Object.values(nmt.scenes||{}) as any[]){await safeFile(workDir,segment.entry);for(const file of segment.dependencies||[])await safeFile(workDir,file)}
+ }
  let comp:string|null=null,audio:string|null=null;
  if(engine==='comp'){
   assert(typeof index.comp==='string'&&index.comp.trim(),'comp 引擎必须在 studio-artifacts.json 写 comp 路径');
@@ -65,25 +72,38 @@ export class IndexedArtifactAdapter {
    // render would go before the platform renders from the native source. A
    // missing optional preview must not block collection when there is still a
    // buildable Remotion project or timeline to render.
-   if(!source&&engine!=='timeline'&&engine!=='comp')throw new Error('索引的 preview 文件不存在，且没有可渲染的 Remotion 工程或时间轴：'+preview);
+   if(!source&&engine!=='timeline'&&engine!=='comp'&&engine!=='nmt')throw new Error('索引的 preview 文件不存在，且没有可渲染的 Remotion 工程或时间轴：'+preview);
    preview=null;
   }
  }
- const shotbookRelative=typeof index.shotbook==='string'?index.shotbook:(typeof storyboard.shotbook==='string'?storyboard.shotbook:null);
- if(shotbookRelative)await safeFile(workDir,shotbookRelative);
- if(storyboard.shotbook&&!shotbookRelative)throw new Error('storyboard 指向的 SHOTBOOK 不存在：'+storyboard.shotbook);
- const motionSources:Record<string,string>={};
- if(index.motionSources!==undefined){
-  assert(index.motionSources&&typeof index.motionSources==='object'&&!Array.isArray(index.motionSources),'motionSources 必须是 卡片ID → 工程内源码相对路径 的映射');
-  for(const [cardId,value] of Object.entries(index.motionSources)){
-   const relative=String(value||'');
-   assert(relative.trim(),'motionSources 路径无效：'+cardId);
-   await safeFile(workDir,relative);
-   motionSources[cardId]=relative;
+ for(const [relative,type] of [[index.storyboard,'metadata'],[timelineIndex,'metadata'],[comp,'source'],[audio,'audio'],[preview,'video']] as const){
+  if(relative&&!has(relative)){
+   const file=await safeFile(workDir,relative);
+   artifacts.push({path:relative,type,sha256:await fileHash(file)});
   }
  }
- assert(preview||source||engine==='timeline'||engine==='comp','没有可播放预览、可构建的 Remotion 工程、时间轴或 comp 合成');
- return {schemaVersion:1,artifacts,storyboard,source,preview,timeline:timelineIndex,comp,audio,shotbook:shotbookRelative,motionSources,engine,workDir,stage};
+ const warnings:string[]=[];
+ const shotbookCandidate=typeof index.shotbook==='string'?index.shotbook:(typeof storyboard.shotbook==='string'?storyboard.shotbook:null);
+ let shotbookRelative:string|null=null;
+ if(shotbookCandidate){
+  try{await safeFile(workDir,shotbookCandidate);shotbookRelative=shotbookCandidate}
+  catch(error:any){warnings.push(`索引的 SHOTBOOK 文件不存在，已忽略该索引项：${shotbookCandidate}`)}
+ }
+ const motionSources:Record<string,string>={};
+ if(index.motionSources!==undefined&&index.motionSources&&typeof index.motionSources==='object'&&!Array.isArray(index.motionSources)){
+  for(const [cardId,value] of Object.entries(index.motionSources)){
+   const relative=String(value||'');
+   if(!relative.trim()){warnings.push('motionSources 路径为空：'+cardId);continue}
+   try{await safeFile(workDir,relative);motionSources[cardId]=relative}
+   catch(error:any){warnings.push(`motionSources 未找到工程内卡片源码，已保留声明：${cardId} → ${relative}`)}
+  }
+ }else if(index.motionSources!==undefined){warnings.push('motionSources 不是映射，已忽略')}
+ if(!preview&&!source&&engine!=='timeline'&&engine!=='comp'&&engine!=='nmt'){
+  // Nothing indexed that can render; report the missing contract without
+  // pretending a film exists.
+  throw new Error('没有可播放预览、可构建的 Remotion 工程、时间轴或 comp 合成');
+ }
+ return {schemaVersion:1,artifacts,storyboard,source,preview,timeline:timelineIndex,comp,audio,shotbook:shotbookRelative,motionSources,warnings,engine,nmt,workDir,stage};
  }
  async validate(manifest:any){validateArtifact(manifest.storyboard,manifest.engine==='timeline'?'storyboard':manifest.stage);for(const item of manifest.artifacts)await safeFile(manifest.workDir,item.path);return manifest}
  async collect(workDir:string,stage:string){return this.validate(await this.normalize(await this.discover(workDir),{workDir,stage}))}

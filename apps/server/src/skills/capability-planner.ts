@@ -21,12 +21,22 @@ async function readManifest(skill:any):Promise<SkillManifest>{
 export async function planCapabilities({presetId,skills,editors}:{presetId:PresetId|string;skills:Record<string,any>;editors?:Record<string,any>}):Promise<CapabilityReport>{
  const preset:PresetDefinition=assertPreset(presetId);
  const id=preset.id as PresetId;
- const skill=skills[preset.skillId];
+ const skill=preset.skillId?skills[preset.skillId]:null;
  const checks:CompatibilityCheck[]=[];
  const generatedAt=new Date().toISOString();
- if(!skill){return {presetId:id,skillId:preset.skillId,available:false,checks:[{id:'skill-registered',ok:false,detail:`未注册 Skill：${preset.skillId}`}],generatedAt}}
+ // 平台内置预设（素材创作）：不需要任何 Skill，只用 LLM 本身能力和平台能力；只检查本机工具。
+ if(preset.builtin){
+  try{
+   const {materialCapabilityCheck}=await import('../material/prompt.ts');
+   const result:any=await materialCapabilityCheck();
+   checks.push({id:'builtin',ok:true,detail:'平台内置流程（不需要外部 Skill）'});
+   for(const note of result.notes||[])checks.push({id:'optional:tool',ok:true,detail:note});
+   return {presetId:id,skillId:'',available:true,checks,generatedAt};
+  }catch(error:any){return {presetId:id,skillId:'',available:false,checks:[{id:'builtin',ok:false,detail:error.message}],generatedAt}}
+ }
+ if(!skill){return {presetId:id,skillId:preset.skillId||'',available:false,checks:[{id:'skill-registered',ok:false,detail:`未注册 Skill：${preset.skillId}`}],generatedAt}}
  let manifest:SkillManifest|undefined;
- try{manifest=await readManifest(skill)}catch(e:any){return {presetId:id,skillId:preset.skillId,available:false,checks:[{id:'skill-available',ok:false,detail:e.message}],generatedAt}}
+ try{manifest=await readManifest(skill)}catch(e:any){return {presetId:id,skillId:preset.skillId||'',available:false,checks:[{id:'skill-available',ok:false,detail:e.message}],generatedAt}}
  checks.push({id:'skill-available',ok:true,detail:`${manifest.name} ${manifest.version}`});
  for(const key of preset.requires){
   const capability=manifest.capabilities[key as keyof typeof manifest.capabilities];
@@ -41,7 +51,7 @@ export async function planCapabilities({presetId,skills,editors}:{presetId:Prese
  }
  let motionSkill:SkillManifest|null=null;
  if(preset.motionSkillId){
-  const secondary=skills[preset.motionSkillId];
+  const secondary=preset.motionSkillId?skills[preset.motionSkillId]:null;
   if(!secondary){checks.push({id:'motion-skill-registered',ok:false,detail:`未注册动效资源 Skill：${preset.motionSkillId}`})}
   else{
    try{
@@ -69,7 +79,7 @@ export async function planCapabilities({presetId,skills,editors}:{presetId:Prese
   }
  }
  const core=checks.filter(check=>!check.id.startsWith('optional:'));
- return {presetId:id,skillId:preset.skillId,available:core.every(check=>check.ok),checks,manifest,motionSkill,generatedAt};
+ return {presetId:id,skillId:preset.skillId||'',available:core.every(check=>check.ok),checks,manifest,motionSkill,generatedAt};
 }
 
 export type {CapabilityReport};

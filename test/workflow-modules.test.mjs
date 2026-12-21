@@ -69,6 +69,7 @@ test('sanitizeReviewShapes 过滤非法形状并裁剪坐标与数量',()=>{
 test('flowFor 对未知或缺失预设回退默认流程',()=>{
  assert.deepEqual(flowFor({preset:'unknown'}),['plan','keyframes','storyboard','production']);
  assert.deepEqual(flowFor({preset:'onetake-complete'}),['plan','production']);
+ assert.deepEqual(flowFor({preset:'chaipian-remake'}),['plan','production']);
 });
 
 

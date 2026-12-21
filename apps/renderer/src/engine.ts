@@ -1,10 +1,11 @@
 import path from 'node:path';
 import fs from 'node:fs';
 import {createHash} from 'node:crypto';
-import {createRequire} from 'node:module';
 import type {Timeline} from '../../../packages/shared/src/timeline.ts';
 import {mimeForFile} from '../../../packages/shared/src/assets.ts';
 import {chromiumOptions} from './chromium-options.ts';
+import {runtimeModules,runtimeRequire,browserPath} from '../../server/src/runtime/paths.ts';
+export {runtimeModules,runtimeRequire,browserPath};
 
 // One long-lived Remotion entry for every project. The bundle is built once and
 // reused; per-project data arrives as inputProps. Project folders therefore
@@ -14,21 +15,6 @@ const engineRoot=path.resolve(import.meta.dirname,'..');
 const repoRoot=path.resolve(engineRoot,'../..');
 export const engineEntry=path.join(engineRoot,'src','index.tsx');
 export const engineCompositionId='Video';
-
-const candidates=[
-  process.env.REMOTION_RUNTIME_PATH,
-  path.join(process.env.HOME||'', '.agents/skills/video-talkcraft/runtime/node_modules'),
-  path.join(repoRoot,'node_modules'),
-  path.join(process.env.HOME||'', '.codex/skills/video-talkcraft/runtime/node_modules'),
-].filter(Boolean) as string[];
-export const runtimeModules=candidates.find(directory=>fs.existsSync(path.join(directory,'remotion/package.json')))||candidates[0];
-export const runtimeRequire=createRequire(path.join(runtimeModules,'../package.json'));
-
-export function browserPath(){
- const paths=[process.env.CHROME_PATH,path.join(runtimeModules,'.remotion/chrome-headless-shell/158.0.8127.2-remotion-v3/mac-arm64/chrome-headless-shell-mac-arm64/chrome-headless-shell'),'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'];
- for(const candidate of paths.filter(Boolean))if(fs.existsSync(candidate))return candidate;
- throw new Error('未找到 Chromium，请设置 CHROME_PATH');
-}
 
 /** Stable fingerprint of the engine source: a cached bundle is reused only when
  *  the code that would be bundled is unchanged. */

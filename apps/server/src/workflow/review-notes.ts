@@ -2,7 +2,7 @@ import {mkdir,writeFile,readFile} from 'node:fs/promises';
 import path from 'node:path';
 import {existsSync,statSync,readdirSync,readFileSync,mkdirSync,writeFileSync,rmSync} from 'node:fs';
 import {relativeAssetPath} from '../../../../packages/shared/src/assets.ts';
-import {assert} from '../../../../packages/shared/src/contracts.ts';
+import {assert,aspectWarning} from '../../../../packages/shared/src/contracts.ts';
 import {resolveReviewMotionCard} from './motion-cards.ts';
 import {setState} from './transitions.ts';
 import {buildTimelineProject} from '../artifacts/timeline.ts';
@@ -126,8 +126,7 @@ export function dispatchReviewNote(ctx:any, id:string,noteId:string,agentId?:str
    const config=project.config[note.stage]||project.config.production||project.config.storyboard||{};
    const requested=typeof agentId==='string'&&agentId.trim()?agentId.trim():(isRegisteredAgent(ctx,note.assignee)?note.assignee:null)||defaultReviewAgent(ctx,config);
    const reviewAgentId=requested==='manual'?defaultReviewAgent(ctx,config):requested;
-   assert(reviewAgentId,'没有可用的审片返修执行器：请在执行器配置中注册 Agent 或设置 reviewAgent');
-   const agentLabel=reviewAgentLabel(reviewAgentId);
+   const agentLabel=reviewAgentLabel(reviewAgentId||'');
    assert(note.status!=='改中',`这条意见正在由 ${note.owner||agentLabel} 修改`);
    assert(!ctx.store.jobs(id).some((job:any)=>['queued','running'].includes(job.status)),`已有任务正在执行，请等待完成后再交给 ${agentLabel}`);
    const stage=note.stage,revision=project.revisions[stage];
@@ -294,6 +293,7 @@ export function reviewMutableFiles(_ctx:any, cwd:string){
    for(const entry of entries){
     if(skip.has(entry.name))continue;
     const child=relative?path.join(relative,entry.name):entry.name;
+    if(child==='skills_producer/context'||child==='ai_runtime')continue;
     if(entry.isDirectory()){walk(child);continue}
     if(!entry.isFile())continue;
     if(entry.name.includes('.bak-'))continue;
@@ -427,10 +427,13 @@ export async function setReviewVersion(ctx:any, id:string,sceneId:string,version
   if(manifest.engine==='timeline'||revision.artifact.timeline){
    const timelineProject=await buildTimelineProject({cwd,storyboard:artifact,assetManifest:project.assetManifest}).catch((error:any)=>{throw new Error('切换版本后时间轴编译失败：'+error.message)});
    artifact.timeline=timelineProject.timeline;artifact.renderEngine='timeline';artifact.timelineWarnings=timelineProject.warnings;artifact.placeholderScenes=timelineProject.placeholderScenes;
-  }else artifact.renderEngine='native';
+  }else if(manifest.engine==='nmt'){artifact.renderEngine='nmt';artifact.nmt=manifest.nmt}
+  else artifact.renderEngine='native';
   artifact.source=manifest.source;artifact.previewPath=manifest.preview;artifact.requireAudio=Boolean(artifact.narrationAsset);
   const skill=ctx.skills[config.skill];
   if(typeof skill?.validateOutput==='function')skill.validateOutput(artifact,stage);
+  const aspectNote=aspectWarning(project.aspect,artifact);
+  if(aspectNote)artifact.reviewWarnings=[...new Set([...(artifact.reviewWarnings||[]),aspectNote])];
   const newRevision={...revision,artifactManifest:manifest,artifact,hash:await ctx.fingerprint(cwd,artifact,manifest),previewStale:true,reviewRepair:{...(revision.reviewRepair||{}),sceneId,selectedVersionId:versionId,selectedAt:new Date().toISOString()}};
   project.revisions[stage]=newRevision;
   review.currentVersions[sceneId]=versionId;
@@ -467,6 +470,7 @@ export function reviewCodeFiles(_ctx:any, cwd:string,sceneId:string){
    for(const entry of entries){
     if(skip.has(entry.name))continue;
     const child=relative?path.join(relative,entry.name):entry.name;
+    if(child==='skills_producer/context'||child==='ai_runtime')continue;
     if(entry.isDirectory()){walk(child);if(out.length>=40)return;continue}
     if(!entry.isFile())continue;
     const ext=path.extname(entry.name).toLowerCase();

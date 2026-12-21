@@ -2,6 +2,8 @@ import {randomUUID} from 'node:crypto';
 import {mkdir,readdir,readFile,rename,rm,stat,writeFile} from 'node:fs/promises';
 import path from 'node:path';
 import {run as runProcess} from '../agents/process.ts';
+import {probeMedia} from '../assets/analyzer.ts';
+import {aspectFromSize} from '../../../../packages/shared/src/assets.ts';
 
 const VIDEO_EXTENSIONS=new Set(['.mp4','.mov','.webm','.mkv','.m4v']);
 const SUBTITLE_EXTENSIONS=new Set(['.srt']);
@@ -32,13 +34,21 @@ export class BreakdownService{
  agents:Record<string,any>;
  defaultAgent:string|null;
  runCommand:any;
+ probeVideo:any;
  running:Set<string>;
  records:Map<string,any>;
  writes:Map<string,Promise<void>>;
- constructor({root,skillRoot,agents={},defaultAgent=null,runCommand=runProcess}:{root:string;skillRoot:string;agents?:Record<string,any>;defaultAgent?:string|null;runCommand?:any}){
+ constructor({root,skillRoot,agents={},defaultAgent=null,runCommand=runProcess,probeVideo=probeMedia}:{root:string;skillRoot:string;agents?:Record<string,any>;defaultAgent?:string|null;runCommand?:any;probeVideo?:any}){
   this.root=root;this.skillRoot=skillRoot;this.agents=agents;
   this.defaultAgent=defaultAgent||process.env.BREAKDOWN_AGENT||(agents.codex?'codex':Object.keys(agents)[0]||null);
-  this.runCommand=runCommand;this.running=new Set();this.records=new Map();this.writes=new Map();
+  this.runCommand=runCommand;this.probeVideo=probeVideo;this.running=new Set();this.records=new Map();this.writes=new Map();
+ }
+ async probeVideoInfo(file:string){
+  try{
+   const probe=await this.probeVideo(file),width=Number(probe?.width),height=Number(probe?.height);
+   if(width>0&&height>0)return {width,height,aspect:aspectFromSize(width,height)};
+  }catch{}
+  return null;
  }
  dirFor(id:string){return path.join(this.root,id)}
  recordFile(id:string){return path.join(this.dirFor(id),'breakdown.json')}
@@ -62,7 +72,17 @@ export class BreakdownService{
  async read(id:string){
   if(!/^[\w-]{8,80}$/.test(String(id||'')))throw new Error('拆片记录 ID 无效');
   if(this.records.has(id))return this.records.get(id);
-  try{const record=JSON.parse(await readFile(this.recordFile(id),'utf8'));this.records.set(id,record);return record}
+  try{
+   const record=JSON.parse(await readFile(this.recordFile(id),'utf8'));
+   // Older records (uploaded before dimensions were captured on upload) get
+   // their real video size probed once so remake defaults can match them.
+   if(record.videoFile&&!record.videoInfo&&!record.videoInfoProbed&&!this.running.has(id)){
+    const info=await this.probeVideoInfo(path.join(this.dirFor(id),record.videoFile));
+    if(info)record.videoInfo=info;else record.videoInfoProbed=true;
+    await this.save(record).catch(()=>{});
+   }
+   this.records.set(id,record);return record;
+  }
   catch(e:any){if(e.code==='ENOENT')throw new Error('拆片记录不存在');throw e}
  }
  async list(){
@@ -70,7 +90,7 @@ export class BreakdownService{
   const records=[];
   for(const name of names){
    if(!/^[\w-]{8,80}$/.test(name))continue;
-   try{records.push(await this.read(name))}catch{}
+   try{const record=await this.read(name);records.push(record)}catch{}
   }
   return records.sort((a,b)=>String(b.createdAt).localeCompare(String(a.createdAt)));
  }
@@ -106,6 +126,8 @@ export class BreakdownService{
  async commitFile(record:any,kind:'video'|'subtitle',filename:string,originalName:string){
   if(kind==='video'){
    record.videoFile=filename;record.originalName=safeName(originalName);
+   const info=await this.probeVideoInfo(path.join(this.dirFor(record.id),filename));
+   if(info){record.videoInfo=info;delete record.videoInfoProbed}else{delete record.videoInfo;record.videoInfoProbed=true}
    record.stage='uploaded';record.status='原片已上传，可开始拆片';
    if(!record.subtitleFile)record.status=record.videoFile?'原片已上传，可开始拆片':'等待上传原片';
   }else{

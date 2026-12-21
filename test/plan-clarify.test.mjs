@@ -43,7 +43,7 @@ test('规划前澄清与方案生成同一轮：有问题先暂停弹窗，多�
    assert.equal(task.answeredInteractions.length,2);
    assert.deepEqual(task.answeredInteractions[1].answerLabels,['深蓝']);
    assert.ok(task.conversation.some(message=>message.role==='user'&&message.text==='深蓝'));
-   assert.match(prompt,/预创作阶段要求/);
+   assert.match(prompt,/平台阶段边界/);
    await writeFile(path.join(cwd,'creative-plan.json'),JSON.stringify(plan()));
    return {workDir:cwd,summary:'方案已生成'};
   }
@@ -56,8 +56,8 @@ test('规划前澄清与方案生成同一轮：有问题先暂停弹窗，多�
  assert.equal(first.stage,'plan');
  assert.equal(first.question,'请选择画面路线');
  const planJob=store.jobs(p.id).find(job=>job.stage==='plan');
- assert.match(calls[0].prompt,/规划前澄清/);
- assert.match(calls[0].prompt,/哪些问题需要问用户、问几个、用什么交互形式，由你结合实际判断/);
+ assert.match(calls[0].prompt,/统一交互协议/);
+ assert.match(calls[0].prompt,/creative-plan\.json/);
  assert.equal(calls.length,1,'规划与澄清应共享一次模型调用');
  await assert.rejects(()=>readFile(path.join(w.root,p.id,'scenes',planJob.id,'creative-plan.json'),'utf8'));
  w.answerInteraction(p.id,first.interactionId,first.version,'mixed');
@@ -87,7 +87,7 @@ test('Skill 无需提问时同一轮直接生成方案，不额外调用澄清',
  const calls=[];
  const {w,store,p}=await setup(t,async(task,{cwd,prompt})=>{
   calls.push({stage:task.stage,prompt});
-  if(task.stage==='plan'){assert.match(prompt,/规划前澄清 · 与方案生成同一轮/);await writeFile(path.join(cwd,'creative-plan.json'),JSON.stringify(plan()))}
+  if(task.stage==='plan'){assert.match(prompt,/统一交互协议/);await writeFile(path.join(cwd,'creative-plan.json'),JSON.stringify(plan()))}
   return {workDir:cwd};
  });
  w.start(p.id);await w.tick();await w.tick();

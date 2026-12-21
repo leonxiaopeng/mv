@@ -1,3 +1,4 @@
+import {prepareSoundTools} from '../skills/sound-tools.ts';
 import {randomUUID} from 'node:crypto';
 import {mkdir,cp,writeFile,readFile} from 'node:fs/promises';
 import path from 'node:path';
@@ -5,7 +6,7 @@ import {existsSync} from 'node:fs';
 import {fileHash} from '../artifacts/collector.ts';
 import {run} from '../agents/process.ts';
 import {relativeAssetPath} from '../../../../packages/shared/src/assets.ts';
-import {assert,hash} from '../../../../packages/shared/src/contracts.ts';
+import {assert,hash,aspectWarning} from '../../../../packages/shared/src/contracts.ts';
 import {isApproved} from './guards.ts';
 import {setState} from './transitions.ts';
 import {buildTimelineProject} from '../artifacts/timeline.ts';
@@ -13,7 +14,10 @@ import {ensureNativePublicAssets} from './native-public.ts';
 import {hasReferenceBreakdown,injectReferenceBreakdown,referenceBreakdownNote} from '../breakdown/reference.ts';
 import {injectStyleContext,styleLibraryNote} from '../styles/library.ts';
 import {compactMessages,_stylePromptMeta} from './agent-view.ts';
-import {outputDiscipline,workspaceGovernance} from './prompts.ts';
+import {workspaceGovernance} from './prompts.ts';
+import {sharedToolsNote,interactionProtocol} from '../skills/shared-tools.ts';
+import {stageContract} from '../skills/task-prompt.ts';
+import {presetGuidanceNote,isMaterialPreset} from '../skills/presets.ts';
 import {contextPath,ensureContextDir} from './context.ts';
 
 // Non-creative job stages. Each handler completes the job and returns; the
@@ -31,7 +35,10 @@ export async function runPreviewRefreshStage(ctx:any, project:any, job:any, proj
     assert(revision?.artifact,'对应版本不存在');
     await mkdir(path.join(cwd,'.studio-render'),{recursive:true});
     onLog(`[整片预览] 重新合成${stage==='storyboard'?'首镜':'整片'}预览…\n`);
-    await ctx.renderer.render(cwd,revision.artifact,path.join(cwd,'.studio-render/preview.mp4'),stage==='storyboard'?'pilot':'preview');
+    // A comp cache must describe the exact current render inputs.
+    if(revision.artifact.renderEngine==='comp')await ctx.artifacts[revision.artifactAdapterId||revision.artifactManifest.adapterId].verify(revision.artifactManifest);
+    const materialQa=isMaterialPreset(project.preset);
+    await ctx.renderer.render(cwd,revision.artifact,path.join(cwd,'.studio-render/preview.mp4'),materialQa?'final':(stage==='storyboard'?'pilot':'preview'),{manifest:revision.artifactManifest,onLog,signal:ctx.abort.signal,...(materialQa?{forceSingleSample:true}:{})});
     if(ctx.abort.signal.aborted)throw new Error('用户取消');
     await cp(path.join(cwd,'.studio-render/preview.mp4'),path.join(projectDir,'previews',revision.jobId+'.mp4'));
     project.revisions[stage]={...revision,previewStale:false,previewRefreshedAt:new Date().toISOString()};
@@ -53,9 +60,12 @@ export async function runWorkbenchPreviewStage(ctx:any, project:any, job:any, pr
     if(artifactManifest.engine==='timeline'){
      const timelineProject=await buildTimelineProject({cwd,storyboard:artifact,assetManifest:project.assetManifest}).catch((error:any)=>{throw new Error('原生工作台修改后时间轴编译失败：'+error.message)});
      artifact.timeline=timelineProject.timeline;artifact.renderEngine='timeline';artifact.timelineWarnings=timelineProject.warnings;artifact.placeholderScenes=timelineProject.placeholderScenes;
-    }else artifact.renderEngine='native';
+    }else if(artifactManifest.engine==='nmt'){artifact.renderEngine='nmt';artifact.nmt=artifactManifest.nmt}
+    else artifact.renderEngine='native';
     const skill=ctx.skills[config.skill];
     if(typeof skill?.validateOutput==='function')skill.validateOutput(artifact,'production');
+    const aspectNote=aspectWarning(project.aspect,artifact);
+    if(aspectNote)artifact.reviewWarnings=[...new Set([...(artifact.reviewWarnings||[]),aspectNote])];
     artifact.source=artifactManifest.source;artifact.previewPath=artifactManifest.preview;artifact.requireAudio=Boolean(artifact.narrationAsset);
     await mkdir(path.join(cwd,'.studio-render'),{recursive:true});
     onLog('[原生工作台] 检测到工程修改，重新收集产物并渲染整片预览…\n');
@@ -96,15 +106,18 @@ export async function runEditorPreviewStage(ctx:any, project:any, job:any, proje
     const rendered=await editor.renderPreview(draft.project);
     const info=JSON.parse(await run('ffprobe',['-v','error','-select_streams','v:0','-show_entries','stream=width,height,r_frame_rate','-of','json',rendered]));
     const stream=info.streams?.[0],base=project.revisions.production;
-    assert(base&&stream?.width===base.artifact.width&&stream?.height===base.artifact.height,'Workbench 预览画幅与项目不一致');
-    const [num,den]=stream.r_frame_rate.split('/').map(Number);
-    assert(Math.abs(num/den-base.artifact.fps)<.01,'Workbench 预览帧率与项目不一致');
+    assert(base&&stream,'Workbench 预览无法读取视频信息');
+    const workbenchWarnings:string[]=[];
+    if(stream.width!==base.artifact.width||stream.height!==base.artifact.height)workbenchWarnings.push(`Workbench 预览画幅 ${stream.width}×${stream.height} 与项目 ${base.artifact.width}×${base.artifact.height} 不一致`);
+    const [num,den]=String(stream.r_frame_rate||'0/1').split('/').map(Number);
+    if(Math.abs(num/den-base.artifact.fps)>=.01)workbenchWarnings.push(`Workbench 预览帧率 ${num}/${den} 与项目 ${base.artifact.fps} 不一致`);
     await mkdir(path.join(projectDir,'editor'),{recursive:true});
     const editorFile=path.join(projectDir,'editor',job.id+'.json'),preview=path.join(projectDir,'previews',job.id+'.mp4');
     await writeFile(editorFile,JSON.stringify(draft.project));await cp(rendered,preview);
     const videoHash=await fileHash(preview);
     project.revisionHistory||=[];project.revisionHistory.push({stage:'production',revision:base});
     project.revisions.production={...base,jobId:job.id,hash:hash({editor:draft.snapshotHash,video:videoHash}),editorPreview:true,editorFile,editorJsonHash:draft.snapshotHash,editorVideoHash:videoHash,createdAt:new Date().toISOString()};
+    if(workbenchWarnings.length)project.revisions.production.artifact={...base.artifact,reviewWarnings:[...new Set([...(base.artifact.reviewWarnings||[]),...workbenchWarnings])]};
     delete project.editorDraft;
     ctx.openCheckpoint(project,'delivery');
     setState(project,'DELIVERY_REVIEW',x=>ctx.store.save(x));
@@ -113,7 +126,7 @@ export async function runEditorPreviewStage(ctx:any, project:any, job:any, proje
 
 export async function runExportStage(ctx:any, project:any, job:any, projectDir:string, cwd:string, onLog:(text:string)=>void){
     const revision=ctx.requireCheckpoint(project,'delivery');
-    const engineLabel=revision.editorPreview?'Workbench 预览':revision.artifact?.timeline?'共享时间轴引擎':revision.artifact?.source?'原生 Remotion 工程':revision.artifact?.previewPath?'已有预览':'未知';
+    const engineLabel=revision.editorPreview?'Workbench 预览':revision.artifact?.nmt?'NMT HTML 引擎':revision.artifact?.timeline?'共享时间轴引擎':revision.artifact?.renderEngine==='comp'?'HTML 合成引擎':revision.artifact?.source?'原生 Remotion 工程':revision.artifact?.previewPath?'已有预览':'未知';
     onLog(`[高清导出] 开始导出：${engineLabel}（只做校验与渲染，不调用 AI）\n`);
     if(revision.editorPreview){
      onLog('[高清导出] 校验 Workbench 批准后产物哈希…\n');
@@ -124,7 +137,7 @@ export async function runExportStage(ctx:any, project:any, job:any, projectDir:s
      onLog('[高清导出] 校验批准后的工程与产物哈希…\n');
      assert(await ctx.fingerprint(revision.cwd,revision.artifact,revision.artifactManifest)===revision.hash,'批准后的文件发生变化，必须返修并重新审批');
      onLog(`[高清导出] 使用${engineLabel}渲染高清成片…\n`);
-     await ctx.renderer.render(revision.cwd,revision.artifact,path.join(cwd,'final.mp4'),'final');
+     await ctx.renderer.render(revision.cwd,revision.artifact,path.join(cwd,'final.mp4'),'final',{manifest:revision.artifactManifest,onLog,signal:ctx.abort.signal,...(isMaterialPreset(project.preset)?{forceSingleSample:true}:{})});
     }
     if(ctx.abort.signal.aborted)throw new Error('用户取消');
     project.outputJob=job.id;
@@ -154,32 +167,34 @@ export async function runConversationStage(ctx:any, project:any, job:any, projec
     const board=project.revisions.keyframes?.artifact||project.revisions.storyboard?.artifact;
     if(board)await writeFile(contextPath(cwd,'approved-storyboard.json'),JSON.stringify(board,null,2));
     if(currentScript&&!existsSync(path.join(cwd,'creative-script.json')))await writeFile(path.join(cwd,'creative-script.json'),JSON.stringify(currentScript,null,2));
-    const task:any={id:job.id,stage:'conversation',skillId:config.skill,brief:project.brief,model:config.model,script:currentScript,projectStatus:project.status,targetParagraph,targetInstruction,assets:(project.assets||[]).map(relativeAssetPath),styleReferences:(project.styleReferences||[]).map((reference:any)=>({name:reference.name,path:'public/assets/'+reference.relativePath})),conversation:promptMessages,interactionAnswer:job.interactionAnswer,sessionId:job.sessionId};
-    let skillPrompt='';
-    if(skill&&typeof skill.prepareTask==='function'){
-     try{skillPrompt=await skill.prepareTask(task)}
-     catch(error:any){onLog(`\n[对话] Skill 任务书生成失败（继续使用平台协作提示）：${error.message}\n`)}
-    }
-    const readDirs=typeof skill?.readDirs==='function'?await skill.readDirs():undefined;
-    const conversationGuidance=`\n【创作对话协作】结合所选 Skill「${config.skill||''}」的 SKILL.md 与专业规范，以及用户消息响应用户。
-工作目录包含 creative-script.json（当前动态创作脚本）、skills_producer/context/asset-manifest.json（平台真实素材分析，含视频关键帧路径），以及存在时的 creative-plan.json / skills_producer/context/approved-storyboard.json。用户不必逐项标注素材，请按 Skill 规则理解并匹配。
-1. 用户可能补充创作意图、调整画面文字/关键词、纠正素材匹配、优化表达或提问。能落实的修改必须主动写入工作目录的 creative-script.json，而不是只给建议或只回复文字。
-2. 按 Skill 规范维护脚本内容；平台适配字段至少保留按语义段落整理的口播与起止时间、对应镜头、各段使用的真实素材路径及片段和必要的画面表达信息，可保留 Skill 自定义字段。
-3. 已有录音或字幕的真实口播内容必须保留：paragraphs[].narration 与起止时间、sentences、text 保持原文和原时间，只调整素材匹配或必要备注；仅在完全没有已有录音时才可改写整理口播表达。
-4. 素材只引用 skills_producer/context/asset-manifest.json 或 public/assets 中真实存在的相对路径，可附片段起止秒与用途说明；缺素材写入脚本说明或问题，不伪造文件或素材 ID。
-5. 修改后写出合法 JSON 的 creative-script.json 并简短回复修改了哪些段落/字段。需要用户进一步决定时按统一交互协议提出交互请求。不要修改平台审批记录、数据库或控制代码；Skill 工作台由平台托管，不要自行启动/关闭或写入 Skill 目录。`;
-    const paragraphGuidance=targetParagraph?`\n【单段修改任务 · 只改这一段】用户要求只修改创作脚本 ${targetParagraph.label||('段落 '+targetParagraph.index+1)}${targetParagraph.sceneId?`（镜头 ${targetParagraph.sceneId}）`:''}：${JSON.stringify(targetInstruction)}。
-请先读取 creative-script.json 与 skills_producer/context/asset-manifest.json，只针对 paragraphs[${targetParagraph.index}] 调整用户要求的字段（画面提示词、关键词、补充说明、素材匹配、创作意图、本段待讨论问题等）；其他段落、sentences、text、全局 questions/notes、脚本来源与 Skill 扩展字段必须原样保留。已有录音或字幕时，该段 narration 与 startSeconds/endSeconds 不得改写，只优化视觉表达；确无录音时才可按指令调整该段口播表达。该段 materials 只能引用 asset-manifest.json 中真实存在的文件；如果要求更换素材，请从素材清单挑选最贴切的素材并在 note 写明用途；找不到合适素材时写入该段 questions，不要编造文件或素材 ID。你仍需写出合法的完整 creative-script.json（平台只会采纳目标段落，其他段落即使被你改动也会被还原），然后简短回复“已修改段落 ${targetParagraph.index+1}：……”说明具体改动。不要修改平台审批记录、数据库或控制代码。`:'';
-    const prompt=`${skillPrompt?skillPrompt+'\n':''}你正在与视频项目用户对话。项目：${project.title}。当前状态：${project.status}。创作要求：${project.brief}。历史对话：${JSON.stringify(promptMessages)}。请回复用户最新消息并主动完成脚本修改。\n${conversationGuidance}${referenceBreakdownNote(project.referenceBreakdown)}${styleLibraryNote(project.template?.style?_stylePromptMeta(project.template.style,conversationStyleContext):null)}${paragraphGuidance}${outputDiscipline}${workspaceGovernance}`;
-    const result=await agent.execute(task,{cwd,prompt,onLog,signal:ctx.abort.signal,readDirs});
+    if(!job.sessionId&&project.agentSession&&project.agentSession.agent===agent.id&&project.agentSession.skill===config.skill)job.sessionId=project.agentSession.sessionId;
+    const task:any={id:job.id,stage:'conversation',skillId:config.skill,renderTarget:project.template?.renderTarget||null,brief:project.brief,model:config.model,...(currentScript?{script:currentScript}:{}),projectStatus:project.status,...(targetParagraph?{targetParagraph,targetInstruction}:{}),assets:(project.assets||[]).map(relativeAssetPath),styleReferences:(project.styleReferences||[]).map((reference:any)=>({name:reference.name,path:'public/assets/'+reference.relativePath})),conversation:promptMessages,interactionAnswer:job.interactionAnswer,sessionId:job.sessionId};
+    const contextFile='skills_producer/context/task.json';
+    await writeFile(contextPath(cwd,'task.json'),JSON.stringify({...task,script:undefined,scriptFile:currentScript?'creative-script.json':null},null,2));
+    const promptTask={...task,contextFile};
+    const readDirs=[...await prepareSoundTools(cwd),...(typeof skill?.readDirs==='function'?await skill.readDirs():[])];
+    if(ctx.library)readDirs.push(ctx.library.root);
+    const paragraphGuidance=targetParagraph?`\n【单段修改任务】用户要求只修改创作脚本 ${targetParagraph.label||'段落 '+(targetParagraph.index+1)}：${targetInstruction}。只更新 paragraphs[${targetParagraph.index}]，保留真实口播原文及时间；平台只会采纳目标段落。`:'';
+    const common=`\n项目需求：${project.brief}。最新用户消息：${queuedUser.at(-1)?.text||''}。完整上下文：${contextFile}。按反馈更新 creative-script.json 或 creative-plan.json 及 Skill 原生产物。已有录音或字幕的真实口播内容及时间按原素材保留。\n${sharedToolsNote()}\n${interactionProtocol}${presetGuidanceNote(project.preset)}${referenceBreakdownNote(project.referenceBreakdown)}${styleLibraryNote(project.template?.style?_stylePromptMeta(project.template.style,conversationStyleContext):null)}${paragraphGuidance}${workspaceGovernance}`;
+    const freshPrompt=async()=>{
+     try{return ((typeof skill?.prepareTask==='function'?await skill.prepareTask(promptTask):'')||stageContract(task))+common}
+     catch(error:any){onLog(`\n[对话] Skill 入口获取失败：${error.message}\n`);return stageContract(task)+common}
+    };
+    const prompt=job.sessionId&&typeof skill?.prepareResumeTask==='function'
+     ? await skill.prepareResumeTask(promptTask)+common
+     : await freshPrompt();
+    const onSession=(sessionId:string)=>{if(job.sessionId===sessionId)return;job.sessionId=sessionId;ctx.store.job(job);project.agentSession={agent:agent.id,skill:(config.skill||''),sessionId,stage:'conversation',jobId:job.id,at:new Date().toISOString()};ctx.store.save(project)};
+    const result=await agent.execute(task,{cwd,prompt,onLog,signal:ctx.abort.signal,readDirs,onSession,fallbackPrompt:freshPrompt});
+    if(result?.sessionId){job.sessionId=result.sessionId;project.agentSession={agent:agent.id,skill:(config.skill||''),sessionId:result.sessionId,stage:'conversation',jobId:job.id,at:new Date().toISOString()};ctx.store.job(job);ctx.store.save(project)}
     for(const message of messages.filter((entry:any)=>entry.status==='queued'))ctx.store.updateMessage({...message,status:'delivered',taskId:job.id});
     const scriptChanged=await ctx.ingestStageScript(project,cwd,projectDir,onLog,{targetParagraph});
-    if(scriptChanged)await ctx.syncWorkspace(projectDir,project,onLog);
+    const planSync=await ctx.ingestStagePlan(project,cwd,projectDir,skill,onLog);
+    if(scriptChanged||planSync.changed)await ctx.syncWorkspace(projectDir,project,onLog);
     if(result?.interaction){ctx.pauseForInteraction(project,job,result.interaction,result.sessionId);return}
     ctx.store.message({id:randomUUID(),projectId:project.id,taskId:job.id,role:'agent',text:result?.summary||getLog()||'已收到消息',createdAt:new Date().toISOString()});
     // If a pending interaction (question) is still waiting, stay in WAITING_INPUT
     // instead of restoring the previous status; the user can still chat freely.
     const waiting=ctx.store.interactions(project.id).some((item:any)=>item.status==='pending');
-    project.status=waiting?'WAITING_INPUT':(job.previousStatus||project.status);ctx.store.save(project);
+    project.status=waiting?'WAITING_INPUT':(planSync.requiresReapproval?'PLAN_REVIEW':(job.previousStatus||project.status));ctx.store.save(project);
     job.status='completed';return;
 }

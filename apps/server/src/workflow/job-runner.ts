@@ -3,9 +3,9 @@ import path from 'node:path';
 import {contextPath} from './context.ts';
 import {reviewAgentLabel} from './agent-view.ts';
 import {cleanupJobTempDirs} from './cleanup.ts';
-import {auditWorkspace} from './hygiene.ts';
 import {runReviewRepairStage,runPreviewRefreshStage,runWorkbenchPreviewStage,runAnalysisStage,runEditorApplyStage,runEditorPreviewStage,runExportStage,runConversationStage} from './stage-handlers.ts';
 import {runCreativeStage} from './creative-stage.ts';
+import {runMaterialAudioReview} from '../material/audio-review.ts';
 
 // Job runner: claims the next queued job, owns the log/abort/busy lifecycle,
 // dispatches non-creative stages to stage-handlers and creative stages to
@@ -16,7 +16,7 @@ export async function runJob(ctx:any){
   ctx.busy=true;ctx.current=job;ctx.abort=new AbortController();
   let log='';const onLog=(text:string)=>{log=(log+text).slice(-30000);job.log=log;job.resumeCheckpoint={stage:job.stage,updatedAt:new Date().toISOString(),logTail:log.slice(-4000)};ctx.store.job(job)};
   try{
-   job.status='running';ctx.store.job(job);
+   job.status='running';job.startedAt=new Date().toISOString();ctx.store.job(job);
    const project=ctx.store.get(job.project);
    // One shared project workspace per project (projects/<id>), not a separate
    // snapshot per job. The uploaded folder remains untouched under data/uploads.
@@ -28,6 +28,7 @@ export async function runJob(ctx:any){
   await mkdir(contextPath(projectDir,'keyframes'),{recursive:true});
    await ctx.prepareAgentAssets(project,cwd);
    if(job.stage==='review-repair'){await runReviewRepairStage(ctx,project,job,projectDir,onLog);return;}
+   if(job.stage==='audio-review'){await runMaterialAudioReview({ctx,project,job,projectDir,cwd,onLog});return;}
    if(job.stage==='preview-refresh'){await runPreviewRefreshStage(ctx,project,job,projectDir,cwd,metaDir,onLog);return;}
    if(job.stage==='workbench-preview'){await runWorkbenchPreviewStage(ctx,project,job,projectDir,cwd,metaDir,onLog);return;}
    if(job.stage==='analysis'){await runAnalysisStage(ctx,project,job,projectDir,onLog);return;}
@@ -37,6 +38,11 @@ export async function runJob(ctx:any){
    if(job.stage==='conversation'){await runConversationStage(ctx,project,job,projectDir,cwd,onLog,()=>log);return;}
    if(await runCreativeStage(ctx,project,job,projectDir,cwd,metaDir,onLog)){ctx.store.save(project);job.status='completed';}
   }catch(e:any){
+   // Keep the Agent session for any failure so retry resumes instead of
+   // re-reading all Skill rules from scratch.
+   const failedSession=typeof e?.sessionId==='string'?e.sessionId:typeof job.sessionId==='string'?job.sessionId:null;
+   if(failedSession)job.resumeSessionId=failedSession;
+   if(e?.renderRetryable)job.renderRetryable=true;
    const project=ctx.store.get(job.project);
    if(job.stage==='review-repair'){
     const note=project.review?.notes?.find((item:any)=>item.id===job.noteId);
@@ -44,7 +50,7 @@ export async function runJob(ctx:any){
     project.status=job.previousStatus==='COMPLETED'?'DELIVERY_REVIEW':(job.previousStatus||'PRODUCTION');
     project.error=e.message;ctx.store.save(project);
     job.status=job.cancelRequested||ctx.abort?.signal.aborted?'cancelled':'failed';job.error=e.message;
-   }else if(job.stage==='preview-refresh'||job.stage==='workbench-preview'){
+   }else if(job.stage==='preview-refresh'||job.stage==='workbench-preview'||job.stage==='audio-review'){
     project.status=job.previousStatus||project.status;project.error=e.message;ctx.store.save(project);
     job.status=job.cancelRequested||ctx.abort?.signal.aborted?'cancelled':'failed';job.error=e.message;
    }else if(job.stage==='production'&&job.noteId){
@@ -70,8 +76,7 @@ export async function runJob(ctx:any){
      const detail=removed.filter(item=>item.bytes>0).map(item=>`${item.name} ${(item.bytes/1024/1024).toFixed(1)}MB`).join('、');
      log=(log+`\n[清理] 已清理运行临时目录：${detail}，释放 ${(freed/1024/1024).toFixed(1)}MB\n`).slice(-30000);
     }
-    const {unexpected}=await auditWorkspace(projectDir);
-    if(unexpected.length)log=(log+`\n[工作目录治理] 发现不在平台/Skill 允许清单的根目录条目：${unexpected.join('、')}。请按工作目录治理纪律改用平台约定路径，临时文件写入 .studio-tmp/。\n`).slice(-30000);
+
    }catch{}
    job.log=log;job.finishedAt=new Date().toISOString();ctx.store.job(job);ctx.current=null;ctx.busy=false;
    if(job.status!=='waiting'&&ctx.store.messages(job.project).some((message:any)=>message.role==='user'&&message.status==='queued')&&!ctx.store.jobs(job.project).some((entry:any)=>['queued','running'].includes(entry.status))){const current=ctx.store.get(job.project);ctx.enqueue(current,'conversation',{previousStatus:current.status})}

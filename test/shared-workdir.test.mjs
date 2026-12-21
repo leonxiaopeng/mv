@@ -36,7 +36,7 @@ async function setup(t){
  const renderer={check:async()=>{},render:async(cwd,a,output)=>{await mkdir(path.dirname(output),{recursive:true});await writeFile(output,'test-only')}};
  const w=new Workflow({store,root,uploadsRoot,agents:{replacement:agent},skills:{alternative:skill},artifacts:{indexed:new IndexedArtifactAdapter()},renderer,prepareWorkspace:async(cwd)=>{prepareCalls.push(cwd)}});
  const config=Object.fromEntries(['plan','keyframes','storyboard','production'].map(stage=>[stage,{agent:'replacement',skill:'alternative',artifact:'indexed'}]));
- const p=w.create({title:'shared',brief:'shared',sourceFolder:'video-001',assets:[{name:'voice.wav',relativePath:'video-001/audio/voice.wav',path:audio}],config});
+ const p=w.create({aspect:'9:16',title:'shared',brief:'shared',sourceFolder:'video-001',assets:[{name:'voice.wav',relativePath:'video-001/audio/voice.wav',path:audio}],config});
  return {w,store,p,dir,root,uploadsRoot,uploadDir,audio,assetCalls:calls,prepareCalls};
 }
 

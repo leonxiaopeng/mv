@@ -30,7 +30,7 @@ async function setup(t){
  const renderer={check:async()=>{},render:async(cwd,a,output)=>{await mkdir(path.dirname(output),{recursive:true});await writeFile(output,'test-only')}};
  const w=new Workflow({store,root,uploadsRoot:path.join(root,'uploads'),agents:{replacement:agent},skills:{alternative:skill},artifacts:{indexed:new IndexedArtifactAdapter()},renderer});
  const config=Object.fromEntries(['plan','keyframes','storyboard','production'].map(stage=>[stage,{agent:'replacement',skill:'alternative',artifact:'indexed'}]));
- const p=w.create({title:'need-supply',brief:'need-supply',config});
+ const p=w.create({aspect:'9:16',title:'need-supply',brief:'need-supply',config});
  return {w,store,p,seen};
 }
 
@@ -121,4 +121,25 @@ test('重新规划后的任务提示与工作目录包含用户补充的内容',
  const facts=JSON.parse(await readFile(path.join(planTask.cwd,'skills_producer/context/content-facts.json'),'utf8'));
  assert.equal(facts[0].text,'npm install -g foo');
  assert.deepEqual(facts[0].urls,['https://github.com/example/foo']);
+});
+
+test('批量补充多条需求只触发一次重新规划，并保留各自内容',async t=>{
+ const {w,store,p}=await setup(t);
+ const project=store.get(p.id);
+ const base=planWithNeed();
+ base.assets.needs.push({id:'n2',kind:'image',description:'产品截图',purpose:'s01 演示',scenes:['s01'],status:'to_generate'});
+ project.revisions.plan={plan:base,hash:'plan-hash',cwd:'',jobId:'plan-fixture'};
+ project.assetNeeds=base.assets.needs;
+ project.status='PLAN_REVIEW';
+ project.checkpoints={plan:{id:'plan',stage:'plan',title:'创作方案审核',status:'pending'}};
+ store.save(project);
+ const result=w.supplyNeed(p.id,{items:[{needId:'n1',text:'npm i -g foo'},{needId:'n2',urls:['https://example.com/shot.png'],note:'官网'}]});
+ const saved=store.get(p.id);
+ assert.equal(result.replanned,true);
+ assert.equal(saved.assetSupplies.length,2);
+ assert.equal(saved.assetNeeds.find(need=>need.id==='n1').status,'supplied');
+ assert.equal(saved.assetNeeds.find(need=>need.id==='n2').status,'supplied');
+ assert.equal(saved.assetNeeds.find(need=>need.id==='n2').supplied.note,'官网');
+ assert.equal(store.jobs(p.id).filter(job=>job.stage==='plan'&&job.status==='queued').length,1);
+ assert.match(saved.feedback.at(-1).text,/n1.*n2/);
 });

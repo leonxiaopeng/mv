@@ -28,7 +28,7 @@ async function setup(t){
  const renderer={check:async()=>{},render:async(cwd,a,output)=>{await mkdir(path.dirname(output),{recursive:true});await writeFile(output,'test-only')}};
  const w=new Workflow({store,root,uploadsRoot:uploads,agents:{replacement:agent},skills:{alternative:skill},artifacts:{indexed:new IndexedArtifactAdapter()},renderer});
  const config=Object.fromEntries(['plan','keyframes','storyboard','production'].map(stage=>[stage,{agent:'replacement',skill:'alternative',artifact:'indexed'}]));
- const p=w.create({title:'橘猫视频',brief:'用橘猫 IP 做讲解',assets:[{name:'cover.png',relativePath:'cover.png',path:image}],config});
+ const p=w.create({aspect:'16:9',title:'橘猫视频',brief:'用橘猫 IP 做讲解',assets:[{name:'cover.png',relativePath:'cover.png',path:image}],config});
  return {w,store,p,image};
 }
 

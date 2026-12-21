@@ -44,7 +44,7 @@ test('工作目录审计只报告非约定条目，不删除任何文件', async
  await mkdir(path.join(cwd, '00_本期控制'), {recursive: true});
  await mkdir(path.join(cwd, '03_视觉设计'), {recursive: true});
  const {unexpected} = await auditWorkspace(cwd);
- assert.deepEqual(unexpected, ['00_本期控制/', '03_视觉设计/', 'preview.cjs', 'plates.py', '审图.html', '总览.jpg'].sort());
+ assert.deepEqual(unexpected, ['preview.cjs', 'plates.py', '审图.html', '总览.jpg'].sort());
  // Audit is read-only.
  for (const stray of ['plates.py', 'preview.cjs', '审图.html', '总览.jpg']) await access(path.join(cwd, stray));
  await access(path.join(cwd, '00_本期控制'));

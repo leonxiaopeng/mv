@@ -72,7 +72,7 @@ test('风格库：项目创建接受整片风格并写入 task.template.style，
  const skill={id:'alternative',check:async()=>{},prepareTask:async()=>'',validateOutput:validateArtifact,validatePlan,readDirs:async()=>[skillRoot]};
  const w=new Workflow({store,root,uploadsRoot:path.join(root,'uploads'),agents:{replacement:agent},skills:{alternative:skill},artifacts:{indexed:new IndexedArtifactAdapter()},renderer:{check:async()=>{},render:async()=>{}}});
  const config=Object.fromEntries(['plan','keyframes','storyboard','production'].map(stage=>[stage,{agent:'replacement',skill:'alternative',artifact:'indexed'}]));
- const p=w.create({title:'风格',brief:'b',config,template:{styleLibrary:'lemo-opuscar',style:{libraryTitle:'Lemo-Opuscar 风格库',styleId:'watercolor',name:'Watercolor Brush',nameCn:'水彩笔刷',category:'绘画插画',film:'Rain',filmCn:'雨',line:'Follow the rain.',lineCn:'跟着雨。',uses:['Explainers'],attribution:'Lemo-Opuscar by Lemomo (LemoLab) · https://github.com/lemomo-ai/lemo-opuscar'}}});
+ const p=w.create({aspect:'16:9',title:'风格',brief:'b',config,template:{styleLibrary:'lemo-opuscar',style:{libraryTitle:'Lemo-Opuscar 风格库',styleId:'watercolor',name:'Watercolor Brush',nameCn:'水彩笔刷',category:'绘画插画',film:'Rain',filmCn:'雨',line:'Follow the rain.',lineCn:'跟着雨。',uses:['Explainers'],attribution:'Lemo-Opuscar by Lemomo (LemoLab) · https://github.com/lemomo-ai/lemo-opuscar'}}});
  assert.equal(store.get(p.id).template.style.styleId,'watercolor');
  w.start(p.id);await w.tick();await w.tick();
  const x=store.get(p.id);
@@ -105,11 +105,11 @@ test('风格库：注入 STYLE.md 与海报到工作目录（只读上下文）�
  assert.equal(await injectStyleContext(work,null),null);
 });
 
-test('风格库归属：只有 Table-VideoSOP 系预设提供整片风格库，Talkcraft/Shotcraft 不允许外挂',async t=>{
+test('风格库可作为任意预设的参考，由 Skill 自行决定如何使用',async t=>{
  const {assertPreset}=await import('../apps/server/src/skills/presets.ts');
  assert.equal(assertPreset('talkcraft-complete').styleLibrary,null);
  assert.equal(assertPreset('shotcraft-complete').styleLibrary,null);
- assert.equal(assertPreset('chaipian-remake').styleLibrary,null);
+ assert.equal(assertPreset('chaipian-remake').styleLibrary,'lemo-opuscar');
  assert.equal(assertPreset('table-sop-complete').styleLibrary,'lemo-opuscar');
  assert.equal(assertPreset('table-sop-talkcraft-motion').styleLibrary,'lemo-opuscar');
  const {Store}=await import('../apps/server/src/database/store.ts');
@@ -120,10 +120,13 @@ test('风格库归属：只有 Table-VideoSOP 系预设提供整片风格库，T
  const w=new Workflow({store,root,uploadsRoot:path.join(root,'uploads'),agents:{a:{id:'a'}},skills:{s:{id:'s'},'video-talkcraft':{id:'video-talkcraft'},'video-shotcraft':{id:'video-shotcraft'},'table-video':{id:'table-video'}},artifacts:{i:new IndexedArtifactAdapter()},renderer:{}});
  const config={plan:{agent:'a',skill:'s',artifact:'i'},keyframes:{agent:'a',skill:'s',artifact:'i'},storyboard:{agent:'a',skill:'s',artifact:'i'},production:{agent:'a',skill:'s',artifact:'i'}};
  const styleTemplate={styleLibrary:'lemo-opuscar',style:{styleId:'paper-popup',name:'Paper Pop-up Book',nameCn:'纸片立体书',attribution:'Lemo-Opuscar by Lemomo (LemoLab)'}};
- // Talkcraft / Shotcraft 预设：带风格库拒绝。
- for(const preset of ['talkcraft-complete','shotcraft-complete'])assert.throws(()=>w.create({title:'t',brief:'b',preset,config:Object.fromEntries(Object.entries(config).map(([stage,value])=>[stage,{...value,skill:preset==='shotcraft-complete'?'video-shotcraft':'video-talkcraft'}])) ,template:{...styleTemplate,skill:preset==='shotcraft-complete'?'video-shotcraft':'video-talkcraft'}}),/不使用外部整片风格库/);
+ // Talkcraft / Shotcraft 预设：带风格库不再被平台拒绝，作为参考写入项目。
+ for(const preset of ['talkcraft-complete','shotcraft-complete']){
+  const made=w.create({aspect:'16:9',title:'t',brief:'b',preset,config:Object.fromEntries(Object.entries(config).map(([stage,value])=>[stage,{...value,skill:preset==='shotcraft-complete'?'video-shotcraft':'video-talkcraft'}])),template:{...styleTemplate,skill:preset==='shotcraft-complete'?'video-shotcraft':'video-talkcraft'}});
+  assert.equal(store.get(made.id).template.style.styleId,'paper-popup');
+ }
  // Table-VideoSOP 预设：接受风格库并写入项目。
- const p=w.create({title:'t',brief:'b',preset:'table-sop-complete',config:Object.fromEntries(Object.entries(config).map(([stage,value])=>[stage,{...value,skill:'table-video'}])) ,template:{...styleTemplate,skill:'table-video'}});
+ const p=w.create({aspect:'16:9',title:'t',brief:'b',preset:'table-sop-complete',config:Object.fromEntries(Object.entries(config).map(([stage,value])=>[stage,{...value,skill:'table-video'}])) ,template:{...styleTemplate,skill:'table-video'}});
  assert.equal(store.get(p.id).template.style.styleId,'paper-popup');
  assert.equal(store.get(p.id).template.styleLibrary,'lemo-opuscar');
 });

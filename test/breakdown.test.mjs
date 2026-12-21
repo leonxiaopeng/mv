@@ -8,7 +8,7 @@ import {BreakdownService} from '../apps/server/src/breakdown/service.ts';
 
 const script=args=>path.basename(args[0]);
 
-async function setup(t,{agents={},runCommand}={}){
+async function setup(t,{agents={},runCommand,probeVideo}={}){
  const root=await mkdtemp(path.join(os.tmpdir(),'studio-breakdown-'));t.after(()=>rm(root,{recursive:true,force:true}));
  const skillRoot=path.join(root,'chaipian');await mkdir(path.join(skillRoot,'scripts'),{recursive:true});await writeFile(path.join(skillRoot,'SKILL.md'),'# chaipian');
  const calls=[];
@@ -30,7 +30,7 @@ async function setup(t,{agents={},runCommand}={}){
    await writeFile(path.join(cwd,'统计.md'),'# 统计\n');
   }
  });
- const service=new BreakdownService({root:path.join(root,'breakdowns'),skillRoot,agents,runCommand:fakeRun});
+ const service=new BreakdownService({root:path.join(root,'breakdowns'),skillRoot,agents,runCommand:fakeRun,...(probeVideo?{probeVideo}:{})});
  return {root,skillRoot,service,calls};
 }
 
@@ -109,6 +109,23 @@ test('拆片：未上传原片不能运行，路径不能越出拆片目录',asy
  assert.equal(service.pathFor(record.id,'frames/镜001-a.jpg'),path.join(service.dirFor(record.id),'frames','镜001-a.jpg'));
 });
 
+
+test('拆片：上传原片时记录真实宽高与画幅，旧记录读取时补一次探测',async t=>{
+ const probeVideo=async()=>({width:544,height:960});
+ const {service}=await setup(t,{agents:{},probeVideo});
+ const record=await service.create({title:'竖屏'});
+ await service.saveFile(record.id,'video',Buffer.from('fake-video'),'a.mp4');
+ const saved=await service.read(record.id);
+ assert.deepEqual(saved.videoInfo,{width:544,height:960,aspect:'9:16'});
+ // 模拟旧记录（没有 videoInfo）：首次读取时补探测并写回记录。
+ const old=await service.create({title:'旧记录'});
+ const raw=JSON.parse(await readFile(service.recordFile(old.id),'utf8'));
+ raw.videoFile='原片.mp4';delete raw.videoInfo;
+ await writeFile(service.recordFile(old.id),JSON.stringify(raw));
+ await writeFile(path.join(service.dirFor(old.id),'原片.mp4'),'fake-video');
+ const fresh=new BreakdownService({root:path.dirname(service.dirFor(old.id)),skillRoot:service.skillRoot,agents:{},probeVideo});
+ assert.deepEqual((await fresh.read(old.id)).videoInfo,{width:544,height:960,aspect:'9:16'});
+});
 
 test('拆片：上传路由以流式临时文件落盘，超大请求被拒绝且不留下半截文件',async t=>{
  const {root,service}=await setup(t,{agents:{}});

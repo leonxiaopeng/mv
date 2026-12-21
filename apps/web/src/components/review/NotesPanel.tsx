@@ -1,10 +1,10 @@
 import React from 'react';
-import {assetRoleLabel,fileName,fmt,mediaUrl,noteDisplayStatus,noteProgressText,isNoteWorking,REVIEW_AGENT_NAMES} from './shared';
+import {assetRoleLabel,fileName,fmt,mediaUrl,noteDisplayStatus,noteProgressText,isNoteWorking,agentLabel} from './shared';
 
 // Right-hand notes panel: filter, inline reopen form, and the sorted note list
 // with per-note approve/reopen/dispatch actions.
-export function NotesPanel({projectId,notes,filter,setFilter,now,lockedNow,busy,showReopenForm,reopenText,setReopenText,reopenInputRef,onSubmitReopen,onCancelReopen,onJump,onRespond,onStartReopen,onDispatch}:{
- projectId:string;notes:any[];filter:string;setFilter:(value:string)=>void;now:number;lockedNow:boolean;busy:boolean;
+export function NotesPanel({projectId,agents=[],notes,filter,setFilter,now,lockedNow,busy,showReopenForm,reopenText,setReopenText,reopenInputRef,onSubmitReopen,onCancelReopen,onJump,onRespond,onStartReopen,onDispatch}:{
+ projectId:string;agents?:string[];notes:any[];filter:string;setFilter:(value:string)=>void;now:number;lockedNow:boolean;busy:boolean;
  showReopenForm:boolean;reopenText:string;setReopenText:(value:string)=>void;reopenInputRef:React.RefObject<HTMLTextAreaElement|null>;
  onSubmitReopen:()=>void;onCancelReopen:()=>void;
  onJump:(note:any)=>void;onRespond:(note:any,action:'approve'|'reopen')=>void;
@@ -23,11 +23,12 @@ export function NotesPanel({projectId,notes,filter,setFilter,now,lockedNow,busy,
      {note.assets?.length>0&&<div className="nmt-note-assets"><span>▤ 素材</span>{note.assets.map((asset:any)=><em key={asset.relativePath} title={asset.relativePath}>{asset.name||fileName(asset.relativePath)}{asset.role?` · ${assetRoleLabel(asset.role)}`:''}{asset.startSeconds!==null&&asset.startSeconds!==undefined||asset.endSeconds!==null&&asset.endSeconds!==undefined?` · ${asset.startSeconds??0}-${asset.endSeconds??'尾'}s`:''}</em>)}</div>}
      {noteProgressText(note,now)&&<div className="nmt-progress">{noteProgressText(note,now)}</div>}
      <p>{note.text||'（圈注）'}</p>
-     {(note.replies||[]).map((reply:any,index:number)=><p className="nmt-reply" key={index}>{REVIEW_AGENT_NAMES[reply.from]?`${REVIEW_AGENT_NAMES[reply.from]}：`:reply.from==='user'?'补充：':'回复：'}{reply.text}</p>)}
+     {note.hints?.length>0&&<div className="nmt-warnings"><strong>返修提示</strong><ul>{note.hints.map((hint:string,index:number)=><li key={index}>{hint}</li>)}</ul></div>}
+     {(note.replies||[]).map((reply:any,index:number)=><p className="nmt-reply" key={index}>{reply.from==='user'?'补充：':`${agentLabel(reply.from)}：`}{reply.text}</p>)}
      {note.markedImage&&<img src={mediaUrl(projectId,note.markedImage)} loading="lazy" alt={`${note.id} 带圈注截图`}/>}
      {note.originalImage&&<details className="nmt-note-original"><summary>查看同一帧未圈注原图</summary><img src={mediaUrl(projectId,note.originalImage)} loading="lazy" alt={`${note.id} 原图`}/></details>}
      {!lockedNow&&note.status==='待看'&&<div className="nmt-note-actions"><button onClick={event=>{event.stopPropagation();onRespond(note,'approve')}}>通过</button><button onClick={event=>{event.stopPropagation();onJump(note);onStartReopen(note)}}>再改</button></div>}
-     {!lockedNow&&['改中','待处理','再改','失败'].includes(note.status)&&!isNoteWorking(note)&&<div className="nmt-note-actions">{Object.entries(REVIEW_AGENT_NAMES).map(([agentName,label])=><button key={agentName} onClick={event=>{event.stopPropagation();onDispatch(note,agentName)}}>转给 {label}</button>)}</div>}
+     {!lockedNow&&['改中','待处理','再改','失败'].includes(note.status)&&!isNoteWorking(note,agents)&&agents.length>0&&<div className="nmt-note-actions">{agents.map(agentName=><button key={agentName} onClick={event=>{event.stopPropagation();onDispatch(note,agentName)}}>转给 {agentLabel(agentName)}</button>)}</div>}
     </article>;
    })}
   </div>

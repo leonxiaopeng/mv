@@ -70,11 +70,14 @@ test('studio-artifacts 支持 SHOTBOOK 与卡片源码索引并校验真实文�
  assert.ok(result.artifacts.find(item=>item.path==='native/shotbook.md'));
  index.motionSources={'chart-grow':'native/talkcraft/remotion/src/cards/missing.tsx'};
  await writeFile(path.join(root,'studio-artifacts.json'),JSON.stringify(index));
- await assert.rejects(collector.collect(root,'production'));
+ const partial=await collector.collect(root,'production');
+ assert.match(partial.warnings.join('\n'),/motionSources 未找到/);
  index.motionSources={};
  index.shotbook='native/missing.md';
  await writeFile(path.join(root,'studio-artifacts.json'),JSON.stringify(index));
- await assert.rejects(collector.collect(root,'production'));
+ const missingShotbook=await collector.collect(root,'production');
+ assert.equal(missingShotbook.shotbook,null);
+ assert.match(missingShotbook.warnings.join('\n'),/SHOTBOOK 文件不存在/);
 });
 
 test('平台不截断 Skill 分镜画面设计，也不忽略 scenes 下的 Skill 源码',async t=>{

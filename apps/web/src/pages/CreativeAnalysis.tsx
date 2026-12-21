@@ -59,15 +59,25 @@ function SceneAssetTile({project,asset}:{project:any;asset:any}){
  </div>;
 }
 
+const presetIsMaterial=(project:any)=>project?.preset==='chaipian-remake'||project?.config?.production?.skill==='material-create';
 export function CreativeAnalysis({project,action,capabilities}:{project:any;action:(name:string,data?:any)=>Promise<boolean>;capabilities:any}){
  const [plan,setPlan]=useState<any>(null),[error,setError]=useState(''),[feedback,setFeedback]=useState(''),[busy,setBusy]=useState(false),[tab,setTab]=useState<'assets'|'plan'|'needs'|'script'>('plan');
  const [styleConfirmed,setStyleConfirmed]=useState(false);
+ const [gapsConfirmed,setGapsConfirmed]=useState(false);
+ const [renderIssuesConfirmed,setRenderIssuesConfirmed]=useState(false);
+ const [draftFeedback,setDraftFeedback]=useState('');
+ const [draftScene,setDraftScene]=useState('');
+ const [draftBusy,setDraftBusy]=useState(false);
+ const [sfx,setSfx]=useState<{assets:any[],instances:any[]}>({assets:[],instances:[]});
  const refresh=()=>api('/api/projects/'+project.id+'/creative-plan').then(setPlan).catch(e=>setError(e.message));
  useEffect(()=>{refresh()},[project.id,project.revisions?.plan?.jobId,project.revisions?.plan?.hash,project.scriptUpdatedAt,project.status]);
- useEffect(()=>{setStyleConfirmed(false)},[plan?.revision?.hash,plan?.revision?.jobId]);
+ useEffect(()=>{setStyleConfirmed(false);setGapsConfirmed(false);setRenderIssuesConfirmed(false)},[plan?.revision?.hash,plan?.revision?.jobId]);
+ const materialDraft=presetIsMaterial(project);
+ useEffect(()=>{if(!materialDraft)return;let live=true;api(`/api/projects/${project.id}/sfx`).then(value=>{if(live)setSfx({assets:value.assets||[],instances:value.instances||[]})}).catch(()=>{});return()=>{live=false}},[project.id,materialDraft,plan?.revision?.jobId,plan?.revision?.hash]);
  const reviewing=project.status==='PLAN_REVIEW';
  const data=plan?.plan;
  const needs=plan?.needs||data?.assets?.needs||[];
+ const openNeeds=needs.filter((need:any)=>!['existing','supplied'].includes(need.status));
  const manifest=plan?.manifest||project.assetManifest;
  const checkpoint=plan?.checkpoint||project.checkpoints?.plan;
  const styleFrames=plan?.revision?.styleFrames||project.revisions?.plan?.styleFrames||[];
@@ -82,11 +92,18 @@ export function CreativeAnalysis({project,action,capabilities}:{project:any;acti
  const preset=(capabilities?.presets||[]).find((item:any)=>item.id===project.preset);
  if(error&&!data)return <div className="panel error">{error}</div>;
  if(!data){
-  const statusMessage=project.status==='ANALYZING'?'正在提取素材信息（FFprobe、字幕、关键帧）…':project.status==='PLANNING'?'Skill 正在生成快速预演草稿：口播稿/字幕、素材用途与粗粒度镜头；静态预览帧优先采用 Skill 设计产物，未定义时由平台兜底…':project.status==='WAITING_INPUT'?'Skill / Agent 正在等待你的补充回答，请在弹窗中回答，或在上方“创作对话”中回复。':project.status==='FAILED'?project.error||'规划失败':'等待分析结果';
+  const statusMessage=project.status==='ANALYZING'?'正在提取素材信息（FFprobe、字幕、关键帧）…':project.status==='PLANNING'?'Skill 正在按自身流程生成创作方案、素材安排与镜头草案；静态预览帧优先采用 Skill 设计产物，未定义时由平台兜底…':project.status==='WAITING_INPUT'?'Skill / Agent 正在等待你的补充回答，请在弹窗中回答，或在上方“创作对话”中回复。':project.status==='FAILED'?project.error||'规划失败':'等待分析结果';
   const latestJob=[...(project.jobs||[])].reverse().find((job:any)=>['running','queued','waiting','failed'].includes(job.status))||(project.jobs||[]).at(-1);
   return <div className="creative-analysis"><div className="panel plan-waiting"><span className="eyebrow">AI PREPRODUCTION</span><h3>AI 素材整理与创作预演</h3><p className="muted">{statusMessage}</p>{latestJob&&<AgentActivity job={latestJob} limit={6}/>}</div></div>;
  }
- const approve=async()=>{setBusy(true);try{await action('plan/approve',{hash:plan?.revision?.hash||project.revisions.plan.hash,styleConfirmed:true})}finally{setBusy(false)}};
+ const approve=async()=>{setBusy(true);try{await action('plan/approve',{hash:plan?.revision?.hash||project.revisions.plan.hash,styleConfirmed:true,confirmOpenNeeds:gapsConfirmed,confirmRenderIssues:renderIssuesConfirmed})}finally{setBusy(false)}};
+ const submitDraftFeedback=async()=>{if(!draftFeedback.trim()||draftBusy)return;setDraftBusy(true);try{if(await action('draft/feedback',{text:draftFeedback.trim(),sceneId:draftScene||undefined}))setDraftFeedback('')}finally{setDraftBusy(false)}};
+
+ // The next gate comes from the preset flow, not a fixed four-stage list.
+ const flow:string[]=Array.isArray(project.flow)&&project.flow.length?project.flow:['plan','keyframes','storyboard','production'];
+ const planIndex=flow.indexOf('plan');
+ const nextAfterPlan=planIndex>=0?flow[planIndex+1]:undefined;
+ const nextGateLabel=nextAfterPlan==='keyframes'?'关键帧与分镜确认':nextAfterPlan==='storyboard'?'分镜与首镜确认':nextAfterPlan==='production'?'正式渲染与质检':'后续制作';
  const replan=async()=>{if(!feedback.trim())return;setBusy(true);try{if(await action('replan',{feedback}))setFeedback('')}finally{setBusy(false)}};
  const updateNote=async(assetId:string,text:string)=>{try{await api(`/api/projects/${project.id}/assets/note`,{assetId,description:text});refresh()}catch(e:any){setError(e.message)}};
  return <div className="creative-analysis">
@@ -101,16 +118,23 @@ export function CreativeAnalysis({project,action,capabilities}:{project:any;acti
    <main className="analysis-main">
     <div className="analysis-tabs" role="tablist">
      <button role="tab" aria-selected={tab==='plan'} className={tab==='plan'?'active':''} onClick={()=>setTab('plan')}>预演方案</button>
-     <button role="tab" aria-selected={tab==='script'} className={tab==='script'?'active':''} onClick={()=>setTab('script')}>口播与字幕</button>
+     {script&&<button role="tab" aria-selected={tab==='script'} className={tab==='script'?'active':''} onClick={()=>setTab('script')}>脚本与笔记</button>}
      <button role="tab" aria-selected={tab==='assets'} className={tab==='assets'?'active':''} onClick={()=>setTab('assets')}>素材清单 {manifest?.assets?.length||0}</button>
      <button role="tab" aria-selected={tab==='needs'} className={tab==='needs'?'active':''} onClick={()=>setTab('needs')}>素材需求 {needs.length}</button>
     </div>
     {tab==='plan'&&<>
      {data.warnings?.length>0&&<section className="panel"><span className="eyebrow">NOTICE</span><h3>平台提示</h3><ul>{data.warnings.map((warning:string,index:number)=><li key={index}>{warning}</li>)}</ul></section>}
      <section className="panel">
-      <span className="eyebrow">UNDERSTANDING</span><h3>素材理解</h3><p>{data.understanding.summary}</p>
+      <span className="eyebrow">UNDERSTANDING</span><h3>素材理解</h3><p>{data.understanding.summary||'（该 Skill 未提供摘要）'}</p>
       {data.understanding.narrationAsset&&<p><span className="badge">主口播</span> {data.understanding.narrationAsset}</p>}
       </section>
+     {data.onetake&&<section className="panel skill-native-plan">
+      <span className="eyebrow">ONETAKE · SKILL PLAN</span><h3>onetake 概念与节拍表</h3>
+      {data.onetake.concepts?.length?<div className="skill-concepts"><h4>候选概念</h4><ol>{data.onetake.concepts.map((item:any,index:number)=><li key={index}>{typeof item==='string'?item:item?.summary||item?.concept||item?.title||JSON.stringify(item)}</li>)}</ol></div>:null}
+      {data.onetake.chosenConcept&&<p><span className="badge ok">已选概念</span> {typeof data.onetake.chosenConcept==='string'?data.onetake.chosenConcept:data.onetake.chosenConcept?.summary||data.onetake.chosenConcept?.concept||JSON.stringify(data.onetake.chosenConcept)}</p>}
+      {data.onetake.look&&<p><span className="badge">look</span> {typeof data.onetake.look==='string'?data.onetake.look:data.onetake.look?.name||JSON.stringify(data.onetake.look)}</p>}
+      {data.onetake.beatSheet&&<div className="skill-beats"><h4>节拍表</h4>{Array.isArray(data.onetake.beatSheet)?<ul>{data.onetake.beatSheet.map((beat:any,index:number)=><li key={index}>{typeof beat==='string'?beat:Object.entries(beat).map(([key,value])=>`${key}: ${typeof value==='string'?value:JSON.stringify(value)}`).join(' · ')}</li>)}</ul>:<pre className="skill-beats-text">{typeof data.onetake.beatSheet==='string'?data.onetake.beatSheet:JSON.stringify(data.onetake.beatSheet,null,2)}</pre>}</div>}
+     </section>}
      <section className="panel">
       <span className="eyebrow">STYLE</span><h3>视觉方向建议</h3><p>{data.style.direction}</p>
       {data.style.selectedStyleName&&<p><span className="badge ok">当前选择风格</span> {data.style.selectedStyleName}</p>}
@@ -123,7 +147,7 @@ export function CreativeAnalysis({project,action,capabilities}:{project:any;acti
       </div>}
      </section>
      <section className="panel plan-style-frames">
-      <div className="style-review-header"><div><span className="eyebrow">STATIC PREVIEW</span><h3>静态预览帧</h3></div><span className="badge">确认后进入关键帧与分镜确认</span></div>
+      <div className="style-review-header"><div><span className="eyebrow">STATIC PREVIEW</span><h3>静态预览帧</h3></div><span className="badge">确认后进入{nextGateLabel}</span></div>
       <p className="muted">这些静态预览帧优先读取 Skill 声明的设计产物；仅当 Skill 未定义或未产出可用产物时，平台才依据方案与上传的真实素材生成兜底预览帧，并在每张卡片上明确标注“平台兜底”。用于确认配色、构图、画面气质与镜头草案。</p>
       {styleFrames.length?<div className="plan-style-grid">{styleFrames.map((frame:any,index:number)=><figure key={index}>
        <img src={`/plan-style-frame/${project.id}/${plan?.revision?.jobId||project.revisions?.plan?.jobId}/${index}`} alt={frame.title||`静态预览帧 ${index+1}`}/>
@@ -131,9 +155,9 @@ export function CreativeAnalysis({project,action,capabilities}:{project:any;acti
       </figure>)}</div>:<p className="muted">当前方案没有静态预览帧记录（旧项目或生成失败）；可以让 AI 重新规划后再确认视觉方向。</p>}
      </section>
      {reference?.alignment?.length?<section className="panel remake-alignment">
-      <div className="asset-manager-head"><div><span className="eyebrow">CHAIPIAN REMAKE · 复刻对齐表</span><h3>参考拆片对齐 · {reference.meta?.title}</h3></div><span className="badge">{reference.meta?.sceneCount||0} 个参考镜 → {reference.alignment.length} 个新镜头</span></div>
+      <div className="asset-manager-head"><div><span className="eyebrow">REFERENCE STUDY · 参考借鉴表</span><h3>参考拆片对齐 · {reference.meta?.title}</h3></div><span className="badge">{reference.meta?.sceneCount||0} 个参考镜 → {reference.alignment.length} 个新镜头</span></div>
       <p className="muted">每一行是新方案的一个镜头：它对应参考拆片的哪几镜、借鉴了什么做法、配上你的哪段口播和素材、改成了什么新画面。调整（合并 / 拆分 / 新增）必须写明原因，方案才能通过。</p>
-      <div className="breakdown-table-wrap"><table className="breakdown-table remake-alignment-table"><thead><tr><th>新镜头</th><th>参考镜</th><th>参考做法</th><th>关系 / 调整原因</th><th>你的口播</th><th>你的素材</th><th>新画面做法</th></tr></thead><tbody>
+      <div className="breakdown-table-wrap"><table className="breakdown-table remake-alignment-table"><thead><tr><th>新镜头</th><th>参考镜</th><th>参考做法</th><th>关系 / 调整原因</th><th>你的口播</th><th>你的素材</th><th>镜头目的</th></tr></thead><tbody>
        {reference.alignment.map((row:any)=><tr key={row.sceneId}>
         <td><strong>{row.sceneId}</strong>{row.durationSeconds?<small className="muted"> · {row.durationSeconds}s</small>:null}</td>
         <td>{row.referenceScenes.length?row.referenceScenes.map((ref:any)=><div key={ref.id}><strong>{ref.id}</strong>{ref.role?<small className="muted"> {ref.role}</small>:null}{ref.start!==undefined?<small className="muted"> {Number(ref.start).toFixed(1)}–{Number(ref.end).toFixed(1)}s</small>:null}</div>):<span className="muted">—</span>}</td>
@@ -141,23 +165,49 @@ export function CreativeAnalysis({project,action,capabilities}:{project:any;acti
         <td>{row.relation?<span className={'chip relation-'+row.relation}>{relationLabels[row.relation]||row.relation}</span>:<span className="muted">未写明</span>}{row.reason&&<div className="muted">{row.reason}</div>}</td>
         <td>{row.narration||'（无口播）'}</td>
         <td>{row.assets.length?row.assets.map((asset:string)=><div key={asset} className="chip">{asset}</div>):<span className="muted">无现成文件</span>}{row.assetRefs.length?row.assetRefs.map((ref:string)=>{const need=needs.find((item:any)=>item.id===ref);return <div key={ref} className={'chip need-'+need?.status}>{need?.description||ref}</div>}):null}</td>
-        <td><strong>{row.purpose}</strong><div className="muted">{row.visual}</div></td>
+        <td><strong>{row.purpose}</strong></td>
        </tr>)}
       </tbody></table></div>
      </section>:null}
+     {materialDraft&&project.revisions?.plan?.draft&&<>
+      <section className="panel material-draft-preview">
+       <div className="style-review-header"><div><span className="eyebrow">DRAFT PREVIEW · 初稿预览</span><h3>完整初稿（AI 一次生成，可在这里集中审稿）</h3></div><span className="badge">{project.revisions.plan.draft.failedScenes?.length?`${project.revisions.plan.draft.failedScenes.length} 个镜头渲染失败`:'可播放'}</span></div>
+       {project.revisions.plan.draft.preview?<video controls preload="metadata" src={`/media/${project.id}/${project.revisions.plan.jobId}?v=${encodeURIComponent(project.revisions.plan.draft.renderedAt||'')}`}/>:<p className="muted">暂无预览视频（工程未产出或渲染失败），可从问题清单查看原因并提交修改。</p>}
+       <p className="muted">浏览器实时预览（按镜头播放、拖动时间检查画面）：{project.revisions.plan.draft.playerUrl?<a href={project.revisions.plan.draft.playerUrl} target="_blank" rel="noreferrer">打开 HTML 实时预览 ↗</a>:'暂无'}</p>
+       {project.revisions.plan.draft.failedScenes?.length>0&&<div className="review-warnings" role="alert"><strong>以下镜头未成功渲染，预览中缺失：</strong>{project.revisions.plan.draft.failedScenes.join('、')}</div>}
+      </section>
+      <section className="panel material-draft-issues">
+       <span className="eyebrow">ISSUES · 问题清单</span><h3>遗留问题与缺口（{project.revisions.plan.draft.issues?.length||0}）</h3>
+       {project.revisions.plan.draft.issues?.length?<ul>{project.revisions.plan.draft.issues.map((issue:any,index:number)=><li key={index}><span className={'chip issue-'+issue.kind}>{issue.kind}</span>{issue.sceneId?<strong> {issue.sceneId} </strong>:null}{issue.message}</li>)}</ul>:<p className="muted">没有问题记录。</p>}
+      </section>
+      <section className="panel material-draft-feedback">
+       <span className="eyebrow">REVISE · 提修改</span><h3>审稿意见（AI 只修改受影响镜头）</h3>
+       <p className="muted">修改脚本段落可在「脚本与笔记」里对单段提出；这里可提交整体或指定镜头的意见。修改后只重渲变化镜头，其余镜头与音效保留。</p>
+       <div className="draft-feedback-row">
+        <select aria-label="作用镜头" value={draftScene} onChange={e=>setDraftScene(e.target.value)}><option value="">整体意见</option>{(data.scenes||[]).map((scene:any)=><option key={scene.id} value={scene.id}>镜头 {scene.id}</option>)}</select>
+        <textarea rows={2} value={draftFeedback} onChange={e=>setDraftFeedback(e.target.value)} placeholder="例如：第二镜换成暖色、字幕更大、结尾补一句总结"/>
+        <button disabled={draftBusy||!draftFeedback.trim()} onClick={()=>void submitDraftFeedback()}>{draftBusy?'正在提交…':'提交修改'}</button>
+       </div>
+      </section>
+      <section className="panel material-draft-sounds">
+       <span className="eyebrow">SOUND · 声音</span><h3>共享音效资源与镜头实例 {sfx.assets.length?`· ${sfx.assets.length} 个资源`:''}</h3>
+       <p className="muted">相同音效只保存一份并可被多个镜头共用；替换共享资源会列出受影响镜头。来源与授权随资源记录。</p>
+       {sfx.assets.length?<ul className="sfx-asset-list">{sfx.assets.map((asset:any)=><li key={asset.id}><audio controls preload="none" src={asset.fileUrl}/><strong>{asset.title}</strong>{asset.scenes?.length?<small className="muted"> 用于 {asset.scenes.join('、')}</small>:null}{asset.source?.license||asset.source?.licenseNote?<small className="muted"> · 授权：{asset.source.licenseNote||asset.source.license}</small>:null}</li>)}</ul>:<p className="muted">还没有共享音效资源。</p>}
+       {sfx.instances.length?<details><summary>镜头声音实例（{sfx.instances.filter((cue:any)=>cue.status==='resolved'||cue.file||cue.sfxId).length}）</summary><ul>{sfx.instances.filter((cue:any)=>cue.status==='resolved'||cue.file||cue.sfxId).map((cue:any,index:number)=><li key={cue.id||index}>镜头 {cue.sceneId} · {cue.id||cue.eventId} {cue.description?`· ${cue.description}`:''}{cue.frame!==undefined||cue.plannedFrame!==undefined?` · 第 ${cue.frame??cue.plannedFrame} 帧`:''}{cue.file?<code> {cue.file}</code>:null}{cue.gainDb!==undefined?` · ${cue.gainDb}dB`:''}</li>)}</ul></details>:null}
+      </section>
+     </>}
      <section className="panel">
       <span className="eyebrow">PLAN SCENES</span><h3>方案镜头草案 · {data.scenes.length} 镜</h3>
       {data.scenes.map((scene:any)=><article key={scene.id} className="plan-card">
        <header><strong>{scene.id}</strong>{scene.durationSeconds?<span>{scene.durationSeconds}s</span>:null}<span className="muted">{scene.purpose}</span></header>
        <p>{scene.narration||'（无口播）'}</p>
-       <p className="muted">{scene.visual}</p>
        <div className="scene-assets">{scene.assets?.length?scene.assets.map((asset:string)=><span key={asset} className="chip">{asset}</span>):<span className="muted">无现成文件</span>}{scene.assetRefs?.length?scene.assetRefs.map((ref:string)=>{const need=needs.find((item:any)=>item.id===ref);return <span key={ref} className={'chip need-'+need?.status}>{need?.description||ref}</span>}):null}</div>
       </article>)}
      </section>
      {data.openQuestions?.length?<section className="panel"><h3>需要你决定</h3>{data.openQuestions.map((question:string)=><p key={question}>· {question}</p>)}</section>:null}
     </>}
-    {tab==='script'&&<>
-     <CreativeScript script={script} title="口播与脚本" hint="口播段落、时间与素材；需要调整可在创作对话中说明。"/>
+    {tab==='script'&&script&&<>
+     <CreativeScript projectId={project.id} script={script} title="脚本与笔记" hint="若 Skill 产出脚本或逐段文档，会显示在这里；有段落时可对单段提出修改，也可在创作对话中说明。" emptyHint="当前方案没有脚本或逐段文档（例如纯动效/节拍表驱动的 Skill）；可以直接在创作对话里调整方案或按 Skill 流程修改。"/>
      {(manifest?.assets||[]).some((asset:any)=>asset.type==='subtitle'||asset.type==='audio')&&<section className="panel">
       <span className="eyebrow">AUDIO &amp; SUBTITLES</span><h3>素材中的音频与字幕</h3>
       {(manifest?.assets||[]).filter((asset:any)=>asset.type==='subtitle'||asset.type==='audio').map((asset:any)=><p key={asset.id}><strong>{asset.relativePath}</strong><br/><small className="muted">{asset.type==='subtitle'?`字幕 ${asset.metadata?.subtitleCues||0} 条`:`${kindLabels[asset.type]||asset.type}${asset.duration?` · ${asset.duration.toFixed(1)}s`:''}`} · {analysisLabels[asset.analysisStatus]||asset.analysisStatus}</small></p>)}
@@ -169,7 +219,7 @@ export function CreativeAnalysis({project,action,capabilities}:{project:any;acti
      <p className="muted">素材按当前方案镜头草案的 scenes[].assets 归组：每镜列出使用的真实素材与素材需求，未引用的文件放在下方折叠区。平台只展示 FFprobe/FFmpeg 客观信息，你可以手动补充说明。</p>
      {sceneAssetGroups.map(({scene,assets})=><article key={scene.id} className="storyboard-folder">
       <header><div><span className="folder-icon">◈</span><strong>{scene.id}</strong><small>{scene.purpose}{scene.durationSeconds?` · ${scene.durationSeconds}s`:''}</small></div><span className="badge">{assets.length} 个素材</span></header>
-      <p className="folder-purpose">{scene.visual||scene.purpose}</p>
+      <p className="folder-purpose">{scene.purpose}</p>
       {assets.length?<div className="folder-assets">{assets.map((asset:any)=><SceneAssetTile key={asset.id} project={project} asset={asset}/>)}</div>:<p className="muted folder-empty">本镜暂无已匹配的上传素材，可查看素材需求或在下方未归类素材中确认。</p>}
       {scene.assetRefs?.length?<div className="scene-assets folder-needs">{scene.assetRefs.map((ref:string)=>{const need=needs.find((item:any)=>item.id===ref);return <span key={ref} className={'chip need-'+need?.status}>{need?.description||ref}</span>})}</div>:null}
      </article>)}
@@ -190,9 +240,12 @@ export function CreativeAnalysis({project,action,capabilities}:{project:any;acti
      {reviewing?<>
       {styleFrames.length>0&&<label className="style-confirm"><input type="checkbox" checked={styleConfirmed} onChange={e=>setStyleConfirmed(e.target.checked)}/> 我已确认静态预览帧与方案镜头草案</label>}
       {styleFrames.length>0&&!styleConfirmed&&<p className="muted">请先查看并确认静态预览帧后再继续。</p>}
-      <button disabled={busy||(styleFrames.length>0&&!styleConfirmed)} onClick={approve}>{busy?'正在提交…':'确认预演，进入关键帧与分镜确认'}</button>
-      <label className="field-label">让 AI 重新规划<textarea value={feedback} onChange={e=>setFeedback(e.target.value)} placeholder="说明方向调整、素材取舍或风格变化；重新规划会使本方案与后续产物失效"/></label>
-      <button className="secondary" disabled={busy||!feedback.trim()} onClick={replan}>重新规划</button>
+      {openNeeds.length>0&&<div className="panel need-gap-warning" role="alert"><strong>方案还有 {openNeeds.length} 项未满足的素材需求</strong><ul>{openNeeds.slice(0,6).map((need:any)=><li key={need.id}>{need.id} · {need.status==='to_generate'?'待生成':need.status==='to_retrieve'?'待检索':'未满足'} · {need.description}</li>)}</ul><p className="muted">这些缺口不会自动补齐：未配音时镜头时长只是估时，待检索的素材在制作前需要补充。请先在「素材需求」里补充，或确认接受这些缺口继续。</p><label className="style-confirm"><input type="checkbox" checked={gapsConfirmed} onChange={e=>setGapsConfirmed(e.target.checked)}/> 我已知悉以上素材缺口，按现有素材继续</label></div>}
+      {materialDraft&&(project.revisions?.plan?.draft?.failedScenes?.length||0)>0&&<div className="panel need-gap-warning" role="alert"><strong>{project.revisions.plan.draft.failedScenes.length} 个镜头未成功渲染（{project.revisions.plan.draft.failedScenes.join('、')}）</strong><p className="muted">可以先提交修改让 AI 修复，或确认已知悉后继续。</p><label className="style-confirm"><input type="checkbox" checked={renderIssuesConfirmed} onChange={e=>setRenderIssuesConfirmed(e.target.checked)}/> 我已知悉未成功渲染的镜头，继续批准</label></div>}
+      <button disabled={busy||(styleFrames.length>0&&!styleConfirmed)||(openNeeds.length>0&&!gapsConfirmed)||((project.revisions?.plan?.draft?.failedScenes?.length||0)>0&&!renderIssuesConfirmed)} onClick={approve}>{busy?'正在提交…':(materialDraft?'批准方案与初稿，开始正式渲染':`确认预演，进入${nextGateLabel}`)}</button>
+      {materialDraft?<><label className="field-label">提交修改（只更新受影响镜头）<textarea value={feedback} onChange={e=>setFeedback(e.target.value)} placeholder="例如：第二镜换个颜色、开头加一个标题"/></label>
+      <button className="secondary" disabled={busy||!feedback.trim()} onClick={async()=>{if(!feedback.trim())return;setBusy(true);try{if(await action('draft/feedback',{text:feedback.trim()}))setFeedback('')}finally{setBusy(false)}}}>提交修改</button></>:<><label className="field-label">让 AI 重新规划<textarea value={feedback} onChange={e=>setFeedback(e.target.value)} placeholder="说明方向调整、素材取舍或风格变化；重新规划会使本方案与后续产物失效"/></label>
+      <button className="secondary" disabled={busy||!feedback.trim()} onClick={replan}>重新规划</button></>}
      </>:(checkpoint?.status==='approved'&&(project.status==='PRODUCTION'||project.status==='DELIVERY_REVIEW'||project.status==='COMPLETED'))?<p className="muted">方案已批准；查看下方分镜与制作结果。修改素材或方案会失效对应审批版本。</p>:<p className="muted">{project.status==='FAILED'?'任务失败，请重试或重新规划。':'创作方案尚未批准；生成后可在这里审核。'}</p>}
      {error&&<p className="error">{error}</p>}
     </section>

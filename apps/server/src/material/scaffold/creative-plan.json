@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 2,
+  "understanding": {
+    "summary": "示例：依据用户素材与口播的开场",
+    "narrationAsset": "public/assets/your-folder/audio/voice.wav"
+  },
+  "style": {
+    "direction": "示例风格：亮色大字 + 简洁转场"
+  },
+  "assets": {
+    "existing": [],
+    "needs": []
+  },
+  "scenes": [
+    {
+      "id": "s1",
+      "purpose": "开场",
+      "narration": "第一句口播",
+      "visual": "大字逐字出现",
+      "durationSeconds": 2,
+      "assets": []
+    },
+    {
+      "id": "s2",
+      "purpose": "展开",
+      "narration": "第二句口播",
+      "visual": "图片放大",
+      "durationSeconds": 2,
+      "assets": []
+    }
+  ],
+  "skillSources": []
+}

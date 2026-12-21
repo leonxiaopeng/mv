@@ -10,14 +10,16 @@ export const EXPECTED_ROOT_FILES = new Set([
 export const EXPECTED_ROOT_DIRS = new Set([
  'public', 'remotion', 'skills_producer', 'ai_runtime', 'out', 'output', 'review', 'previews', 'player',
  '.studio', '.studio-tmp', '.studio-home', '.studio-render', '.studio-cache', '.runtime',
+ // Skill-native directories are allowed: the Skill owns its own layout.
+ '00_本期控制', '01_稿件', '02_配音', '03_视觉设计', '04_素材', '05_制作工程', '06_审片与QA', '07_交付', 'film', 'reference',
  // Legacy / Skill native standalone layouts that are still valid read-only inputs
  // when a project is migrated from older workspaces.
  'assets', 'audio', 'scripts', 'qa',
 ]);
 
 export const LEGACY_ROOT_FILES = new Set([
- // Skill native metadata files that may exist in migrated workspaces.
- 'SHOTBOOK.md', 'script.json', 'semantics.json', 'sources.md', 'HANDOFF.md',
+ // Skill native metadata files (including state files the Skill owns).
+ 'SHOTBOOK.md', 'script.json', 'semantics.json', 'sources.md', 'HANDOFF.md', 'state.json',
 ]);
 // Skill-native control trees and common scratch names are reported explicitly
 // so they are visible in the job log instead of silently accumulating.

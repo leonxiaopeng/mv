@@ -150,9 +150,7 @@ export function styleLibraryNote(style: any) {
   const label = [style.nameCn, style.name].filter(Boolean).join(' · ');
   const hasRules = style._hasStyleDoc !== false;
   const hasPoster = style._hasPoster !== false;
-  return `\n【整片风格参考 · 风格库】用户从风格库「${style.libraryTitle || style.library}」选择了整片视觉风格：${label}（${style.category || ''}；样片《${style.film || style.filmCn || '—'}》）。风格描述：${style.lineCn || ''}${style.line ? ' / ' + style.line : ''}。适用题材：${(style.uses || []).join('、') || '未注明'}。
-${hasRules ? '本风格的完整规则文档已放在工作目录 skills_producer/context/style/STYLE.md（只读）：动手前和做分镜/关键帧时必须完整读一遍，按其材质、配色、字体、运动、镜头语法与常见坑执行，并在方案和分镜的 design 里写明如何落实（至少写出配色、字体、运动各一条）。\n' : ''}${hasPoster ? '风格样片海报：skills_producer/context/style/poster.jpg（只读，可打开查看画面气质，不要当作成片素材插入）。\n' : ''}用法：把整片画面的材质、配色、字形、运动质感和镜头语法统一到这个风格，同时继续遵守所选 Skill 的流程与用户的素材/口播；风格是视觉外衣，不改变镜头内容与事实。不要照搬示例样片里的人物、logo、文字或情节。规则文档只供本项目使用，不要把它复制进交付物或原样转发。
-要求（署名）：如果成片或交付文件里引用了这个风格库，请在交付说明或片尾注记中写明「${style.attribution || ''}」（协议：风格文档 CC BY-NC 4.0，样片海报 CC BY 4.0）。`;
+  return `\n【整片风格参考 · 风格库】用户选择：${label}。风格：${style.lineCn||style.line||''}；适用题材：${(style.uses||[]).join('、')}。${hasRules?'完整规则文档：skills_producer/context/style/STYLE.md。':''}${hasPoster?'参考海报：skills_producer/context/style/poster.jpg。':''}结合当前制作流程与用户需求创作。署名：${style.attribution||''}。\n`;
 }
 
 /** Write the selected style's full rule document (STYLE.md) and poster into

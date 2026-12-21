@@ -1,0 +1,19 @@
+<!doctype html><meta charset="utf-8">
+<style>
+html,body{margin:0;width:1920px;height:1080px;background:#101418;color:#fff;font:bold 120px/1.2 sans-serif;overflow:hidden}
+#title{position:absolute;left:120px;top:420px;transform:translateX(0)}
+#sub{position:absolute;left:120px;bottom:120px;font-size:44px;color:#ffd166}
+</style>
+<div id="title">第二句口播</div>
+<div id="sub">第二句口播 · 字幕</div>
+<script>
+// NMT 确定性页面协议：window.ready Promise、window.renderAt(t 秒) 可重复乱序调用、window.CUES=[{id,localFrame}]。
+window.ready=Promise.resolve(true);
+window.CUES=[{id:'enter',localFrame:0}];
+window.renderAt=(t)=>{
+  const f=Math.round(t*30);
+  document.querySelector('#title').style.transform='translateX('+Math.min(200,f*8)+'px)';
+  document.getElementById('sub').style.opacity=String(Math.min(1,f/15));
+};
+window.renderAt(0);
+</script>

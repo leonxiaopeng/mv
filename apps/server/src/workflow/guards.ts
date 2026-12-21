@@ -25,13 +25,11 @@ export function motionCoverage(a:any,knownIds:Set<string>,skillId:string){
  const unknown:string[]=[];
  for(const scene of a.scenes){
   if(!scene.motionRefs?.length)continue;
-  const kept=scene.motionRefs.filter((ref:any)=>{
+  for(const ref of scene.motionRefs){
    const id=typeof ref==='string'?ref:ref?.id;
-   if(knownIds.has(id))return true;
-   unknown.push(`${scene.id}: ${id}`);
-   return false;
-  });
-  scene.motionRefs=kept;
+   if(!knownIds.has(id))unknown.push(`${scene.id}: ${id}`);
+  }
  }
- return unknown.length?[`分镜引用了不存在的动效配方（${skillId}），已从产物中移除，不计为复用：${unknown.join('、')}`]:[];
+ // Keep the Skill's references intact; report only so the user can review.
+ return unknown.length?[`分镜引用了未在当前 Skill 动效库检测到的配方（${skillId}）：${unknown.join('、')}`]:[];
 }

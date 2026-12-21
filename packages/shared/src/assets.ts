@@ -18,6 +18,17 @@ export function assetKind(value:string):string {
   if(/\.(md|markdown|txt|json|jsonc|csv|tsv|ya?ml|toml|ini|xml|log|pdf|docx?|xlsx?|pptx?)$/i.test(value))return 'document';
   return 'other';
 }
+// Map real video dimensions to one of the create form's offered aspect labels.
+// Ambiguous sizes (e.g. 3:4) return null instead of guessing.
+export function aspectFromSize(width:any,height:any):'16:9'|'9:16'|'1:1'|null{
+ const w=Number(width),h=Number(height);
+ if(!Number.isFinite(w)||!Number.isFinite(h)||w<=0||h<=0)return null;
+ const ratio=w/h;
+ const candidates:[ '16:9'|'9:16'|'1:1', number ][]=[['16:9',16/9],['9:16',9/16],['1:1',1]];
+ let best:'16:9'|'9:16'|'1:1'|null=null,bestDiff=Infinity;
+ for(const [label,target] of candidates){const diff=Math.abs(ratio-target);if(diff<bestDiff){bestDiff=diff;best=label}}
+ return best&&bestDiff<=0.03?best:null;
+}
 export const isMediaKind=(kind:string)=>kind==='audio'||kind==='video'||kind==='image';
 export const isTextualKind=(kind:string)=>kind==='subtitle'||kind==='code'||kind==='document';
 

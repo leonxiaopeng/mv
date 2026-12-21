@@ -4,8 +4,8 @@ import {projectDirectoryName} from '../artifacts/workspace.ts';
 import {runJob} from './job-runner.ts';
 import {watchLiveWorkbench,runWorkbenchApply} from './workbench-apply.ts';
 import {runReviewRepair} from './review-repair.ts';
-import {migrateProjectDirectories,prepareAgentAssets,create,enqueue,start,approve,revise,replan,invalidate,retry,postMessage,postScriptParagraph,answerInteraction,supplyNeed,saveEditor,cancel,remove,addStyleReference} from './project-ops.ts';
-import {scriptFor,scriptState,writePlanFiles,persistScript,editScript,ingestStageScript} from './script-ops.ts';
+import {migrateProjectDirectories,prepareAgentAssets,create,enqueue,start,approve,revise,replan,invalidate,retry,postMessage,postScriptParagraph,submitDraftFeedback,answerInteraction,supplyNeed,saveEditor,cancel,remove,addStyleReference,startAudioReview} from './project-ops.ts';
+import {scriptFor,scriptState,writePlanFiles,persistScript,editScript,ingestStageScript,ingestStagePlan} from './script-ops.ts';
 import {initReview,sanitizeReviewShapes,createReviewNote,dispatchReviewNote,respondReviewNote,setReviewShotStatus,refreshPreview,rollbackReviewVersion,reviewMutableFiles,saveVersionChanges,restoreSceneVersionFiles,setReviewVersion,syncWorkbench,reviewCodeFiles,reviewPipeline} from './review-notes.ts';
 import {normalizeAgentInteraction,pauseForInteraction,pauseForPlatformInteraction,storyboardFilePath,readPlanFile,refreshAssetManifest,refreshAssetManifestFile,writeAgentManifest,openCheckpoint,requireCheckpoint} from './interaction.ts';
 
@@ -15,9 +15,9 @@ import {normalizeAgentInteraction,pauseForInteraction,pauseForPlatformInteractio
 // checkpoints, not hardcoded here.
 
 export class Workflow {
- store:any;root:string;uploadsRoot:string;providers:any;agents:any;skills:any;editors:any;renderer:any;prepareWorkspace:any;defaults:any;artifacts:any;library:any;liveWorkbenches:Map<string,any>;busy=false;current:any;abort:any;
- constructor({store,root,agents,skills,editors={},renderer,artifacts={},prepareWorkspace=async(_cwd:string)=>{},defaults=null,uploadsRoot=path.resolve(root,'../data/uploads'),providers=null,library=null}){
-  Object.assign(this,{store,root,uploadsRoot,agents,skills,editors,renderer,artifacts,prepareWorkspace,defaults,providers,library});
+ store:any;root:string;uploadsRoot:string;providers:any;agents:any;skills:any;editors:any;renderer:any;prepareWorkspace:any;defaults:any;artifacts:any;library:any;breakdown:any;liveWorkbenches:Map<string,any>;busy=false;current:any;abort:any;
+ constructor({store,root,agents,skills,editors={},renderer,artifacts={},prepareWorkspace=async(_cwd:string)=>{},defaults=null,uploadsRoot=path.resolve(root,'../data/uploads'),providers=null,library=null,breakdown=null}:any){
+  Object.assign(this,{store,root,uploadsRoot,agents,skills,editors,renderer,artifacts,prepareWorkspace,defaults,providers,library,breakdown});
   this.liveWorkbenches=new Map();
   this.busy=false;
  }
@@ -42,7 +42,7 @@ export class Workflow {
  start(id){return start(this, id)}
  // Approval binds the artifact hash to the checkpoint the Skill declared. A
  // stale plan or a changed revision cannot piggyback on an old approval.
- approve(id,stage,expectedHash){return approve(this, id, stage, expectedHash)}
+ approve(id,stage,expectedHash,options:any={}){return approve(this, id, stage, expectedHash, options)}
  // Editing material or direction invalidates every downstream approval and the
  // plan itself when material changes. Approval is never granted on the user's
  // behalf here.
@@ -52,9 +52,11 @@ export class Workflow {
  replan(id,feedback){return replan(this, id, feedback)}
  supplyNeed(id,input){return supplyNeed(this, id, input)}
  invalidate(project,stage){return invalidate(this, project, stage)}
+ startAudioReview(id:string){return startAudioReview(this, id)}
  retry(id){return retry(this, id)}
  postMessage(id,text){return postMessage(this, id, text)}
  postScriptParagraph(id:string,{index,paragraphId,sceneId,instruction}:{index:number;paragraphId?:string;sceneId?:string;instruction:string}){return postScriptParagraph(this, id, {index,paragraphId,sceneId,instruction})}
+ submitDraftFeedback(id:string,input:any){return submitDraftFeedback(this, id, input)}
  answerInteraction(id,interactionId,version,answer){return answerInteraction(this, id, interactionId, version, answer)}
  editorFor(project:any){return Object.values(this.editors).find((editor:any)=>editor.forSkills?.includes(project.config?.production?.skill)) as any}
  liveWorkbenchFor(id:string){return this.liveWorkbenches?.get(id)||null}
@@ -77,6 +79,7 @@ export class Workflow {
  async persistScript(project:any,projectDir:string,script:any){return persistScript(this, project, projectDir, script)}
  async editScript(id:string,incoming:any){return editScript(this, id, incoming)}
  async ingestStageScript(project:any,cwd:string,projectDir:string,onLog=(_text:string)=>{},options:any={}){return ingestStageScript(this, project, cwd, projectDir, onLog, options)}
+ async ingestStagePlan(project:any,cwd:string,projectDir:string,skill:any,onLog=(_text:string)=>{}){return ingestStagePlan(this, project, cwd, projectDir, skill, onLog)}
  async syncWorkspace(projectDir:string,project:any,_onLog=(_text:string)=>{}){
   const folder=path.basename(projectDir),updatedAt=new Date().toISOString();
   const relativePath=path.relative(path.dirname(this.root),projectDir).replace(/\\/g,'/');

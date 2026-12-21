@@ -1,10 +1,11 @@
-import {access,readFile,realpath,writeFile,copyFile,mkdtemp,mkdir,rm} from 'node:fs/promises';
+import {access,readFile,realpath,writeFile,copyFile,readdir,mkdir,rm,symlink,lstat,unlink} from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
-import {run} from './process.ts';
+import {agentStallMs,agentTimeoutMs,run} from './process.ts';
 import {parseAgentFinalJson} from './final-json.ts';
-import {sandboxProfile,toolEnvironment} from './sandbox.ts';
+import {sandboxProfile,toolEnvironment,toolCacheEnvironment} from './sandbox.ts';
 import {runtimePath,ensureRuntimeDir} from '../workflow/context.ts';
+import {interactionProtocol} from '../skills/shared-tools.ts';
 export function claudeConfigDir(env:Record<string,string|undefined>=process.env,home=os.homedir()){
  return env.CLAUDE_CONFIG_DIR||path.join(home,'.claude');
 }
@@ -34,6 +35,49 @@ export function resolveClaudeModel({settings={},env=process.env}:{settings?:any;
  }
  return {model:selected,alias:null,configured:selected,source};
 }
+// Keep installed resources visible in the isolated config while session logs
+// and CLI state are local to this project. The OS sandbox protects the source.
+async function linkClaudeResources(source:string,target:string){
+ try{if((await lstat(target)).isSymbolicLink())await unlink(target)}catch(error:any){if(error.code!=='ENOENT')throw error}
+ await mkdir(target,{recursive:true});
+ for(const name of await readdir(source).catch(()=>[])){
+  try{await symlink(path.join(source,name),path.join(target,name))}
+  catch(error:any){if(error.code!=='EEXIST')throw error}
+ }
+}
+
+/** Seed the isolated Claude config dir from the user's settings.
+ *  includeResources=false (built-in presets such as 素材创作, which never read any
+ *  external Skill) skips linking skills/commands/plugins and clears
+ *  enabledPlugins, so the CLI neither loads nor advertises them — lower
+ *  per-turn context and no temptation to read unrelated Skill docs. */
+export async function prepareClaudeConfig({source,configDir,agentsSkills,includeResources=true}:{source:string;configDir:string;agentsSkills?:string|null;includeResources?:boolean}){
+ await mkdir(configDir,{recursive:true});
+ for(const name of ['settings.json','settings.local.json']){
+  try{await copyFile(path.join(source,name),path.join(configDir,name))}catch{}
+ }
+ if(!includeResources){
+  // Strip plugin enablement and stale resource links in this per-project dir.
+  const settingsFile=path.join(configDir,'settings.json');
+  try{
+   const settings=JSON.parse(await readFile(settingsFile,'utf8'));
+   if(settings&&typeof settings==='object'){
+    settings.enabledPlugins={};
+    delete settings.statusLine;
+    await writeFile(settingsFile,JSON.stringify(settings,null,2));
+   }
+  }catch{}
+  for(const name of ['skills','commands','plugins'])await rm(path.join(configDir,name),{recursive:true,force:true}).catch(()=>{});
+  return configDir;
+ }
+ for(const name of ['skills','commands'])await linkClaudeResources(path.join(source,name),path.join(configDir,name));
+ if(agentsSkills)await linkClaudeResources(agentsSkills,path.join(configDir,'skills'));
+ await mkdir(path.join(configDir,'plugins'),{recursive:true});
+ await linkClaudeResources(path.join(source,'plugins','cache'),path.join(configDir,'plugins','cache'));
+ try{await copyFile(path.join(source,'plugins','installed_plugins.json'),path.join(configDir,'plugins','installed_plugins.json'))}catch{}
+ return configDir;
+}
+
 // Same OS-level boundary as the Codex runner: the agent may only write its task
 // directory and this task's isolated CLI state/temp directories, and cannot
 // reach the controller on localhost. The real ~/.claude settings, skills and
@@ -75,37 +119,45 @@ export class ClaudeAdapter {
  }
  async execute(task,ctx){
   await this.check();
-  // Give the CLI a throwaway config directory seeded with the user's settings
-  // (model/env only). Writes to sessions/caches stay inside this task and are
-  // removed afterwards; real ~/.claude skills/settings can never be modified.
-  const configDir=await mkdtemp(path.join(os.tmpdir(),'studio-claude-'));
+  // Preserve the isolated session in the project runtime across user answers
+  // and timeouts. The real ~/.claude remains read-only.
+  const realCwd=await realpath(ctx.cwd);
+  const configDir=runtimePath(realCwd,'claude-state');
+  await mkdir(configDir,{recursive:true});
   const source=claudeConfigDir();
-  for(const name of ['settings.json','settings.local.json']){
-   try{await copyFile(path.join(source,name),path.join(configDir,name))}catch{}
-  }
+  const includeResources=ctx.minimalResources!==true;
+  await prepareClaudeConfig({source,configDir,agentsSkills:path.join(os.homedir(),'.agents','skills'),includeResources});
   try{
-   const realCwd=await realpath(ctx.cwd);
    const taskTmp=path.join(realCwd,'.studio-tmp'),taskHome=path.join(realCwd,'.studio-home');
-   await mkdir(taskTmp,{recursive:true});await mkdir(taskHome,{recursive:true});
+   const cacheEnv=toolCacheEnvironment(realCwd);
+   await mkdir(taskTmp,{recursive:true});await mkdir(taskHome,{recursive:true});await mkdir(cacheEnv.XDG_CACHE_HOME,{recursive:true});
    const profile=claudeSandboxProfile({cwd:realCwd,stateDirs:[...this.stateDirs,configDir]});
    await ensureRuntimeDir(ctx.cwd);
    const isolationFile=runtimePath(ctx.cwd,'isolation.sb');
    await writeFile(isolationFile,profile);
-   const args=['-f',isolationFile,this.command,'-p','--output-format','stream-json','--verbose','--permission-mode','bypassPermissions','--disable-slash-commands','--strict-mcp-config','--no-chrome'];
-   if(typeof task.sessionId==='string'&&task.sessionId)args.push('--resume',task.sessionId);
+   const args=['-f',isolationFile,this.command,'-p','--output-format','stream-json','--verbose','--permission-mode','bypassPermissions'];
+   const sessions=await readdir(path.join(configDir,'projects'),{recursive:true}).catch(()=>[] as string[]);
+   const resumeId=typeof task.sessionId==='string'&&sessions.some(file=>path.basename(file)===`${task.sessionId}.jsonl`)?task.sessionId:undefined;
+   if(resumeId)args.push('--resume',resumeId);
+   else if(task.sessionId)ctx.onLog('\n[Claude] 原会话记录不可用，从已有工作文件继续。\n');
    // Claude Code confines file tools to the working directory; the Skill lives
    // outside it, so grant read access explicitly (writes stay denied by the sandbox).
    for(const dir of ctx.readDirs||[])args.push('--add-dir',dir);
    if(task.model)args.push('--model',task.model);
-   const protocol='\n交互协议：运行中一旦需要用户输入，立即输出唯一的 interaction JSON（可嵌在当前 stream event 中）并停止当前轮；不要继续猜测，也不要把阻塞问题写进摘要、openQuestions 或 creative-script.questions。结构兼容以下几种写法：{"interaction":{"type":"question|choice|clarification|approval|revision_request","interactionId":"新 UUID","question":"问题总述","questions":[{"id":"q1","kind":"question|choice|multi","question":"具体问题","context":"为什么需要用户决定","options":[],"multiple":false,"placeholder":"补充提示","allowAgentDefault":true}],"options":[],"multiple":false,"artifactRefs":[]},"summary":"进度"}。交互形式由你按需要决定：单问题或多问题、单选或多选、选项或自由回答都可以。不要自行回答或批准。';
-   let sessionId=task.sessionId,liveInteraction:any=null;
-   const textOf=(value:any):string=>{if(typeof value==='string')return value;if(Array.isArray(value))return value.map(textOf).join('\n');if(value&&typeof value==='object')return Object.values(value).map(textOf).join('\n');return ''};
-   const onLine=(line:string)=>{try{const event=JSON.parse(line);sessionId=event.session_id||event.sessionId||sessionId;const parsed=parseAgentFinalJson(textOf(event));if(parsed?.interaction){liveInteraction=parsed.interaction;return true}}catch{}return false};
-   const output=await run('/usr/bin/sandbox-exec',args,{...ctx,onLine,env:{...process.env,CLAUDE_CONFIG_DIR:configDir,TMPDIR:taskTmp,TMP:taskTmp,TEMP:taskTmp,CFFIXED_USER_HOME:taskHome,XDG_CACHE_HOME:path.join(realCwd,'.studio-cache'),XDG_CONFIG_HOME:path.join(taskHome,'.config'),...toolEnvironment()},input:ctx.prompt+protocol});
-   if(liveInteraction)return {workDir:ctx.cwd,interaction:liveInteraction,sessionId};
-   const result=assertClaudeResult(output);
+   const prompt=!resumeId&&task.sessionId&&ctx.fallbackPrompt?await ctx.fallbackPrompt():ctx.prompt;
+   let sessionId=resumeId,resultEvent:string|undefined,lastSaved:any=undefined;
+   const onLine=(line:string)=>{try{const event=JSON.parse(line);sessionId=event.session_id||event.sessionId||sessionId;if(sessionId&&sessionId!==lastSaved){lastSaved=sessionId;ctx.onSession?.(sessionId)}if(event.type==='result')resultEvent=line}catch{}};
+   let output:string;
+   try{output=await run('/usr/bin/sandbox-exec',args,{...ctx,timeout:agentTimeoutMs(),stall:agentStallMs(),onLine,env:{...process.env,CLAUDE_CONFIG_DIR:configDir,TMPDIR:taskTmp,TMP:taskTmp,TEMP:taskTmp,CFFIXED_USER_HOME:taskHome,XDG_CACHE_HOME:cacheEnv.XDG_CACHE_HOME,EARSHOT_HOME:cacheEnv.EARSHOT_HOME,XDG_CONFIG_HOME:path.join(taskHome,'.config'),...toolEnvironment()},input:prompt+(prompt.includes(interactionProtocol)?'':'\n'+interactionProtocol),processGroup:true})}
+   catch(error:any){if(sessionId)Object.assign(error,{sessionId});throw error}
+   let result;
+   try{result=assertClaudeResult(resultEvent||output)}catch(error:any){if(sessionId)Object.assign(error,{sessionId});throw error}
    const final=String(result.result||'').trim();const parsed=parseAgentFinalJson(final)
-   return {workDir:ctx.cwd,summary:parsed?.summary||(!parsed?.interaction?final:undefined),interaction:parsed?.interaction};
-  }finally{await rm(configDir,{recursive:true,force:true}).catch(()=>{})}
+   return {workDir:ctx.cwd,summary:parsed?.summary||(!parsed?.interaction?final:undefined),interaction:parsed?.interaction,sessionId,usage:result.usage||null};
+  }finally{
+   // The session transcript is needed for resume; the seeded settings may
+   // contain credentials and should only exist while the CLI is running.
+   for(const name of ['settings.json','settings.local.json'])await rm(path.join(configDir,name),{force:true}).catch(()=>{});
+  }
  }
 }

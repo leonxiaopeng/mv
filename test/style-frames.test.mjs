@@ -64,12 +64,12 @@ test('静态预览帧可以内嵌分镜引用的真实图片素材',async t=>{
  assert.match(svg,/data:image\/png;base64,/);
 });
 
-test('creative-plan 接受 Skill 整理的口播字幕 script 字段',()=>{
+test('creative-plan 接受 Skill 整理的口播字幕 script 字段，且不强制句子字段完整',()=>{
  const base=plan();
  const valid={...base,skillSources:['SKILL.md'],script:{source:'audio/full.wav',format:'narration',text:'欢迎来到频道。三个要点。',sentences:[{text:'欢迎来到频道。',startSeconds:0,endSeconds:2.4,sceneId:'s01'},{text:'三个要点。',startSeconds:2.4,endSeconds:5,sceneId:'s02'}],notes:'时间来自字幕'}};
  assert.equal(validateCreativePlan(valid).script.sentences.length,2);
- assert.throws(()=>validateCreativePlan({...base,skillSources:['SKILL.md'],script:{sentences:[{text:''}]}}),/缺少文本/);
- assert.throws(()=>validateCreativePlan({...base,skillSources:['SKILL.md'],script:{text:123}}),/script.text/);
+ assert.equal(validateCreativePlan({...base,skillSources:['SKILL.md'],script:{sentences:[{text:''}]}}).script.sentences.length,1);
+ assert.equal(validateCreativePlan({...base,skillSources:['SKILL.md'],script:{text:123}}).script.text,123);
 });
 
 test('Skill 声明的静态预览帧即使未内嵌上传素材也优先采用，不被平台兜底覆盖',async t=>{

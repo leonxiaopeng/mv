@@ -26,6 +26,7 @@ export function LibraryPage({onError}:{onError:(e:any)=>void}){
  const [kind,setKind]=useState(''),[status,setStatus]=useState(''),[query,setQuery]=useState('');
  const [loading,setLoading]=useState(true),[selected,setSelected]=useState<any>(null);
  const [edit,setEdit]=useState<any>({title:'',description:'',tags:''}),[busy,setBusy]=useState(false);
+ const [checked,setChecked]=useState<Set<string>>(new Set());
  const [copyProject,setCopyProject]=useState(''),[projects,setProjects]=useState<any[]>([]),[exportResult,setExportResult]=useState<any>(null);
  useEffect(()=>{api('/api/projects').then((list:any)=>setProjects(Array.isArray(list)?list:[])).catch(()=>{})},[]);
  const copyToProject=async()=>{
@@ -40,6 +41,7 @@ export function LibraryPage({onError}:{onError:(e:any)=>void}){
    const data=await api('/api/library'+(params.toString()?'?'+params.toString():''));
    setAssets(data.assets||[]);setCounts(data.counts||{total:0,byStatus:{},byKind:{}});
    setSelected((current:any)=>current?data.assets?.find((item:any)=>item.id===current.id)||null:null);
+   setChecked((current:Set<string>)=>{const ids=new Set((data.assets||[]).map((item:any)=>item.id));const next=new Set([...current].filter(id=>ids.has(id)));return next.size===current.size?current:next});
   }catch(e){onError(e)}finally{setLoading(false)}
  };
  useEffect(()=>{const timer=setTimeout(load,180);return()=>clearTimeout(timer)},[kind,status,query]);
@@ -56,6 +58,35 @@ export function LibraryPage({onError}:{onError:(e:any)=>void}){
   if(!selected)return;if(!window.confirm(`确定从素材库删除「${selected.title}」吗？库内文件也会被移除，原项目不受影响。`))return;
   setBusy(true);
   try{await api(`/api/library/${selected.id}/delete`,{});setSelected(null);await load()}catch(e){onError(e)}finally{setBusy(false)}
+ };
+ const toggleChecked=(id:string,on:boolean)=>setChecked(current=>{const next=new Set(current);if(on)next.add(id);else next.delete(id);return next});
+ const allChecked=assets.length>0&&assets.every((asset:any)=>checked.has(asset.id));
+ const toggleAll=()=>setChecked(allChecked?new Set():new Set(assets.map((asset:any)=>asset.id)));
+ const removeCard=async(asset:any)=>{
+  if(!window.confirm(`确定从素材库删除「${asset.title}」吗？库内文件也会被移除，原项目不受影响。`))return;
+  setBusy(true);
+  try{
+   await api(`/api/library/${asset.id}/delete`,{});
+   if(selected?.id===asset.id)setSelected(null);
+   toggleChecked(asset.id,false);
+   await load();
+  }catch(e){onError(e)}finally{setBusy(false)}
+ };
+ const removeChecked=async()=>{
+  const ids=[...checked];
+  if(!ids.length)return;
+  if(!window.confirm(`确定从素材库删除所选 ${ids.length} 个素材吗？库内文件也会被移除，原项目不受影响。`))return;
+  setBusy(true);
+  try{
+   const failed:string[]=[];
+   for(const id of ids){
+    try{await api(`/api/library/${id}/delete`,{})}catch(e:any){failed.push(e.message||String(e))}
+   }
+   if(selected&&ids.includes(selected.id))setSelected(null);
+   setChecked(new Set());
+   await load();
+   if(failed.length)onError(Error(`有 ${failed.length} 个素材未能删除：${failed.join('；')}`));
+  }finally{setBusy(false)}
  };
  return <div className="library-page">
   <div className="analysis-head library-head">
@@ -77,13 +108,19 @@ export function LibraryPage({onError}:{onError:(e:any)=>void}){
      <option value="">全部状态</option><option value="candidate">待审核</option><option value="approved">已入库</option><option value="rejected">已拒绝</option>
     </select>
     <input aria-label="搜索素材库" value={query} onChange={e=>setQuery(e.target.value)} placeholder="搜索标题、标签、来源路径…"/>
+    {assets.length>0&&<label className="library-select-all"><input type="checkbox" checked={allChecked} onChange={toggleAll} disabled={busy}/> 全选</label>}
    </div>
   </div>
+  {checked.size>0&&<div className="library-batch-bar"><span>已选 {checked.size} 个素材</span><button className="library-batch-delete" disabled={busy} onClick={()=>void removeChecked()}>{busy?'正在删除…':`批量删除所选（${checked.size}）`}</button><button className="link" disabled={busy} onClick={()=>setChecked(new Set())}>取消选择</button></div>}
   <div className="library-layout">
    <div className="library-main">
     {loading&&!assets.length?<div className="panel"><p className="muted">正在读取素材库…</p></div>:assets.length?
-     <div className="library-grid">{assets.map(asset=><button key={asset.id} className={`library-card ${selected?.id===asset.id?'active':''}`} onClick={()=>open(asset)}>
-      <div className="library-thumb"><AssetPreview asset={asset}/></div>
+     <div className="library-grid">{assets.map(asset=><div key={asset.id} role="button" tabIndex={0} className={`library-card ${selected?.id===asset.id?'active':''} ${checked.has(asset.id)?'checked':''}`} onClick={()=>open(asset)} onKeyDown={e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();open(asset)}}}>
+      <div className="library-thumb">
+       <label className="library-card-check" title="选择该素材" onClick={e=>e.stopPropagation()}><input type="checkbox" aria-label={`选择 ${asset.title}`} checked={checked.has(asset.id)} disabled={busy} onChange={e=>toggleChecked(asset.id,e.target.checked)}/></label>
+       <button type="button" className="library-card-delete" title="从素材库删除" aria-label={`从素材库删除 ${asset.title}`} disabled={busy} onClick={e=>{e.stopPropagation();void removeCard(asset)}}>删除</button>
+       <AssetPreview asset={asset}/>
+      </div>
       <div className="library-card-body">
        <div className="library-card-top"><span className={`badge kind-${asset.kind}`}>{kindLabels[asset.kind]||asset.kind}</span><span className={`job-pill ${asset.status}`}>{statusLabels[asset.status]||asset.status}</span></div>
        <strong title={asset.title}>{asset.title}</strong>
@@ -91,7 +128,7 @@ export function LibraryPage({onError}:{onError:(e:any)=>void}){
        {asset.tags?.length?<div className="library-tags">{asset.tags.slice(0,3).map((tag:string)=><span key={tag}>{tag}</span>)}</div>:null}
        <small className="library-source">{asset.provenance?.provider||asset.sources?.[0]?.provider||asset.sources?.[0]?.projectTitle||asset.sources?.[0]?.origin||'未知来源'}</small>
       </div>
-     </button>)}</div>
+     </div>)}</div>
     :<div className="panel library-empty"><span className="library-empty-icon">◈</span><h3>素材库还是空的</h3><p className="muted">项目完成分镜或制作任务后，任务工作目录里新生成的图片、视频、音乐、音效会自动作为“待审核”素材进入这里。同一文件会按内容哈希自动去重。</p></div>}
    </div>
    <aside className="library-detail">
@@ -129,7 +166,7 @@ export function LibraryPage({onError}:{onError:(e:any)=>void}){
      </div>
      {exportResult&&<p className="muted">已复制到：{exportResult.asset?.relativePath}</p>}
      <button className="link library-delete" onClick={remove} disabled={busy}>从素材库删除</button>
-    </section>:<section className="panel library-detail-empty"><span className="eyebrow">DETAIL</span><h3>选择一个素材</h3><p className="muted">点击左侧卡片查看预览、来源与元信息，可以审核通过、拒绝或修改标签。</p></section>}
+    </section>:<section className="panel library-detail-empty"><span className="eyebrow">DETAIL</span><h3>选择一个素材</h3><p className="muted">点击左侧卡片查看预览、来源与元信息，可以审核通过、拒绝或修改标签；卡片右上角可删除，勾选后可批量删除。</p></section>}
    </aside>
   </div>
  </div>;

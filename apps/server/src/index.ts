@@ -8,7 +8,7 @@ import {fileURLToPath} from 'node:url';
 import {Store} from './database/store.ts';
 import {Workflow} from './workflow/machine.ts';
 import {loadRegistry} from './config/registry.ts';
-import {startWorker} from './jobs/worker.ts';
+import {drainWorker,startWorker} from './jobs/worker.ts';
 import {projectRoutes} from './routes/projects.ts';
 import {createProjectInput} from './routes/create-project.ts';
 import {breakdownRoutes} from './routes/breakdowns.ts';
@@ -16,6 +16,7 @@ import {BreakdownService} from './breakdown/service.ts';
 import {listStyleLibraries,findStyle} from './styles/library.ts';
 import {providerRoutes} from './routes/providers.ts';
 import {libraryRoutes} from './routes/library.ts';
+import {projectMaterialSfxRoutes} from './routes/material-sfx.ts';
 import {LibraryManager} from './library/manager.ts';
 import {safeFile,fileHash} from './artifacts/collector.ts';
 import {runtimeModules} from '../../renderer/src/engine.ts';
@@ -51,8 +52,8 @@ const providers=new AssetProviderRegistry([
 // projects are pure data and render through the shared bundle; native-source
 // Skills have the shared runtime injected by the renderer's module resolution.
 const library=new LibraryManager({store,root:path.join(base,'data/library')});
-const workflow=new Workflow({store,root,agents,skills,editors,artifacts,renderer,defaults,providers,uploadsRoot,library,prepareWorkspace:(cwd:string)=>prepareTaskWorkspace(cwd,runtimeModules)});await workflow.migrateProjectDirectories().catch(error=>console.error('项目目录迁移失败：',error.message));
 const breakdown=new BreakdownService({root:path.join(base,'data/breakdowns'),skillRoot:path.join(base,'skills/chaipian'),agents,defaultAgent:process.env.BREAKDOWN_AGENT||null});
+const workflow=new Workflow({store,root,agents,skills,editors,artifacts,renderer,defaults,providers,uploadsRoot,library,breakdown,prepareWorkspace:(cwd:string)=>prepareTaskWorkspace(cwd,runtimeModules)});await workflow.migrateProjectDirectories().catch(error=>console.error('项目目录迁移失败：',error.message));
 const projectDirFor=(project:any)=>typeof workflow.projectDirFor==='function'?workflow.projectDirFor(project):path.join(root,project.id);
 const port=Number(process.env.PORT||5173),origin=`http://127.0.0.1:${port}`,token=randomBytes(32).toString('hex');
 const json=(res,status,data)=>{if(res.headersSent||res.writableEnded||res.destroyed)return;res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(data))};
@@ -95,7 +96,7 @@ const server=http.createServer(async(req,res)=>{try{
    await unlink(uploaded.temp).catch(()=>{});
    if(error.code!=='EEXIST')throw error;
    let existingHash='';try{existingHash=await fileHash(file)}catch{}
-   if(existingHash!==uploaded.sha256)throw new Error('上传目录中已有同名但内容不同的文件，请更换目录名或移走旧版本：'+relativePath);
+   if(existingHash!==uploaded.sha256){json(res,409,{code:'ASSET_CONTENT_CONFLICT',error:'已有素材同名但内容不同：'+relativePath});return}
   }
   json(res,200,{name,relativePath,path:file});return;
  }
@@ -116,6 +117,7 @@ const server=http.createServer(async(req,res)=>{try{
   await createProjectInput({input,uploadsRoot,presets,skills,breakdown});
   json(res,201,workflow.create(input));return;
  }
+ if(await projectMaterialSfxRoutes({req,res,url,parts,store,workflow,library,json,body,base}))return;
  if(await projectRoutes({req,res,url,parts,store,workflow,json,body,base,skills,editors,providers,skillRegistry}))return;
  if(await breakdownRoutes({req,res,url,parts,breakdown,json,body,sendFile,media}))return;
  if(await providerRoutes({req,res,url,parts,store,workflow,json,body,base,providers,uploadsRoot}))return;
@@ -182,11 +184,24 @@ const server=http.createServer(async(req,res)=>{try{
   await sendFile(res,file,{'Content-Type':mime,'Cache-Control':'private, max-age=600'});return;
  }
  if(parts[0]==='media'&&parts.length===3){const project=store.get(parts[1]);let file;if(parts[2]==='final'&&project.outputJob)file=path.join(projectDirFor(project),'output/final.mp4');else{const revision=project.revisions[parts[2]]||findRevision(project,parts[2]);if(revision)file=path.join(projectDirFor(project),'previews',revision.jobId+'.mp4')}if(!file)throw new Error('预览尚未生成');await media(req,res,file);return}
- if(parts[0]==='player'&&parts.length>=4){const project=store.get(parts[1]);const revision=findRevision(project,parts[2]);if(!revision)throw new Error('预览版本不存在');const relative=parts.slice(3).join('/');const directory=relative.startsWith('public/')?path.resolve(revision.cwd,revision.artifact.source?.root||'.'):path.join(revision.cwd,'player');const file=path.resolve(directory,relative);if(!file.startsWith(directory+path.sep))throw new Error('无效路径');const ext=path.extname(file);await sendFile(res,file,{'Content-Type':ext==='.html'?'text/html; charset=utf-8':ext==='.js'?'application/javascript':ext==='.png'?'image/png':ext==='.svg'?'image/svg+xml':ext==='.jpg'?'image/jpeg':'application/octet-stream'});return}
+ if(parts[0]==='player'&&parts.length>=4){const project=store.get(parts[1]);const revision=findRevision(project,parts[2]);if(!revision)throw new Error('预览版本不存在');const relative=parts.slice(3).join('/');const htmlProject=Boolean(revision.artifact.nmt)&&relative.startsWith('project/');const directory=htmlProject?path.resolve(revision.cwd):relative.startsWith('public/')?path.resolve(revision.cwd,revision.artifact.source?.root||'.'):path.join(revision.cwd,'player');const file=path.resolve(directory,htmlProject?relative.slice('project/'.length):relative);if(!file.startsWith(directory+path.sep))throw new Error('无效路径');if(htmlProject)await (await import('./artifacts/collector.ts')).safeFile(revision.cwd,relative.slice('project/'.length));const ext=path.extname(file);await sendFile(res,file,{'Content-Type':ext==='.html'?'text/html; charset=utf-8':ext==='.js'?'application/javascript':ext==='.png'?'image/png':ext==='.svg'?'image/svg+xml':ext==='.jpg'?'image/jpeg':mimeForFile(file)});return}
  if(parts[0]==='assets'&&req.method==='GET'){const dir=path.join(base,'apps/web/dist');const file=path.resolve(dir,parts.join('/'));if(!file.startsWith(dir+path.sep))throw new Error('无效路径');await sendFile(res,file,{'Content-Type':file.endsWith('.css')?'text/css':'application/javascript'});return}
  res.writeHead(404);res.end('Not found');
  }catch(e){
   if(res.headersSent||res.writableEnded||res.destroyed){console.error('响应已开始后请求出错：',e);if(!res.writableEnded&&!res.destroyed)res.end();return}
   json(res,400,{error:e.message});
  }});
-server.listen(port,'127.0.0.1',()=>console.log(`AI Video Studio: ${origin}`));startWorker(workflow);
+server.listen(port,'127.0.0.1',()=>console.log(`AI Video Studio: ${origin}`));
+const stopWorker=startWorker(workflow);
+let shuttingDown=false;
+const shutdown=()=>{
+ if(shuttingDown)return;
+ shuttingDown=true;
+ console.log('[工作台] 等待当前任务和 Agent 进程结束后关闭服务。');
+ void drainWorker(stopWorker,()=>workflow.busy||breakdown.running.size>0).then(()=>{
+  server.close(()=>{store.db.close();process.exit(0)});
+  server.closeAllConnections();
+ }).catch(error=>{console.error(error);process.exit(1)});
+};
+process.on('SIGTERM',shutdown);
+process.on('SIGINT',shutdown);

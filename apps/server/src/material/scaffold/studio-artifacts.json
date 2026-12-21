@@ -1,0 +1,18 @@
+{
+  "engine": "nmt",
+  "storyboard": "storyboard.json",
+  "nmt": {
+    "entry": "index.html",
+    "scenes": {
+      "s1": {
+        "entry": "shots/s1.html",
+        "dependencies": []
+      },
+      "s2": {
+        "entry": "shots/s2.html",
+        "dependencies": []
+      }
+    },
+    "audioTracks": []
+  }
+}

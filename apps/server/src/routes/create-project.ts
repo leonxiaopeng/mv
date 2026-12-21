@@ -28,12 +28,22 @@ export async function createProjectInput({input,uploadsRoot,presets,skills,break
   assertFile(reference,'参考图片必须通过工作台上传');
   await access(reference.path);
  }
+ if(input.referenceBreakdownId&&input.referenceVideoId)throw new Error('参考视频与已有拆片只能选择一个');
  if(input.referenceBreakdownId){
   const record=await breakdown.read(String(input.referenceBreakdownId));
   const snapshot=buildReferenceSnapshot(record);
   input.referenceBreakdown={...snapshot,snapshotHash:hash(snapshot)};
  }else if(input.referenceBreakdown){
   throw new Error('拆片参考必须通过拆片记录 ID 选择');
+ }
+ // 素材创作：参考视频可在创建页直接上传（后台是一条拆片上传记录，只做确定性预处理，
+ // 不要求先完成拆片/镜头表）。来源在创建时冻结进项目。
+ if(input.referenceVideoId){
+  const record=await breakdown.read(String(input.referenceVideoId));
+  if(!record?.videoFile)throw new Error('参考视频尚未上传完成');
+  input.referenceSource={id:String(record.id||input.referenceVideoId),title:String(record.title||'参考视频'),videoFile:record.videoFile,subtitleFile:record.subtitleFile||null,videoInfo:record.videoInfo||null};
+ }else if(input.referenceSource){
+  throw new Error('参考视频必须通过上传记录选择');
  }
  if(input.template?.styleLibrary&&input.template?.style){
   const entry=await findStyle(String(input.template.styleLibrary),String(input.template.style.id||''));
@@ -47,7 +57,9 @@ export async function createProjectInput({input,uploadsRoot,presets,skills,break
   if(modes.length){
    const chosen=modes.find((mode:any)=>mode.id===input.creationMode);
    if(!chosen)throw new Error('未知创作模式：'+input.creationMode);
-   if(!chosen.supported)throw new Error(`当前平台暂不支持创作模式「${chosen.label}」：${chosen.note||'请改用其他模式'}`);
+   // A mode the Skill declares but the platform can't model yet still runs:
+   // the user picked it and the Skill owns the workflow; record a notice.
+   if(!chosen.supported)input.creationModeNotice=`所选创作模式「${chosen.label}」的平台节点映射暂不完整，由 Skill 自己处理流程：${chosen.note||''}`;
   }
  }
  return input;

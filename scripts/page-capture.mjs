@@ -22,12 +22,13 @@ export function assertPageUrl(value,{allowLocal=false}={}){
 }
 const findChrome=()=>[process.env.CHROME_PATH,process.env.REMOTION_CHROME_EXECUTABLE,process.env.ASSET_CAPTURE_CHROME,'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome','/Applications/Chromium.app/Contents/MacOS/Chromium'].find(file=>file&&existsSync(file))||null;
 const loadPuppeteer=async()=>{
+ const bases=[import.meta.url,path.join(process.cwd(),'package.json'),...String(process.env.NODE_PATH||'').split(path.delimiter).filter(Boolean).map(dir=>path.join(dir,'package.json'))];
  for(const name of ['puppeteer-core','puppeteer']){
-  for(const base of [import.meta.url,path.join(process.cwd(),'package.json')]){
+  for(const base of bases){
    try{const mod=createRequire(base)(name);return {name,mod}}catch{}
   }
  }
- throw new Error('未安装 puppeteer-core / puppeteer');
+ throw new Error('未安装 puppeteer-core / puppeteer（已检查项目与 NODE_PATH 共享路径）');
 };
 const usage=`page-capture.mjs — 用真实无头浏览器采集页面素材（Shotcraft 流程阶段 4/模板路线）
 

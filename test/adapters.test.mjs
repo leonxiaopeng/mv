@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,mkdir,writeFile,rm,symlink,lstat,realpath,readFile} from 'node:fs/promises';
+import {mkdtemp,mkdir,writeFile,rm,symlink,lstat,realpath,readFile,readdir} from 'node:fs/promises';
+import {existsSync} from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import {NativeSkillAdapter} from '../apps/server/src/skills/native.ts';
@@ -11,37 +12,33 @@ import {loadRegistry} from '../apps/server/src/config/registry.ts';
 import {claudeSandboxProfile,assertClaudeResult,resolveClaudeModel} from '../apps/server/src/agents/claude-runner.ts';
 import {codexSandboxProfile,prepareCodexHome,minimalCodexConfig} from '../apps/server/src/agents/codex-runner.ts';
 import {sandboxProfile} from '../apps/server/src/agents/sandbox.ts';
+import {toolCacheEnvironment} from '../apps/server/src/agents/sandbox.ts';
 const spec={id:'fixture-skill',env:'FIXTURE_SKILL_PATH',candidates:['/nonexistent/skill'],required:['SKILL.md','references/rules.md'],intro:'测试 Skill'};
 async function fixture(t){const root=await mkdtemp(path.join(os.tmpdir(),'skill-'));t.after(()=>rm(root,{recursive:true,force:true}));await mkdir(path.join(root,'references'),{recursive:true});await writeFile(path.join(root,'SKILL.md'),'# skill');await writeFile(path.join(root,'references/rules.md'),'# rules');return root}
-test('原生 Skill 适配器定位真实目录并生成阶段任务',async t=>{const root=await fixture(t);const adapter=new NativeSkillAdapter(spec,{root});const check=await adapter.check();assert.equal(check.path,root);assert.deepEqual(check.stages,['plan','keyframes','storyboard','production']);assert.deepEqual(await adapter.readDirs(),[root]);const prompt=await adapter.prepareTask({id:'j1',stage:'production',brief:'说明',assets:['a.wav'],approvedStoryboard:{scenes:[]}});assert.match(prompt,/references\/rules\.md|SKILL\.md/);assert.match(prompt,/一次完成整片所有镜头/);assert.match(prompt,/approved-storyboard\.json|已批准分镜/);assert.match(prompt,/禁止安装或更新依赖/);assert.match(prompt,/creative-plan\.json/);assert.match(prompt,/统一交互协议/);const repairPrompt=await adapter.prepareTask({id:'j2',stage:'production',sceneId:'s1',brief:'说明',assets:['a.wav'],approvedStoryboard:{scenes:[]}});assert.match(repairPrompt,/单镜返修/);assert.match(repairPrompt,/其他镜头/);const artifact={schemaVersion:1,fps:30,width:1920,height:1080,entry:'src/index.tsx',compositionId:'Video',scenes:[{id:'s1',startFrame:0,durationFrames:30,narration:'',design:'',assets:[],implementation:{engine:'remotion',componentId:'S1'}}]};assert.equal(adapter.validateOutput(artifact,'production'),artifact)});
+test('原生 Skill 适配器定位真实目录并生成阶段任务',async t=>{const root=await fixture(t);const adapter=new NativeSkillAdapter(spec,{root});const check=await adapter.check();assert.equal(check.path,root);assert.deepEqual(check.stages,['plan','keyframes','storyboard','production']);assert.deepEqual(await adapter.readDirs(),[root]);const prompt=await adapter.prepareTask({id:'j1',stage:'production',brief:'说明',assets:['a.wav'],approvedStoryboard:{scenes:[]}});assert.match(prompt,/references\/rules\.md|SKILL\.md/);assert.match(prompt,/整片所有镜头/);assert.match(prompt,/storyboard\.json/);assert.doesNotMatch(prompt,/不安装|禁止.*node_modules/);assert.match(prompt,/高清交付须经成片审批/);assert.match(prompt,/原生流程、工具和目录/);const repairPrompt=await adapter.prepareTask({id:'j2',stage:'production',sceneId:'s1',brief:'说明',assets:['a.wav'],approvedStoryboard:{scenes:[]}});assert.match(repairPrompt,/单镜返修/);assert.match(repairPrompt,/其他镜头/);const artifact={schemaVersion:1,fps:30,width:1920,height:1080,entry:'src/index.tsx',compositionId:'Video',scenes:[{id:'s1',startFrame:0,durationFrames:30,narration:'',design:'',assets:[],implementation:{engine:'remotion',componentId:'S1'}}]};assert.equal(adapter.validateOutput(artifact,'production'),artifact)});
 test('任务提示不内嵌完整素材清单，也不再用平台预算覆盖 Skill 流程',async t=>{
  const root=await fixture(t);const adapter=new NativeSkillAdapter(spec,{root});
  const prompt=await adapter.prepareTask({id:'j1',stage:'plan',brief:'说明',assets:['a.wav'],analysis:{marker:'SHOULD_NOT_EMBED'},assetManifest:{marker:'SHOULD_NOT_EMBED'},conversation:[{role:'user',text:'SHOULD_NOT_EMBED'}]});
  assert.ok(!prompt.includes('SHOULD_NOT_EMBED'));
- assert.match(prompt,/按 Skill 的 SKILL\.md/);
- assert.match(prompt,/不需要逐文件写识别声明/);
- assert.match(prompt,/assetNotes/);
+ assert.match(prompt,/SKILL\.md/);
  assert.match(prompt,/creative-plan\.json/);
- assert.match(prompt,/语义段落/);
- assert.match(prompt,/视频文件/);
+ assert.match(prompt,/可选 script/);
+ assert.match(prompt,/Skill 原生字段/);
  assert.doesNotMatch(prompt,/快速创作预演草稿/);
  assert.doesNotMatch(prompt,/工具预算/);
  assert.doesNotMatch(prompt,/素材多样性自检/);
 });
-test('关键帧阶段提示禁止触碰 Remotion，首镜阶段保留 Skill 流程与缩略图提示',async t=>{
+test('关键帧阶段允许 Skill 按原生方法制作，首镜阶段仅给交付契约',async t=>{
  const root=await fixture(t);const adapter=new NativeSkillAdapter(spec,{root});
  const keyframes=await adapter.prepareTask({id:'j-key',stage:'keyframes',brief:'说明',assets:['a.wav']});
- assert.match(keyframes,/不要写任何 TSX\/JSX\/Remotion/);
- assert.match(keyframes,/design-keyframes\//);
+ assert.doesNotMatch(keyframes,/不写 TSX|不创建.*工程|不安装/);
  assert.match(keyframes,/storyboard\.json/);
- assert.match(keyframes,/asset-manifest\.json/);
- assert.match(keyframes,/不要把同一套背景/);
- assert.match(keyframes,/按所选 Skill 的 SKILL\.md 与规则/);
+ assert.doesNotMatch(keyframes,/studio-artifacts\.json/);
+ assert.match(keyframes,/SKILL\.md/);
  const pilot=await adapter.prepareTask({id:'j-shot',stage:'storyboard',brief:'说明',assets:['a.wav']});
  assert.match(pilot,/首镜实现/);
- assert.match(pilot,/按所选 Skill 的流程/);
- assert.match(pilot,/approved-storyboard\.json/);
- assert.match(pilot,/\.thumb\.jpg/);
+ assert.match(pilot,/storyboard\.json/);
+ assert.match(pilot,/studio-artifacts\.json/);
 });
 test('原生 Skill 能力清单只报告本地真实存在的文件',async t=>{
  const root=await fixture(t);
@@ -92,14 +89,16 @@ test('Codex 隔离目录迁移旧 skills 链接并保留独立系统技能目录
  assert.equal(await readFile(path.join(realHome,'skills','.system','marker'),'utf8'),'real');
  await prepareCodexHome(realHome,target);
 });
-test('临时 Codex config 只保留模型配置，移除插件/MCP/推荐工具以减小上下文',()=>{
+test('隔离 Codex config 保留用户配置的模型、插件和 MCP 工具',()=>{
  const source=`notify = [\n  "hook",\n]\nmodel = "gpt-6-sol"\nmodel_reasoning_effort = "medium"\n\n[plugins."browser@openai-bundled"]\nenabled = true\n\n[mcp_servers.node_repl]\ncommand = "node"\n\n[profiles.fast]\nmodel = "gpt-fast"\n\n[model_providers.custom]\nbase_url = "https://example.com"\n`;
  const filtered=minimalCodexConfig(source);
  assert.match(filtered,/model = "gpt-6-sol"/);
  assert.match(filtered,/model_reasoning_effort = "medium"/);
  assert.match(filtered,/\[profiles\.fast\]/);
  assert.match(filtered,/\[model_providers\.custom\]/);
- assert.doesNotMatch(filtered,/plugins|mcp_servers|notify|browser/);
+ assert.match(filtered,/plugins.*browser/);
+ assert.match(filtered,/mcp_servers\.node_repl/);
+ assert.doesNotMatch(filtered,/notify/);
 });
 
 test('两个 Agent 的沙箱都放行 zsh heredoc 与 /dev/null，只拦工作台端口',()=>{const quoteTest=profile=>{assert.match(profile,/\(literal "\/dev\/null"\)/);assert.match(profile,/\(literal "\/dev\/tty"\)/);assert.match(profile,/\(subpath "\/private\/tmp"\)/);assert.doesNotMatch(profile,/localhost:\*/);assert.doesNotMatch(profile,/deny file-write\*\)\s*\(allow file-write\*\)/)};quoteTest(claudeSandboxProfile({cwd:'/tmp/work',tmp:'/private/var/folders/x/T',stateDirs:['/tmp/isolated-state'],controllerPort:4000}));const codex=sandboxProfile({cwd:'/tmp/work',writable:['/private/var/folders/x/T','/Users/someone/.codex'],controllerPort:4000});quoteTest(codex);assert.match(codex,/\(deny network-outbound \(remote ip "localhost:4000"\)\)/)});
@@ -115,8 +114,18 @@ test('Claude 默认模型按 CLI 设置解析别名映射',()=>{
  assert.equal(resolveClaudeModel({settings:{model:'sonnet'},env:{ANTHROPIC_DEFAULT_SONNET_MODEL:'deepseek-ai/env-mapped'}}).model,'deepseek-ai/env-mapped');
  assert.deepEqual(resolveClaudeModel({settings:{},env:{}}),{model:null,alias:null,configured:null,source:'cli-default'});
 });
-test('table-video 同时授权读取同级的 prepare / execute 入口',async t=>{const parent=await mkdtemp(path.join(os.tmpdir(),'skills-'));t.after(()=>rm(parent,{recursive:true,force:true}));for(const name of ['table-video','table-video-prepare','table-video-execute'])await mkdir(path.join(parent,name),{recursive:true});const root=path.join(parent,'table-video');await mkdir(path.join(root,'references'),{recursive:true});await mkdir(path.join(root,'assets/motion/production-core'),{recursive:true});await writeFile(path.join(root,'SKILL.md'),'# skill');for(const f of ['references/planning.md','references/style-and-motion.md','references/production.md','references/review-and-repair.md','assets/motion/production-core/scene.cjs','assets/motion/production-core/entry.jsx'])await writeFile(path.join(root,f),'# file');await writeFile(path.join(parent,'table-video-prepare/SKILL.md'),'# prepare');await writeFile(path.join(parent,'table-video-execute/SKILL.md'),'# execute');const adapter=new TableVideoAdapter({root});assert.deepEqual(await adapter.readDirs(),[root,path.join(parent,'table-video-prepare'),path.join(parent,'table-video-execute')])});
-test('适配器配置注册两个 Agent 与四个 Skill',async()=>{const registry=await loadRegistry('config/adapters.json');assert.deepEqual(Object.keys(registry.agents),['codex','claude']);assert.deepEqual(Object.keys(registry.skills),['video-talkcraft','video-shotcraft','table-video','onetake']);assert.deepEqual(Object.keys(registry.artifacts),['talkcraft-artifacts']);assert.equal(registry.renderer.id,'remotion')});
+test('table-video 自包含，只授权读取 Skill 根目录',async t=>{
+ const parent=await mkdtemp(path.join(os.tmpdir(),'skills-'));t.after(()=>rm(parent,{recursive:true,force:true}));
+ const root=path.join(parent,'table-video');await mkdir(path.join(root,'references'),{recursive:true});await mkdir(path.join(root,'assets/motion/production-core'),{recursive:true});
+ await writeFile(path.join(root,'SKILL.md'),'# skill');
+ for(const f of ['references/planning.md','references/style-and-motion.md','references/production.md','references/review-and-repair.md','assets/motion/production-core/scene.cjs','assets/motion/production-core/entry.jsx'])await writeFile(path.join(root,f),'# file');
+ const adapter=new TableVideoAdapter({root});
+ assert.deepEqual(await adapter.readDirs(),[root]);
+ const check=await adapter.check();
+ assert.equal(check.siblings,undefined);
+ assert.equal((check.notes||[]).some(note=>/缺少两阶段入口/.test(note)),false);
+});
+test('适配器配置注册两个 Agent 与四个 Skill（素材创作不需要 Skill）',async()=>{const registry=await loadRegistry('config/adapters.json');assert.deepEqual(Object.keys(registry.agents),['codex','claude']);assert.deepEqual(Object.keys(registry.skills),['video-talkcraft','video-shotcraft','table-video','onetake']);assert.deepEqual(Object.keys(registry.artifacts),['talkcraft-artifacts']);assert.equal(registry.renderer.id,'remotion')});
 
 test('Shotcraft 官方模板配色主题从 Skill 真实文件读取',async t=>{
  const root=await mkdtemp(path.join(os.tmpdir(),'shot-theme-'));t.after(()=>rm(root,{recursive:true,force:true}));
@@ -140,29 +149,21 @@ test('Talkcraft 阶段任务要求原生 Remotion、SHOTBOOK 与真实卡片来�
  assert.equal(adapter.nativeWorkflow.engine,'native');
  assert.equal(adapter.nativeWorkflow.requiresShotbook,true);
  const plan=await adapter.prepareTask({id:'p',stage:'plan',brief:'说明',assets:[]});
- assert.match(plan,/cards-index\.json/);
- assert.doesNotMatch(plan,/不要读取 cards-index/);
+ assert.match(plan,/SKILL\.md/);
+ assert.match(plan,/creative-plan\.json/);
  assert.doesNotMatch(plan,/工具预算/);
- assert.match(plan,/Skill 原生工作台.*由平台托管/);
+ assert.doesNotMatch(plan,/工作台.*由平台托管|studio-artifacts\.json/);
  const key=await adapter.prepareTask({id:'k',stage:'keyframes',brief:'说明',assets:[]});
  assert.match(key,/SHOTBOOK/);
- assert.match(key,/shotbook\.md/);
- assert.match(key,/cards-index\.json/);
- assert.doesNotMatch(key,/不要读取卡片源码/);
- assert.match(key,/可按 Skill 规范读取对应卡片源码/);
- assert.doesNotMatch(key,/不要一次读完整库/);
+ assert.match(key,/storyboard\.json/);
+ assert.match(key,/SHOTBOOK/);
  const shot=await adapter.prepareTask({id:'s',stage:'storyboard',brief:'说明',assets:[]});
- assert.match(shot,/原生 Remotion 工程/);
- assert.match(shot,/平台.*自动接入并打开|自动接入并打开/);
- assert.doesNotMatch(shot,/不要启动 Skill 自身工作台/);
- assert.match(shot,/lock-project|link-project\.sh/);
+ assert.match(shot,/首镜实现/);
+ assert.match(shot,/原生文件/);
  assert.match(shot,/motionSources/);
- assert.match(shot,/template\/cards\/<id>\.tsx/);
- assert.doesNotMatch(shot,/动效先走本地特效注册表 motion-registry\.json/);
- assert.match(shot,/motionSkill\.cards/);
  const prod=await adapter.prepareTask({id:'r',stage:'production',brief:'说明',assets:[]});
  assert.match(prod,/motionSources/);
- assert.match(prod,/平台时间轴组件名/);
+ assert.match(prod,/studio-artifacts\.json/);
 });
 
 test('Codex 默认模型如实读取 ~/.codex/config.toml，无法读取时回退 CLI 默认',async t=>{
@@ -171,4 +172,121 @@ test('Codex 默认模型如实读取 ~/.codex/config.toml，无法读取时回�
  assert.deepEqual(await readCodexDefaultModel(root),{model:null,source:'cli-default'});
  await writeFile(path.join(root,'config.toml'),'model = "gpt-5.6-luna"\nmodel_reasoning_effort = "medium"\n[profiles.x]\nmodel = "ignored"\n');
  assert.deepEqual(await readCodexDefaultModel(root),{model:'gpt-5.6-luna',source:'~/.codex/config.toml'});
+});
+
+test('连续会话仍获得当前阶段契约，完整任务数据通过文件按需读取',async t=>{
+ const root=await fixture(t);
+ const adapter=new NativeSkillAdapter(spec,{root});
+ const task={stage:'production',brief:'制作短片',contextFile:'skills_producer/context/task.json',script:{text:'VERY_LONG_CONTEXT'},approvedPlan:{description:'VERY_LONG_CONTEXT'}};
+ const prompt=await adapter.prepareResumeTask(task);
+ assert.match(prompt,/继续当前项目会话/);
+ assert.match(prompt,/studio-artifacts\.json/);
+ assert.match(prompt,/skills_producer\/context\/task\.json/);
+ assert.doesNotMatch(prompt,/VERY_LONG_CONTEXT|不安装|禁止.*node_modules/);
+ assert.ok(prompt.length<1200);
+});
+
+test('Codex 任务使用 Git marketplace 的已安装本地副本，避免每轮联网更新',async t=>{
+ const {cachedMarketplaceConfig}=await import('../apps/server/src/agents/codex-runner.ts');
+ const root=await fixture(t);
+ const local=path.join(root,'.tmp','marketplaces','video-sop');
+ await mkdir(local,{recursive:true});
+ const config='[marketplaces.video-sop]\nsource_type = "git"\nsource = "https://example.com/marketplace.git"\n\n[plugins."video-sop@video-sop"]\nenabled = true\n';
+ const prepared=cachedMarketplaceConfig(config,root);
+ assert.match(prepared,/source_type = "local"/);
+ assert.ok(prepared.includes(JSON.stringify(local)));
+ assert.doesNotMatch(prepared,/https:\/\/example\.com/);
+ assert.match(prepared,/enabled = true/);
+});
+
+test('Agent 子进程继承 macOS 系统代理，保留用户环境配置与本机服务例外',async()=>{
+ const {proxyEnvironment}=await import('../apps/server/src/agents/sandbox.ts');
+ const settings=`<dictionary> {
+  ExceptionsList : <array> {
+   0 : 127.0.0.1
+   1 : *.local
+  }
+  HTTPEnable : 1
+  HTTPPort : 7897
+  HTTPProxy : 127.0.0.1
+  HTTPSEnable : 1
+  HTTPSPort : 7897
+  HTTPSProxy : 127.0.0.1
+ }`;
+ const env=proxyEnvironment(settings,{});
+ assert.equal(env.HTTPS_PROXY,'http://127.0.0.1:7897');
+ assert.equal(env.http_proxy,'http://127.0.0.1:7897');
+ assert.match(env.NO_PROXY,/localhost/);
+ assert.match(env.NO_PROXY,/\.local/);
+ const custom=proxyEnvironment(settings,{HTTPS_PROXY:'http://custom:8000',NO_PROXY:'internal'});
+ assert.equal(custom.HTTPS_PROXY,undefined);
+ assert.equal(custom.NO_PROXY,undefined);
+ assert.deepEqual(proxyEnvironment(settings,{ALL_PROXY:'socks5://custom:8080'}),{});
+});
+
+test('MCP 显式 CODEX_HOME 使用当前项目隔离目录',async()=>{
+ const {isolatedMcpHome}=await import('../apps/server/src/agents/codex-runner.ts');
+ const config='[mcp_servers.node_repl.env]\nCODEX_HOME = "/users/example/.codex"\nNODE_REPL_NODE_PATH = "/usr/bin/node"\n';
+ const prepared=isolatedMcpHome(config,'/tmp/task/codex-state');
+ assert.match(prepared,/CODEX_HOME = "\/tmp\/task\/codex-state"/);
+ assert.match(prepared,/NODE_REPL_NODE_PATH = "\/usr\/bin\/node"/);
+});
+
+test('外层已隔离时 Node REPL 使用其支持的原生选项，避免嵌套 sandbox',async()=>{
+ const {isolatedMcpHome}=await import('../apps/server/src/agents/codex-runner.ts');
+ const source='[mcp_servers.node_repl]\ncommand = "/opt/bin/node_repl"\nargs = []\n\n[mcp_servers.another]\ncommand = "/opt/bin/tool"\nargs = ["existing"]\n';
+ const config=isolatedMcpHome(source,'/tmp/task',command=>command.endsWith('/node_repl'));
+ assert.match(config,/args = \["--disable-sandbox", \]/);
+ assert.match(config,/args = \["existing"\]/);
+ assert.equal(isolatedMcpHome(config,'/tmp/task',command=>command.endsWith('/node_repl')).match(/--disable-sandbox/g).length,1);
+});
+
+test('工具缓存指向项目工作区可写目录：EARSHOT_HOME 继承 XDG_CACHE_HOME 的沙箱边界',()=>{
+ // earshot derives its cache from EARSHOT_HOME (not XDG_CACHE_HOME); under the
+ // Seatbelt sandbox only the project workspace is writable, so both must point
+ // inside .studio-cache.
+ const env=toolCacheEnvironment('/tmp/work');
+ assert.equal(env.XDG_CACHE_HOME,'/tmp/work/.studio-cache');
+ assert.equal(env.EARSHOT_HOME,'/tmp/work/.studio-cache/earshot');
+ assert.match(path.resolve(env.EARSHOT_HOME),/^\/tmp\/work\/\.studio-cache\//);
+ // The sandbox allows the workspace tree, so the nested cache is writable.
+ const profile=claudeSandboxProfile({cwd:'/tmp/work',tmp:'/private/tmp',stateDirs:['/tmp/state'],controllerPort:5173});
+ assert.match(profile,/\(subpath "\/tmp\/work"\)/);
+});
+
+test('内建预设（素材创作）可精简挂载：Claude 不链接 skills/commands/plugins，Codex 不链接用户 skills 与插件',async t=>{
+ const {prepareClaudeConfig}=await import('../apps/server/src/agents/claude-runner.ts');
+ const {minimalCodexConfigFor}=await import('../apps/server/src/agents/codex-runner.ts');
+ // Claude: built-in preset config dir keeps settings (model/env) but no skills/plugins.
+ const root=await mkdtemp(path.join(os.tmpdir(),'claude-min-'));t.after(()=>rm(root,{recursive:true,force:true}));
+ const source=path.join(root,'real-claude');await mkdir(path.join(source,'skills','alpha'),{recursive:true});await mkdir(path.join(source,'plugins','cache','p'),{recursive:true});
+ await writeFile(path.join(source,'settings.json'),JSON.stringify({model:'sonnet',env:{ANTHROPIC_MODEL:'m'},enabledPlugins:{'superpowers@claude-plugins-official':true}}));
+ await writeFile(path.join(source,'skills','alpha','SKILL.md'),'# alpha');
+ const full=path.join(root,'full');await prepareClaudeConfig({source,configDir:full,agentsSkills:null});
+ assert.ok((await readdir(path.join(full,'skills'))).includes('alpha'));
+ assert.ok((await lstat(path.join(full,'skills','alpha'))).isSymbolicLink());
+ assert.ok((await lstat(path.join(full,'plugins','cache','p'))).isSymbolicLink());
+ const minimal=path.join(root,'minimal');await prepareClaudeConfig({source,configDir:minimal,agentsSkills:null,includeResources:false});
+ assert.equal(existsSync(path.join(minimal,'skills')),false);
+ assert.equal(existsSync(path.join(minimal,'plugins')),false);
+ const settings=JSON.parse(await readFile(path.join(minimal,'settings.json'),'utf8'));
+ assert.equal(settings.model,'sonnet');
+ assert.equal(settings.env.ANTHROPIC_MODEL,'m');
+ assert.deepEqual(settings.enabledPlugins,{});
+ // Codex: built-in preset keeps model/provider/MCP but drops plugins and user skills.
+ const codexHome=await mkdtemp(path.join(os.tmpdir(),'codex-min-'));t.after(()=>rm(codexHome,{recursive:true,force:true}));
+ const realCodex=path.join(codexHome,'real'),target=path.join(codexHome,'target');
+ await mkdir(path.join(realCodex,'skills','video-talkcraft'),{recursive:true});await writeFile(path.join(realCodex,'skills','video-talkcraft','SKILL.md'),'# s');
+ await mkdir(path.join(realCodex,'plugins','cache','x'),{recursive:true});
+ await writeFile(path.join(realCodex,'config.toml'),'model = "gpt-5"\nmodel_reasoning_effort = "medium"\n\n[marketplaces.video-sop]\nsource_type = "git"\nsource = "https://example.com/m.git"\n\n[plugins."video-sop@video-sop"]\nenabled = true\n\n[mcp_servers.node_repl]\ncommand = "node"\n');
+ await prepareCodexHome(realCodex,target,undefined,{minimal:true});
+ assert.equal(existsSync(path.join(target,'skills','video-talkcraft')),false);
+ assert.equal(existsSync(path.join(target,'plugins','cache','x')),false);
+ const config=await readFile(path.join(target,'config.toml'),'utf8');
+ assert.match(config,/model = "gpt-5"/);
+ assert.match(config,/mcp_servers\.node_repl/);
+ assert.doesNotMatch(config,/\[plugins\./);
+ assert.doesNotMatch(config,/\[marketplaces\./);
+ assert.match(minimalCodexConfigFor('model = "x"\n[plugins."a@b"]\nenabled = true\n','minimal'),/model = "x"/);
+ assert.doesNotMatch(minimalCodexConfigFor('model = "x"\n[plugins."a@b"]\nenabled = true\n','minimal'),/plugins/);
 });

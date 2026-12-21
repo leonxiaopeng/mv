@@ -5,17 +5,17 @@ import os from 'node:os';
 import path from 'node:path';
 import {prepareTaskWorkspace} from '../apps/server/src/workflow/runtime-workspace.ts';
 
-test('任务工作目录不创建 node_modules，只清理旧版共享 runtime 链接',async t=>{
+test('任务工作目录保留 Skill 自己的依赖与共享 runtime 链接',async t=>{
  const dir=await mkdtemp(path.join(os.tmpdir(),'runtime-link-'));t.after(()=>rm(dir,{recursive:true,force:true}));
  const runtime=path.join(dir,'runtime-modules');await mkdir(path.join(runtime,'remotion'),{recursive:true});await writeFile(path.join(runtime,'remotion','package.json'),'{}');
  const cwd=path.join(dir,'project');await mkdir(path.join(cwd,'remotion'),{recursive:true});
- // Legacy version created symlinks in the project work directory; remove them.
+ // Native Skills may link shared dependencies for ESM imports.
  await symlink(runtime,path.join(cwd,'node_modules'),'dir');
  await symlink(runtime,path.join(cwd,'remotion','node_modules'),'dir');
  await prepareTaskWorkspace(cwd,runtime);
- await assert.rejects(()=>access(path.join(cwd,'node_modules')));
- await assert.rejects(()=>access(path.join(cwd,'remotion','node_modules')));
- await assert.rejects(()=>lstat(path.join(cwd,'node_modules')));
+ await access(path.join(cwd,'node_modules'));
+ await access(path.join(cwd,'remotion','node_modules'));
+ assert.equal((await lstat(path.join(cwd,'node_modules'))).isSymbolicLink(),true);
  // Fresh directories stay free of node_modules; calling again is idempotent.
  const fresh=path.join(dir,'fresh');await mkdir(fresh);
  await prepareTaskWorkspace(fresh,runtime);

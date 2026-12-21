@@ -14,7 +14,7 @@ export const defaultReviewAgent=(ctx:any,config:any)=>{
  if(isRegisteredAgent(ctx,explicit))return explicit;
  const stageAgent=config?.agent;
  const candidate=Object.keys(ctx?.agents||{}).find(id=>id!=='manual'&&id!==stageAgent);
- return candidate||null;
+ return candidate||(isRegisteredAgent(ctx,stageAgent)?stageAgent:null);
 };
 export const compactAgentText=(value:any,max:number)=>{const text=String(value||'');return text.length>max?text.slice(0,max)+'…':text};
 export const compactAgentAsset=(asset:any,keyframes:string[])=>{

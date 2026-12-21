@@ -11,6 +11,8 @@ export const statusForStage:Record<string,string>={
  keyframes:'PRODUCTION',
  storyboard:'PRODUCTION',
  production:'PRODUCTION',
+ 'draft-update':'PRODUCTION',
+ 'audio-review':'DELIVERY_REVIEW',
  'editor-preview':'PRODUCTION',
  'workbench-preview':'DELIVERY_REVIEW',
  export:'DELIVERY_REVIEW',
@@ -20,6 +22,7 @@ export const reviewForStage:Record<string,string>={
  keyframes:'PRODUCTION',
  storyboard:'PRODUCTION',
  production:'DELIVERY_REVIEW',
+ 'draft-update':'PLAN_REVIEW',
 };
 export function setState(project:any,status:PublicState,save:(p:any)=>unknown){
  project.status=status;project.history||=[];project.history.push({status,at:new Date().toISOString()});save(project);return project;
