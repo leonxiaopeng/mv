@@ -257,3 +257,13 @@ test('项目接口只对最新与最新带活动的任务返回 activity，SSE �
   assert.equal(out[2].activity.length,1);
   assert.equal(out[2].activityRev,1);
 });
+
+test('AgentActivity 使用共享 reducer，不再自己解析 CLI 日志展示实时过程',async()=>{
+  const {readFile}=await import('node:fs/promises');
+  const src=await readFile(new URL('../apps/web/src/components/AgentActivity.tsx',import.meta.url),'utf8');
+  assert.match(src,/mergeActivity/);
+  assert.match(src,/traceBlocks/);
+  assert.match(src,/packages\/shared\/src\/activity/);
+  assert.doesNotMatch(src,/limit=4|limit=3/);
+  assert.match(src,/parseAgentActivity/);
+});
