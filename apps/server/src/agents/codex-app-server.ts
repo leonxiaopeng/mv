@@ -99,7 +99,7 @@ export function createCodexTurnMapper():CodexTurnMapper{
  const textItems=new Set<string>();
  const textDeltas=new Map<string,string>();
  let lastReasoningItem='';
- const notification=(method:string,params:any={})=>{
+ const notification=(method:string,params:any={}):ActivityEventInput[]=>{
   const threadId=params?.threadId;
   if(threadId&&state.threadId&&threadId!==state.threadId)return [];
   if(method==='turn/started'){
@@ -110,7 +110,7 @@ export function createCodexTurnMapper():CodexTurnMapper{
    const itemId=String(params?.itemId||'');
    const delta=params?.delta?String(params.delta):'';
    if(itemId){textItems.add(itemId);if(delta)textDeltas.set(itemId,(textDeltas.get(itemId)||'')+delta)}
-   return delta?[{kind:'text',text:delta}]:[];
+   return delta?[{kind:'text',text:delta} as ActivityEventInput]:[];
   }
   if(method==='item/reasoning/summaryTextDelta'||method==='item/reasoning/textDelta'){
    const itemId=String(params?.itemId||'');
@@ -125,13 +125,13 @@ export function createCodexTurnMapper():CodexTurnMapper{
   if(method==='item/commandExecution/outputDelta'){
    const itemId=String(params?.itemId||'');
    const delta=params?.delta?String(params.delta):'';
-   return itemId&&delta?[{kind:'toolOutput',id:itemId,text:sliceOutput(delta)||''}]:[];
+   return itemId&&delta?[{kind:'toolOutput',id:itemId,text:sliceOutput(delta)||''} as ActivityEventInput]:[];
   }
   if(method==='item/fileChange/patchUpdated'){
    const item=params?.item;
-   if(item?.id)return [{kind:'tool',id:String(item.id),tool:'apply_patch',input:{changes:changeList(item)}}];
+   if(item?.id)return [{kind:'tool',id:String(item.id),tool:'apply_patch',input:{changes:changeList(item)}} as ActivityEventInput];
    const id=params?.itemId;
-   if(id&&Array.isArray(params?.changes))return [{kind:'tool',id:String(id),tool:'apply_patch',input:{changes:changeList(params)}}];
+   if(id&&Array.isArray(params?.changes))return [{kind:'tool',id:String(id),tool:'apply_patch',input:{changes:changeList(params)}} as ActivityEventInput];
    return [];
   }
   if(method==='item/started'||method==='item/completed'){
@@ -150,12 +150,12 @@ export function createCodexTurnMapper():CodexTurnMapper{
     const text=[...(Array.isArray(item.summary)?item.summary:[]),...(Array.isArray(item.content)?item.content:[])].filter(Boolean).join('\n\n');
     if(!text||reasonedItems.has(id))return [];
     reasonedItems.add(id);
-    return [{kind:'thinking',text,full:true}];
+    return [{kind:'thinking',text,full:true} as ActivityEventInput];
    }
    return itemToolEvents(item,completed);
   }
   if(method==='error'){
-   if(params?.willRetry)return [{kind:'status',text:'模型连接失败，正在重试…'}];
+   if(params?.willRetry)return [{kind:'status',text:'模型连接失败，正在重试…'} as ActivityEventInput];
    state.error=String(params?.error?.message||'');
    return [];
   }
@@ -170,7 +170,7 @@ export function createCodexTurnMapper():CodexTurnMapper{
    if(turn.status==='completed'){state.status='completed';return []}
    state.status='failed';
    state.error=String(turn.error?.message||state.error||`Codex turn ${turn.status||'failed'}`);
-   return [{kind:'error',text:state.error}];
+   return [{kind:'error',text:state.error} as ActivityEventInput];
   }
   return [];
  };
