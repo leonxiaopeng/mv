@@ -68,3 +68,57 @@ test('reducer: agentDone/finished 关闭未结束步骤，toolOutput 在无最�
   const done=mergeActivity([{at:1,kind:'text',text:'正在'}],{finished:true});
   assert.equal(done[0].finishedAt,1);
 });
+
+import {traceBlocks,activityFace,activityGroupKind,activityTarget,toolFileChanges,activityGroupSummary,thoughtLine,formatElapsed} from '../packages/shared/src/activity.ts';
+
+test('显示动词：中英文工具名归类，未知工具兜底',()=>{
+  assert.equal(activityFace({kind:'thinking'}).done,'已思考');
+  assert.equal(activityFace({kind:'error'}).done,'执行出错');
+  assert.equal(activityFace({kind:'tool',tool:'Bash'}).done,'已运行');
+  assert.equal(activityFace({kind:'tool',tool:'command_execution'}).kind,'command');
+  assert.equal(activityFace({kind:'tool',tool:'Read'}).done,'已读取');
+  assert.equal(activityFace({kind:'tool',tool:'Write'}).done,'已编辑');
+  assert.equal(activityFace({kind:'tool',tool:'apply_patch'}).done,'已编辑');
+  assert.equal(activityFace({kind:'tool',tool:'Grep'}).kind,'search');
+  assert.equal(activityFace({kind:'tool',tool:'WebSearch'}).kind,'web');
+  assert.equal(activityFace({kind:'tool',tool:'update_plan'}).kind,'plan');
+  assert.equal(activityFace({kind:'tool',tool:'mcp__fs__read_file'}).kind,'tool');
+  assert.equal(activityFace({kind:'tool',tool:'SomeUnknown'}).busy,'正在调用工具');
+});
+
+test('展示目标：文件只取 basename，命令取首行，apply_patch 多文件显示数量',()=>{
+  assert.equal(activityTarget({kind:'tool',tool:'Read',input:{file_path:'/w/src/a.tsx'}}),'a.tsx');
+  assert.equal(activityTarget({kind:'tool',tool:'Bash',input:{command:'npm test\nmore'}}),'npm test');
+  assert.equal(activityTarget({kind:'tool',tool:'apply_patch',input:{changes:[{path:'/w/a.ts'}]}}),'a.ts');
+  assert.equal(activityTarget({kind:'tool',tool:'apply_patch',input:{changes:[{path:'/w/a.ts'},{path:'/w/b.ts'}]}}),'2 个文件');
+  assert.equal(activityTarget({kind:'tool',tool:'mcp__fs__read_file',input:{}}),'fs/read_file');
+});
+
+test('文件改动：Claude Edit/Write 有行数，Codex changes 只有 kind',()=>{
+  assert.deepEqual(toolFileChanges({kind:'tool',tool:'Edit',input:{file_path:'/w/a.ts',old_string:'a\nb',new_string:'a\nb\nc\nd'}}),[{path:'a.ts',kind:'update',add:4,del:2}]);
+  assert.deepEqual(toolFileChanges({kind:'tool',tool:'Write',input:{file_path:'/w/a.ts',content:'a\nb\n'}}),[{path:'a.ts',kind:'add',add:2,del:0}]);
+  assert.deepEqual(toolFileChanges({kind:'tool',tool:'apply_patch',input:{changes:[{path:'/w/a.ts',kind:'update'},{path:'/w/b.ts',kind:'delete'}]}}),[{path:'a.ts',kind:'update'},{path:'b.ts',kind:'delete'}]);
+  assert.deepEqual(toolFileChanges({kind:'tool',tool:'Bash',input:{command:'ls'}}),[]);
+});
+
+test('分组、摘要与思考标题',()=>{
+  const steps=[
+    {id:'1',kind:'thinking',text:'先看分镜\n**调整镜头顺序**',finishedAt:2},
+    {id:'2',kind:'tool',tool:'Bash',toolId:'t',finishedAt:3},
+    {id:'3',kind:'tool',tool:'Read',toolId:'r',finishedAt:4},
+  ];
+  const blocks=traceBlocks(steps,{live:false});
+  assert.equal(blocks.length,1);
+  assert.equal(blocks[0].type,'activity');
+  assert.equal(blocks[0].steps.length,3);
+  const textBlocks=traceBlocks([{id:'a',kind:'text',text:'段落'},...steps],{live:false});
+  assert.equal(textBlocks[0].type,'text');
+  assert.equal(activityGroupSummary(steps),'已运行命令、读取文件');
+  assert.equal(activityGroupSummary(steps,{active:true}),'正在运行命令、读取文件');
+  assert.equal(activityGroupSummary([{id:'1',kind:'thinking',text:'x'}]),'已思考');
+  assert.equal(activityGroupKind(steps),'command');
+  assert.equal(thoughtLine('第一行\n第二行',false),'第一行');
+  assert.equal(thoughtLine('第一行\n**重点**\n第三行',true),'重点');
+  assert.equal(formatElapsed(4200),'4s');
+  assert.equal(formatElapsed(80000),'1m 20s');
+});
