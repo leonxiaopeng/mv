@@ -34,7 +34,7 @@ test('统一提示按实际 OneTake Skill 入口和用户所选 comp 目标提�
  const root=await onetakeFixture(t),adapter=new OnetakeAdapter({root});
  const build=(task)=>buildCreativePrompt({ctx:{store:{messages:()=>[]}},project:{id:'p',brief:'做一个发布短片'},job:{stage:task.stage},cwd:root,prepared:{primarySkill:adapter,secondarySkills:[]},task:{...task,skillManifest:[{id:adapter.id,root}]},contextFile:'skills_producer/context/task.json'});
  const plan=await build({stage:'plan',assets:['a.mp4']});
- assert.match(plan,/SKILL\.md/);assert.match(plan,/在方案获批前不要开始正式整片制作/);
+ assert.match(plan,/SKILL\.md/);assert.match(plan,/完整视频制作在方案获批后进行/);
  assert.doesNotMatch(plan,/Remotion|motionRefs/);
  const prod=await build({stage:'production',renderTarget:'comp'});
  assert.match(prod,/comp 入口.*render\.py/);

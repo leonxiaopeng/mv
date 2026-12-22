@@ -152,7 +152,7 @@ test('用户认可案例绑定实际作品和版本指纹，仅按选择复用�
  await writeFile(path.join(projectDir,video.path),'replaced');
  await assert.rejects(()=>library.saveCase({...args,license:{status:'accepted',note:'fixture'}}),/核验/);
  await writeFile(path.join(projectDir,video.path),originalPreview);
- await mkdir(path.join(projectDir,'ai_runtime'),{recursive:true});await writeFile(path.join(projectDir,'ai_runtime','auth.json'),'fixture not shared');
+ await mkdir(path.join(projectDir,'codex-state'),{recursive:true});await writeFile(path.join(projectDir,'codex-state','auth.json'),'fixture not shared');
  const record=await library.saveCase({...args,license:{status:'user_owned',note:'本地合成测试媒体，作者本人'}});assert.equal(record.status,'approved');
  assert.equal(record.metadata.creativeCase.revisionHash,revision.hash);assert.equal(record.metadata.creativeCase.sceneId,'s1');
  assert.equal(record.metadata.creativeCase.preview.kind,'video');assert.ok(record.metadata.creativeCase.preview.sha256);
@@ -161,7 +161,7 @@ test('用户认可案例绑定实际作品和版本指纹，仅按选择复用�
  const [selected]=await library.caseReferences([record.id]);
  assert.equal(selected.available,true);assert.notEqual(selected.source.root,projectDir);assert.ok(selected.source.root.startsWith(library.root+path.sep));
  assert.equal(await readFile(path.join(selected.source.root,'src','motion.tsx'),'utf8'),'export const motion = 1;');
- await assert.rejects(readFile(path.join(selected.source.root,'ai_runtime','auth.json')),{code:'ENOENT'});
+ await assert.rejects(readFile(path.join(selected.source.root,'codex-state','auth.json')),{code:'ENOENT'});
  assert.deepEqual(selected.preferences,['字幕少一点']);assert.equal(selected.source.params.scenes[0].implementation.props.title,'demo');
  const candidate=await library.saveComponentCandidate({caseId:record.id,entry:'src/motion.tsx',name:'fixture-card',parameters:{title:'demo'}});
  assert.equal(candidate.status,'candidate');assert.throws(()=>library.update(candidate.id,{status:'approved'}),/独立测试|维护者/);

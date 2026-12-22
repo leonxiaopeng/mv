@@ -17,7 +17,7 @@ import {buildTimelineProject} from './timeline.ts';
 // origin, independent of platform revisions and approvals. Revisions are only
 // created when a job finishes and the candidate is collected.
 
-const ignoreDirs=new Set(['node_modules','review','ai_runtime','skills_producer','public','assets','uploads','materials','input','inputs']);
+const ignoreDirs=new Set(['node_modules','review','skills_producer','public','assets','uploads','materials','input','inputs']);
 const posix=(value:string)=>value.replace(/\\/g,'/');
 
 function snapshotRoot(projectDir:string,jobId:string){return path.join(projectDir,'.studio','live-previews',jobId)}

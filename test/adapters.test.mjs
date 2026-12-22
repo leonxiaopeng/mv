@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,mkdir,writeFile,rm,symlink,lstat,realpath,readFile,readdir} from 'node:fs/promises';
-import {existsSync} from 'node:fs';
+import {existsSync,readFileSync} from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import {NativeSkillAdapter} from '../apps/server/src/skills/native.ts';
@@ -78,31 +78,29 @@ test('Claude 沙箱只允许任务目录、临时目录和任务隔离状态目�
  assert.match(codex,/subpath "\/tmp\/project\/\.runtime\/codex"/);
  assert.doesNotMatch(codex,/\.codex"/);
 });
-test('Codex 隔离目录迁移旧 skills 链接并保留独立系统技能目录',async t=>{
+test('Codex 隔离目录不链接宿主技能、插件缓存或 marketplace',async t=>{
  const root=await mkdtemp(path.join(os.tmpdir(),'codex-home-'));t.after(()=>rm(root,{recursive:true,force:true}));
  const realHome=path.join(root,'real'),target=path.join(root,'runtime');
- await mkdir(path.join(realHome,'skills','.system'),{recursive:true});
  await mkdir(path.join(realHome,'skills','custom'),{recursive:true});
- await writeFile(path.join(realHome,'skills','.system','marker'),'real');
+ await mkdir(path.join(realHome,'plugins','cache','p'),{recursive:true});
+ await writeFile(path.join(realHome,'skills','custom','SKILL.md'),'# host');
  await mkdir(target);await symlink(path.join(realHome,'skills'),path.join(target,'skills'));
  await prepareCodexHome(realHome,target);
- assert.equal((await lstat(path.join(target,'skills'))).isSymbolicLink(),false);
- assert.equal(await realpath(path.join(target,'skills','custom')),await realpath(path.join(realHome,'skills','custom')));
- await mkdir(path.join(target,'skills','.system'),{recursive:true});
- await writeFile(path.join(target,'skills','.system','marker'),'isolated');
- assert.equal(await readFile(path.join(realHome,'skills','.system','marker'),'utf8'),'real');
- await prepareCodexHome(realHome,target);
+ assert.equal(existsSync(path.join(target,'skills')),false);
+ assert.equal(existsSync(path.join(target,'plugins')),false);
+ assert.equal(readFileSync(path.join(realHome,'skills','custom','SKILL.md'),'utf8'),'# host');
 });
-test('隔离 Codex config 保留用户配置的模型、插件和 MCP 工具',()=>{
- const source=`notify = [\n  "hook",\n]\nmodel = "gpt-6-sol"\nmodel_reasoning_effort = "medium"\n\n[plugins."browser@openai-bundled"]\nenabled = true\n\n[mcp_servers.node_repl]\ncommand = "node"\n\n[profiles.fast]\nmodel = "gpt-fast"\n\n[model_providers.custom]\nbase_url = "https://example.com"\n`;
+test('隔离 Codex config 只保留模型、MCP 等运行配置，不携带宿主插件和 marketplace',()=>{
+ const source=`notify = [\n  "hook",\n]\nmodel = "gpt-6-sol"\nmodel_reasoning_effort = "medium"\n\n[plugins."browser@openai-bundled"]\nenabled = true\n\n[marketplaces.foo]\nsource_type = "git"\nsource = "https://example.com/foo.git"\n\n[mcp_servers.node_repl]\ncommand = "node"\n\n[profiles.fast]\nmodel = "gpt-fast"\n\n[model_providers.custom]\nbase_url = "https://example.com"\n`;
  const filtered=minimalCodexConfig(source);
  assert.match(filtered,/model = "gpt-6-sol"/);
  assert.match(filtered,/model_reasoning_effort = "medium"/);
  assert.match(filtered,/\[profiles\.fast\]/);
  assert.match(filtered,/\[model_providers\.custom\]/);
- assert.match(filtered,/plugins.*browser/);
  assert.match(filtered,/mcp_servers\.node_repl/);
  assert.doesNotMatch(filtered,/notify/);
+ assert.doesNotMatch(filtered,/plugins/);
+ assert.doesNotMatch(filtered,/marketplaces/);
 });
 
 test('两个 Agent 的沙箱都放行 zsh heredoc 与 /dev/null，只拦工作台端口',()=>{const quoteTest=profile=>{assert.match(profile,/\(literal "\/dev\/null"\)/);assert.match(profile,/\(literal "\/dev\/tty"\)/);assert.match(profile,/\(subpath "\/private\/tmp"\)/);assert.doesNotMatch(profile,/localhost:\*/);assert.doesNotMatch(profile,/deny file-write\*\)\s*\(allow file-write\*\)/)};quoteTest(claudeSandboxProfile({cwd:'/tmp/work',tmp:'/private/var/folders/x/T',stateDirs:['/tmp/isolated-state'],controllerPort:4000}));const codex=sandboxProfile({cwd:'/tmp/work',writable:['/private/var/folders/x/T','/Users/someone/.codex'],controllerPort:4000});quoteTest(codex);assert.match(codex,/\(deny network-outbound \(remote ip "localhost:4000"\)\)/)});
@@ -190,17 +188,23 @@ test('连续会话仍获得当前阶段契约，完整任务数据通过文件�
  assert.ok(prompt.length<1200);
 });
 
-test('Codex 任务使用 Git marketplace 的已安装本地副本，避免每轮联网更新',async t=>{
- const {cachedMarketplaceConfig}=await import('../apps/server/src/agents/codex-runner.ts');
- const root=await fixture(t);
- const local=path.join(root,'.tmp','marketplaces','video-sop');
- await mkdir(local,{recursive:true});
- const config='[marketplaces.video-sop]\nsource_type = "git"\nsource = "https://example.com/marketplace.git"\n\n[plugins."video-sop@video-sop"]\nenabled = true\n';
- const prepared=cachedMarketplaceConfig(config,root);
- assert.match(prepared,/source_type = "local"/);
- assert.ok(prepared.includes(JSON.stringify(local)));
- assert.doesNotMatch(prepared,/https:\/\/example\.com/);
- assert.match(prepared,/enabled = true/);
+test('项目不会把宿主个人 skills、plugins 或 marketplace 复制进隔离运行目录',async t=>{
+ const {prepareClaudeConfig}=await import('../apps/server/src/agents/claude-runner.ts');
+ const root=await mkdtemp(path.join(os.tmpdir(),'claude-slim-'));t.after(()=>rm(root,{recursive:true,force:true}));
+ const source=path.join(root,'real-claude');
+ await mkdir(path.join(source,'skills','alpha'),{recursive:true});
+ await mkdir(path.join(source,'plugins','cache','p'),{recursive:true});
+ await writeFile(path.join(source,'skills','alpha','SKILL.md'),'# alpha');
+ await writeFile(path.join(source,'settings.json'),JSON.stringify({model:'sonnet',env:{ANTHROPIC_MODEL:'m'},enabledPlugins:{'superpowers@claude-plugins-official':true},extraKnownMarketplaces:{lemolab:{source:{source:'github',repo:'x/y'}}},statusLine:{type:'command',command:'npx hud'}}));
+ const configDir=path.join(root,'config');await prepareClaudeConfig({source,configDir});
+ assert.equal(existsSync(path.join(configDir,'skills')),false);
+ assert.equal(existsSync(path.join(configDir,'plugins')),false);
+ const settings=JSON.parse(await readFile(path.join(configDir,'settings.json'),'utf8'));
+ assert.equal(settings.model,'sonnet');
+ assert.equal(settings.env.ANTHROPIC_MODEL,'m');
+ assert.equal(settings.enabledPlugins,undefined);
+ assert.equal(settings.extraKnownMarketplaces,undefined);
+ assert.equal(settings.statusLine,undefined);
 });
 
 test('Agent 子进程继承 macOS 系统代理，保留用户环境配置与本机服务例外',async()=>{
@@ -258,39 +262,3 @@ test('工具缓存指向项目工作区可写目录：EARSHOT_HOME 继承 XDG_CA
  assert.match(profile,/\(subpath "\/tmp\/work"\)/);
 });
 
-test('内建预设（素材创作）可精简挂载：Claude 不链接 skills/commands/plugins，Codex 不链接用户 skills 与插件',async t=>{
- const {prepareClaudeConfig}=await import('../apps/server/src/agents/claude-runner.ts');
- const {minimalCodexConfigFor}=await import('../apps/server/src/agents/codex-runner.ts');
- // Claude: built-in preset config dir keeps settings (model/env) but no skills/plugins.
- const root=await mkdtemp(path.join(os.tmpdir(),'claude-min-'));t.after(()=>rm(root,{recursive:true,force:true}));
- const source=path.join(root,'real-claude');await mkdir(path.join(source,'skills','alpha'),{recursive:true});await mkdir(path.join(source,'plugins','cache','p'),{recursive:true});
- await writeFile(path.join(source,'settings.json'),JSON.stringify({model:'sonnet',env:{ANTHROPIC_MODEL:'m'},enabledPlugins:{'superpowers@claude-plugins-official':true}}));
- await writeFile(path.join(source,'skills','alpha','SKILL.md'),'# alpha');
- const full=path.join(root,'full');await prepareClaudeConfig({source,configDir:full,agentsSkills:null});
- assert.ok((await readdir(path.join(full,'skills'))).includes('alpha'));
- assert.ok((await lstat(path.join(full,'skills','alpha'))).isSymbolicLink());
- assert.ok((await lstat(path.join(full,'plugins','cache','p'))).isSymbolicLink());
- const minimal=path.join(root,'minimal');await prepareClaudeConfig({source,configDir:minimal,agentsSkills:null,includeResources:false});
- assert.equal(existsSync(path.join(minimal,'skills')),false);
- assert.equal(existsSync(path.join(minimal,'plugins')),false);
- const settings=JSON.parse(await readFile(path.join(minimal,'settings.json'),'utf8'));
- assert.equal(settings.model,'sonnet');
- assert.equal(settings.env.ANTHROPIC_MODEL,'m');
- assert.deepEqual(settings.enabledPlugins,{});
- // Codex: built-in preset keeps model/provider/MCP but drops plugins and user skills.
- const codexHome=await mkdtemp(path.join(os.tmpdir(),'codex-min-'));t.after(()=>rm(codexHome,{recursive:true,force:true}));
- const realCodex=path.join(codexHome,'real'),target=path.join(codexHome,'target');
- await mkdir(path.join(realCodex,'skills','video-talkcraft'),{recursive:true});await writeFile(path.join(realCodex,'skills','video-talkcraft','SKILL.md'),'# s');
- await mkdir(path.join(realCodex,'plugins','cache','x'),{recursive:true});
- await writeFile(path.join(realCodex,'config.toml'),'model = "gpt-5"\nmodel_reasoning_effort = "medium"\n\n[marketplaces.video-sop]\nsource_type = "git"\nsource = "https://example.com/m.git"\n\n[plugins."video-sop@video-sop"]\nenabled = true\n\n[mcp_servers.node_repl]\ncommand = "node"\n');
- await prepareCodexHome(realCodex,target,undefined,{minimal:true});
- assert.equal(existsSync(path.join(target,'skills','video-talkcraft')),false);
- assert.equal(existsSync(path.join(target,'plugins','cache','x')),false);
- const config=await readFile(path.join(target,'config.toml'),'utf8');
- assert.match(config,/model = "gpt-5"/);
- assert.match(config,/mcp_servers\.node_repl/);
- assert.doesNotMatch(config,/\[plugins\./);
- assert.doesNotMatch(config,/\[marketplaces\./);
- assert.match(minimalCodexConfigFor('model = "x"\n[plugins."a@b"]\nenabled = true\n','minimal'),/model = "x"/);
- assert.doesNotMatch(minimalCodexConfigFor('model = "x"\n[plugins."a@b"]\nenabled = true\n','minimal'),/plugins/);
-});

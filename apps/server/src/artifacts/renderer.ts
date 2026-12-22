@@ -1,11 +1,11 @@
 import {renderHtml} from '../../../renderer/src/nmt.ts';
 import path from 'node:path';
 import {access,cp,mkdir,stat,readFile,} from 'node:fs/promises';
-import {renderStallMs,run} from '../agents/process.ts';
+import {run} from '../agents/process.ts';
 import {assert} from '../../../../packages/shared/src/contracts.ts';
-import {runtimePath} from '../workflow/context.ts';
+import {runtimePath,runtimeRoot} from '../workflow/context.ts';
 import {safeFile,fileHash} from './collector.ts';
-import {compRenderKey,compRenderTimeoutMs,compRenderWorkers,isCompRenderInterruption,prepareCompFrames,renderProgressOf,pruneCompRenderCaches} from './comp-resume.ts';
+import {compRenderKey,compRenderWorkers,isCompRenderInterruption,prepareCompFrames,renderProgressOf,pruneCompRenderCaches} from './comp-resume.ts';
 import type {Timeline} from '../../../../packages/shared/src/timeline.ts';
 import {renderTimeline} from '../../../renderer/src/engine.ts';
 import {RemotionRenderer as NativeRemotionRenderer} from '../../../renderer/src/legacy/renderer.ts';
@@ -70,7 +70,7 @@ export class RemotionRenderer {
     const args=['-y','-v','error','-i',preview];
     if(quality==='pilot'&&a.scenes?.[0]?.durationFrames)args.push('-t',String(a.scenes[0].durationFrames/a.fps));
     args.push('-c:v','libx264','-crf',quality==='final'?'18':'26','-c:a','aac','-movflags','+faststart',output);
-    await this.run('ffmpeg',args,{signal:options.signal,timeout:120000});
+    await this.run('ffmpeg',args,{signal:options.signal});
    }
    return {warnings};
   }
@@ -158,7 +158,7 @@ export class RemotionRenderer {
    if(count){args.push('--resume');options.onLog?.(`\n[渲染恢复] 已找到 ${count} 张完整帧，继续补齐剩余帧。\n`)}
   }
   try{
-   await this.run(a.compRenderer.python,args,{cwd,timeout:compRenderTimeoutMs(),stall:renderStallMs(),progress:renderProgressOf,signal:options.signal,onLog:options.onLog||(()=>{}),processGroup:true});
+   await this.run(a.compRenderer.python,args,{cwd,progress:renderProgressOf,signal:options.signal,onLog:options.onLog||(()=>{}),processGroup:true});
   }catch(error:any){
    const message=String(error?.message||error);
    const err:any=new Error('comp 渲染失败：'+message+'；原生渲染现场保留于 '+path.relative(cwd,dir));
@@ -172,7 +172,7 @@ export class RemotionRenderer {
   // render.py --final uses fps 60 and scale 2 over the composition's authored size (1920x1080 → 4K).
   const override=quality==='final'?{fps:60,width:a.width*2,height:a.height*2}:{fps:a.fps,width:a.width,height:a.height};
   const checked=await this.validateVideo(output,a,undefined,override);
-  if(key)await pruneCompRenderCaches(runtimePath(cwd,'')).catch(()=>{});
+  if(key)await pruneCompRenderCaches(runtimeRoot(cwd)).catch(()=>{});
   return {warnings:checked.warnings};
  }
  /** Re-render one scene only and write it to a standalone clip. Used by the

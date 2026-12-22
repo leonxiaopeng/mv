@@ -38,7 +38,7 @@ export async function muxAudio(cwd:string,video:string,output:string,tracks:Audi
  // explicit gains/automation of the authored tracks, rather than guessing speech.
  filters.push(mixFilter(labels,duration));
  args.push('-filter_complex',filters.join(';'),'-map','0:v:0','-map','[mix]','-c:v','copy','-c:a','aac','-b:a','192k','-t',String(duration),'-movflags','+faststart',output);
- try{await run('ffmpeg',args,{cwd,signal,timeout:120000})}
+ try{await run('ffmpeg',args,{cwd,signal})}
  catch(error:any){if(signal?.aborted)throw error;await cp(video,output);warnings.push('音效混音失败，保留画面继续交审：'+error.message)}
  if(voice&&music)warnings.push('人声与配乐已按显式增益混音；请核对口播区间的配乐压低设置');
  return {warnings};
@@ -137,7 +137,7 @@ export async function mixNmtPreviewAudio({cwd,artifact,actual,output,signal}:{cw
   filters.push(mixFilter(labels,duration));
   await mkdir(path.dirname(output),{recursive:true});
   args.push('-filter_complex',filters.join(';'),'-map','[mix]','-vn','-c:a','aac','-b:a','192k','-t',String(duration),output);
-  await run('ffmpeg',args,{signal,timeout:30000});
+  await run('ffmpeg',args,{signal});
   const meta=JSON.parse(await run('ffprobe',['-v','error','-show_entries','format=duration:stream=codec_type','-of','json',output],{signal,timeout:5000}));
   if(!meta.streams?.some((stream:any)=>stream.codec_type==='audio')||meta.streams.some((stream:any)=>stream.codec_type==='video')||Math.abs(Number(meta.format?.duration)-duration)>Math.max(.1,1/fps))throw new Error('实际混音缺少正确的音频覆盖范围');
   await run('ffmpeg',['-v','error','-xerror','-i',output,'-t','0.3','-f','null','-'],{signal,timeout:5000});

@@ -1,3 +1,4 @@
+import {hasCompletePlanPreview} from '../../../../packages/shared/src/review';
 import {useEffect,useState} from 'react';
 import {api,uploadManual} from '../api/client';
 import {AssetNeeds} from '../components/AssetNeeds';
@@ -74,7 +75,8 @@ export function CreativeAnalysis({project,action,capabilities}:{project:any;acti
  useEffect(()=>{setStyleConfirmed(false);setGapsConfirmed(false);setRenderIssuesConfirmed(false)},[plan?.revision?.hash,plan?.revision?.jobId]);
  const materialDraft=presetIsMaterial(project);
  useEffect(()=>{if(!materialDraft)return;let live=true;api(`/api/projects/${project.id}/sfx`).then(value=>{if(live)setSfx({assets:value.assets||[],instances:value.instances||[]})}).catch(()=>{});return()=>{live=false}},[project.id,materialDraft,plan?.revision?.jobId,plan?.revision?.hash]);
- const reviewing=project.status==='PLAN_REVIEW';
+ const waitingApproval=project.status==='WAITING_INPUT'&&plan?.checkpoint?.interactionId&&plan.checkpoint.expectedHash===plan.revision?.hash;
+ const reviewing=project.status==='PLAN_REVIEW'||waitingApproval;
  const data=plan?.plan;
  const needs=plan?.needs||data?.assets?.needs||[];
  const openNeeds=needs.filter((need:any)=>!['existing','supplied'].includes(need.status));
@@ -103,7 +105,7 @@ export function CreativeAnalysis({project,action,capabilities}:{project:any;acti
  const flow:string[]=Array.isArray(project.flow)&&project.flow.length?project.flow:['plan','keyframes','storyboard','production'];
  const planIndex=flow.indexOf('plan');
  const nextAfterPlan=planIndex>=0?flow[planIndex+1]:undefined;
- const nextGateLabel=nextAfterPlan==='keyframes'?'关键帧与分镜确认':nextAfterPlan==='storyboard'?'分镜与首镜确认':nextAfterPlan==='production'?'正式渲染与质检':'后续制作';
+ const nextGateLabel=nextAfterPlan==='keyframes'?'关键帧与分镜确认':nextAfterPlan==='storyboard'?'分镜与首镜确认':nextAfterPlan==='production'?'完整视频制作':'后续制作';
  const replan=async()=>{if(!feedback.trim())return;setBusy(true);try{if(await action('replan',{feedback}))setFeedback('')}finally{setBusy(false)}};
  const updateNote=async(assetId:string,text:string)=>{try{await api(`/api/projects/${project.id}/assets/note`,{assetId,description:text});refresh()}catch(e:any){setError(e.message)}};
  return <div className="creative-analysis">
@@ -242,8 +244,8 @@ export function CreativeAnalysis({project,action,capabilities}:{project:any;acti
       {styleFrames.length>0&&!styleConfirmed&&<p className="muted">请先查看并确认静态预览帧后再继续。</p>}
       {openNeeds.length>0&&<div className="panel need-gap-warning" role="alert"><strong>方案还有 {openNeeds.length} 项未满足的素材需求</strong><ul>{openNeeds.slice(0,6).map((need:any)=><li key={need.id}>{need.id} · {need.status==='to_generate'?'待生成':need.status==='to_retrieve'?'待检索':'未满足'} · {need.description}</li>)}</ul><p className="muted">这些缺口不会自动补齐：未配音时镜头时长只是估时，待检索的素材在制作前需要补充。请先在「素材需求」里补充，或确认接受这些缺口继续。</p><label className="style-confirm"><input type="checkbox" checked={gapsConfirmed} onChange={e=>setGapsConfirmed(e.target.checked)}/> 我已知悉以上素材缺口，按现有素材继续</label></div>}
       {materialDraft&&(project.revisions?.plan?.draft?.failedScenes?.length||0)>0&&<div className="panel need-gap-warning" role="alert"><strong>{project.revisions.plan.draft.failedScenes.length} 个镜头未成功渲染（{project.revisions.plan.draft.failedScenes.join('、')}）</strong><p className="muted">可以先提交修改让 AI 修复，或确认已知悉后继续。</p><label className="style-confirm"><input type="checkbox" checked={renderIssuesConfirmed} onChange={e=>setRenderIssuesConfirmed(e.target.checked)}/> 我已知悉未成功渲染的镜头，继续批准</label></div>}
-      <button disabled={busy||(styleFrames.length>0&&!styleConfirmed)||(openNeeds.length>0&&!gapsConfirmed)||((project.revisions?.plan?.draft?.failedScenes?.length||0)>0&&!renderIssuesConfirmed)} onClick={approve}>{busy?'正在提交…':(materialDraft?'批准初稿，进入成片制作':`确认预演，进入${nextGateLabel}`)}</button>
-      {materialDraft?<><label className="field-label">提交修改（只更新受影响镜头）<textarea value={feedback} onChange={e=>setFeedback(e.target.value)} placeholder="例如：第二镜换个颜色、开头加一个标题"/></label>
+      <button disabled={busy||(styleFrames.length>0&&!styleConfirmed)||(openNeeds.length>0&&!gapsConfirmed)||((project.revisions?.plan?.draft?.failedScenes?.length||0)>0&&!renderIssuesConfirmed)} onClick={approve}>{busy?'正在提交…':(hasCompletePlanPreview(project.revisions?.plan)?'批准方案，核验已有整片':`批准方案，进入${nextGateLabel}`)}</button>
+      {waitingApproval?<><label className="field-label">方案修改意见<textarea value={feedback} onChange={e=>setFeedback(e.target.value)}/></label><button disabled={busy||!feedback.trim()} onClick={()=>action('revise',{stage:'plan',feedback})}>提交返修</button></>:materialDraft?<><label className="field-label">提交修改（只更新受影响镜头）<textarea value={feedback} onChange={e=>setFeedback(e.target.value)} placeholder="例如：第二镜换个颜色、开头加一个标题"/></label>
       <button className="secondary" disabled={busy||!feedback.trim()} onClick={async()=>{if(!feedback.trim())return;setBusy(true);try{if(await action('draft/feedback',{text:feedback.trim()}))setFeedback('')}finally{setBusy(false)}}}>提交修改</button></>:<><label className="field-label">让 AI 重新规划<textarea value={feedback} onChange={e=>setFeedback(e.target.value)} placeholder="说明方向调整、素材取舍或风格变化；重新规划会使本方案与后续产物失效"/></label>
       <button className="secondary" disabled={busy||!feedback.trim()} onClick={replan}>重新规划</button></>}
      </>:(checkpoint?.status==='approved'&&(project.status==='PRODUCTION'||project.status==='DELIVERY_REVIEW'||project.status==='COMPLETED'))?<p className="muted">方案已批准；查看下方分镜与制作结果。修改素材或方案会失效对应审批版本。</p>:<p className="muted">{project.status==='FAILED'?'任务失败，请重试或重新规划。':'创作方案尚未批准；生成后可在这里审核。'}</p>}

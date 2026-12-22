@@ -4,7 +4,7 @@ import {projectDirectoryName} from '../artifacts/workspace.ts';
 import {runJob} from './job-runner.ts';
 import {watchLiveWorkbench,runWorkbenchApply} from './workbench-apply.ts';
 import {runReviewRepair} from './review-repair.ts';
-import {migrateProjectDirectories,prepareAgentAssets,create,enqueue,start,approve,revise,replan,invalidate,retry,postMessage,postScriptParagraph,submitDraftFeedback,answerInteraction,supplyNeed,saveEditor,cancel,remove,addStyleReference,startAudioReview} from './project-ops.ts';
+import {migrateProjectDirectories,prepareAgentAssets,create,enqueue,start,updateCreationSettings,approve,revise,replan,invalidate,retry,postMessage,postScriptParagraph,submitDraftFeedback,answerInteraction,supplyNeed,saveEditor,cancel,remove,addStyleReference,startAudioReview} from './project-ops.ts';
 import {scriptFor,scriptState,writePlanFiles,persistScript,editScript,ingestStageScript,ingestStagePlan} from './script-ops.ts';
 import {initReview,sanitizeReviewShapes,createReviewNote,dispatchReviewNote,respondReviewNote,setReviewShotStatus,refreshPreview,rollbackReviewVersion,reviewMutableFiles,saveVersionChanges,restoreSceneVersionFiles,setReviewVersion,syncWorkbench,reviewCodeFiles,reviewPipeline} from './review-notes.ts';
 import {normalizeAgentInteraction,pauseForInteraction,storyboardFilePath,refreshAssetManifest,refreshAssetManifestFile,writeAgentManifest,openCheckpoint,requireCheckpoint} from './interaction.ts';
@@ -42,6 +42,7 @@ export class Workflow {
  create(input){return create(this, input)}
  enqueue(project,stage,extra:any={}){return enqueue(this, project, stage, extra)}
  start(id){return start(this, id)}
+ updateCreationSettings(id:string,input:any={}){return updateCreationSettings(this, id, input)}
  // Approval binds the artifact hash to the checkpoint the Skill declared. A
  // stale plan or a changed revision cannot piggyback on an old approval.
  approve(id,stage,expectedHash,options:any={}){return approve(this, id, stage, expectedHash, options)}

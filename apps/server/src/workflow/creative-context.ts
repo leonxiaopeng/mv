@@ -2,8 +2,8 @@ import {readFile,writeFile} from 'node:fs/promises';
 import {existsSync} from 'node:fs';
 import path from 'node:path';
 import {relativeAssetPath} from '../../../../packages/shared/src/assets.ts';
-import {planContract} from '../../../../packages/shared/src/contracts.ts';
-import {contextPath,ensureContextDir,ensureRuntimeDir} from './context.ts';
+import {planContract,normalizeAgentEffort} from '../../../../packages/shared/src/contracts.ts';
+import {contextPath,ensureContextDir} from './context.ts';
 import {compactAgentManifest,compactMessages,interactionAnswerLabels,assetFinderPath,pageCapturePath,sfxSourcePath,_stylePromptMeta} from './agent-view.ts';
 import {prepareSoundTools} from '../skills/sound-tools.ts';
 import {prepareProjectReference} from '../breakdown/study.ts';
@@ -31,6 +31,7 @@ export function effectiveCreationConfig(project:any,stage?:string):any{
  if(creation&&typeof creation==='object'&&!project.config?.legacyStageOverrides)return {
   agent:creation.agent||Object.keys(project?.config?.agents||{})[0],
   model:creation.model||null,
+  effort:normalizeAgentEffort(creation.effort??null),
   artifact:creation.artifact||'talkcraft-artifacts',
   skillIds:Array.isArray(creation.skillIds)?creation.skillIds:(creation.skillIds?[String(creation.skillIds)]:[]),
   renderTarget:creation.renderTarget||null,
@@ -40,6 +41,7 @@ export function effectiveCreationConfig(project:any,stage?:string):any{
  return {
   agent:legacy.agent||Object.keys(project?.config?.agents||{})[0],
   model:legacy.model||null,
+  effort:normalizeAgentEffort(legacy.effort??null),
   artifact:legacy.artifact||'talkcraft-artifacts',
   skillIds:legacy.skill?[legacy.skill]:(Array.isArray(legacy.skillIds)?legacy.skillIds:[]),
   renderTarget:project?.template?.renderTarget||legacy.renderTarget||null,
@@ -65,7 +67,7 @@ export async function prepareCreativeContext({ctx,project,job,cwd,onLog=()=>{}}:
  const skillIds=config.skillIds||[];
  const primarySkill=skillIds[0]?ctx.skills?.[skillIds[0]]:null;
  const secondarySkills=skillIds.slice(1).map((id:string)=>ctx.skills?.[id]).filter(Boolean);
- await ensureContextDir(cwd);await ensureRuntimeDir(cwd);
+ await ensureContextDir(cwd);
  // Deterministic, incremental asset manifest. Media probing is cached by file
  // fingerprint; a failed optional probe never blocks the Agent start.
  project.assetManifest=await assetManifestFor(project);
@@ -110,6 +112,8 @@ export async function prepareCreativeContext({ctx,project,job,cwd,onLog=()=>{}}:
  if(ctx.library&&project.creativeReferences?.caseIds?.length&&typeof ctx.library.caseReferences==='function'){
   try{const refs=await ctx.library.caseReferences(project.creativeReferences.caseIds);caseReferences=refs.filter((entry:any)=>entry.available).map((entry:any)=>({...entry,preferences:(entry.preferences||[]).filter((pref:string)=>project.creativeReferences?.preferences?.includes(pref))}));for(const ref of refs.filter((entry:any)=>!entry.available))onLog('\n[案例参考] '+(ref.warning||'案例文件不可用')+'\n')}catch(error:any){onLog('\n[案例参考] '+error.message+'\n')}
  }
+ const decisions=ctx.store.interactions(project.id).filter((item:any)=>item.status==='answered').map((item:any)=>({question:item.question,answer:item.answer,stage:item.stage}));
+ if(decisions.length)await writeChanged(contextPath(cwd,'user-decisions.json'),JSON.stringify(decisions,null,2));
  const supplies=Array.isArray(project.assetSupplies)?project.assetSupplies:[];
  if(supplies.length)await writeChanged(contextPath(cwd,'content-facts.json'),JSON.stringify(supplies.map((item:any)=>({id:item.id,needId:item.needId,needDescription:item.needDescription,scenes:item.scenes||[],text:item.text||'',urls:item.urls||[],note:item.note||'',at:item.at})),null,2)).catch(()=>{});
  return {config,agent,primarySkill,secondarySkills,skillIds,soundDirs,styleContext,motionLibrary,motionRoot,skillManifest,reference,caseReferences,libraryIndex,hasSfxSource};
@@ -121,13 +125,15 @@ export async function writeTaskContext({ctx,project,job,cwd,prepared,extra={},in
  const {config,skillIds}=prepared;
  const skillManifest=prepared.skillManifest||[];
  const board=project.revisions?.storyboard?.artifact||project.revisions?.keyframes?.artifact||null;
- const messages=compactMessages(ctx.store.messages(project.id));
- const answered=ctx.store.interactions(project.id).filter((item:any)=>item.status==='answered').map((item:any)=>({stage:item.stage,type:item.type,question:item.question,options:item.options||[],questions:item.questions||null,answer:item.answer,answerLabels:interactionAnswerLabels(item,item.answer)})).slice(-8);
+ const resumable=Boolean(job.sessionId);
+ const messages=resumable?[]:compactMessages(ctx.store.messages(project.id),4,600);
+ const answered=ctx.store.interactions(project.id).filter((item:any)=>item.status==='answered'&&(!resumable||item.interactionId===job.interactionAnswer?.interactionId)).map((item:any)=>({stage:item.stage,type:item.type,question:item.question,options:item.options||[],questions:item.questions||null,answer:item.answer,answerLabels:interactionAnswerLabels(item,item.answer)})).slice(-8);
  const completionFeedback=job.feedbackItem?[job.feedbackItem]:Array.isArray(job.feedback)&&job.feedback.length?job.feedback:[];
  const task:any={
   id:job.id,stage:extra.stage||job.stage,intent,projectId:project.id,projectTitle:project.title,
+  currentWork:{stage:project.agentSession?.stage||null,summary:resumable?undefined:compactMessages(ctx.store.messages(project.id).filter((message:any)=>message.role==='assistant'),1,1600),entry:project.revisions?.production?.artifactManifest?.entry||project.revisions?.plan?.artifactManifest?.entry||null},
   brief:project.brief,aspect:project.aspect,preset:project.preset||null,creationMode:project.creationMode||null,
-  model:config.model,agent:config.agent,
+  model:config.model,effort:config.effort||null,agent:config.agent,
   skillIds,skillManifest,
   assets:(project.assets||[]).map(relativeAssetPath),
   assetManifest:compactAgentManifest(project.assetManifest),
@@ -155,13 +161,13 @@ export async function writeTaskContext({ctx,project,job,cwd,prepared,extra={},in
   workbench:extra.workbench||null,
  };
  const contextFile='skills_producer/context/task.json';
- await writeFile(contextPath(cwd,'task.json'),JSON.stringify({...task,assetManifest:undefined,assetManifestFile:'skills_producer/context/asset-manifest.json',resourcePaths:contextResources(project,cwd,prepared),approvedStoryboard:undefined,script:undefined,approvedPlan:project.revisions?.plan?.plan?contextRelPlan():null,approvedStoryboardFile:board?'skills_producer/context/approved-storyboard.json':null,scriptFile:project.script?'creative-script.json':null,contextFile},null,2));
+ await writeFile(contextPath(cwd,'task.json'),JSON.stringify({...task,assets:resumable||job.sceneId?undefined:task.assets,assetManifest:undefined,assetManifestFile:'skills_producer/context/asset-manifest.json',resourcePaths:contextResources(project,cwd,prepared),approvedStoryboard:undefined,script:undefined,approvedPlan:project.revisions?.plan?.plan?contextRelPlan():null,approvedStoryboardFile:board?'skills_producer/context/approved-storyboard.json':null,scriptFile:project.script?'creative-script.json':null,contextFile},null,2));
  return {task,contextFile};
 }
 const contextRelPlan=()=> 'skills_producer/context/approved-plan.json';
 
 function contextResources(project:any,cwd:string,prepared:any){
- const files=['asset-manifest.json','motion-registry.json','sound-tools.json','asset-finder.mjs','page-capture.mjs',
+ const files=['user-decisions.json','asset-manifest.json','motion-registry.json','sound-tools.json','asset-finder.mjs','page-capture.mjs',
   ...(project.revisions?.plan?.plan?['approved-plan.json']:[]),
   ...(project.revisions?.storyboard?.artifact||project.revisions?.keyframes?.artifact?['approved-storyboard.json']:[]),
   ...(project.assetSupplies?.length?['content-facts.json']:[]),
@@ -200,9 +206,9 @@ export async function buildCreativePrompt({ctx,project,job,cwd,prepared,task,con
  const answered=Array.isArray(task.answeredInteractions)&&task.answeredInteractions.length?`\n已由用户回答的问题：${JSON.stringify(task.answeredInteractions.map(({question,answer,answerLabels}:any)=>({question,answer,answerLabels})))}。按用户授权结合当前素材与 Skill 规则自行推进。`:'';
  const recordedNote=project.script&&hasRecordedNarration(project,project.script)?'\n已有录音或字幕的真实口播内容及时间来自原素材，由平台锁定保留。':'';
  const scopeLine=intent==='plan'||intent==='create'
-  ? '当前授权：先理解素材与需求，形成可审核的方案与初稿（可播放样例/短样片/完整草稿），在方案获批前不要开始正式整片制作。用户批准方案后再正式制作。'
+  ? '当前授权：理解素材与需求，提交可审核的创作方案，说明内容、预计时长和待确认决定。仅当用户要求或实际确认需要时制作短样片，并标明它覆盖的片段与整片尚待完成的内容。完整视频制作在方案获批后进行。'
   : intent==='production'
-   ? task.stage==='keyframes'?'当前授权：按已批准范围完成当前历史关键帧确认，不进入后续未授权制作。':'当前授权：按已批准方案完成正式作品，交付可播放的完整预览供用户审核成片；未获成片批准前不执行高清导出。'
+   ? task.stage==='keyframes'?'当前授权：按已批准范围完成当前历史关键帧确认，不进入后续未授权制作。':'当前授权：从现有工程继续，按已批准方案补齐尚未完成的内容；已有完整作品时仅核验并复用，交付可播放的完整预览供用户审核成片；未获成片批准前不执行高清导出。'
    : intent==='storyboard'?'当前授权：按已批准范围完成分镜或首镜样片供审核，不进入未获授权的整片制作。'
    : intent==='revision'
     ? '当前授权：只处理本轮用户反馈涉及的修改；保存并保持其他已确认内容不变，完成后交付新的可播放版本供用户复核。'
@@ -224,7 +230,7 @@ export async function buildCreativePrompt({ctx,project,job,cwd,prepared,task,con
  if(target==='timeline')targetLines.push('当前渲染目标为时间线工程：登记真实时间线及实际媒体依赖。');
  if(target==='comp')targetLines.push('当前渲染目标为单文件 HTML 合成：提供 comp 入口（window.__seek 或原生 render.py 协议）与音轨；原生脚本断言与采样由平台按需执行。');
  targetLines.push('平台阶段边界：只在当前项目工作目录写入；平台控制代码、数据库、审批记录和工具安装目录只读。平台登记实际可播放作品，审批由用户完成；不强制固定产物格式。');
- const toolsNote='共享运行时通过 STUDIO_RUNTIME_MODULES / NODE_PATH 提供，浏览器通过 CHROME_PATH 提供。未执行的检查如实记录为未检查。';
+ const toolsNote='验证当前视频的画面、声音、时长和播放效果；平台仓库的构建、测试和开发排障不属于视频制作任务。共享运行时通过 STUDIO_RUNTIME_MODULES / NODE_PATH 提供，浏览器通过 CHROME_PATH 提供。未执行的检查如实记录为未检查。';
  const resumeErrorNote=job.resumeFromJobId&&job.resumeError?`上次任务错误：${job.resumeError}。已有文件保留，请从当前文件和进度继续。`:'';
  const baseParts=[
   scopeLine,latestUserNote,resumeErrorNote,answered,recordedNote,
@@ -244,8 +250,8 @@ export async function buildCreativePrompt({ctx,project,job,cwd,prepared,task,con
   project.creationMode?`用户选择的创作模式：${project.creationMode}${project.creationModeNotice?`（${project.creationModeNotice}）`:''}`:'',
  ].filter(Boolean).join('\n'):'平台只提供工作目录、素材、可用资源和执行环境；按用户需求自主选择创作方法。';
  const prompt=(resumable?[
-  '继续当前项目会话，沿用已读规范、工程文件与已确认决定，只补充本轮新增信息。',
-  scopeLine,targetLines.find(line=>line.startsWith('当前渲染目标')),latestUserNote,resumeErrorNote,answered,recordedNote,sceneNote+scriptEdit+workbenchNote+reviewNote+feedback,
+  '继续当前项目会话，沿用已读规范、工程文件与已确认决定，只补充本轮新增信息。局部修改优先读取目标镜头及其直接依赖，其他资料按需读取。',
+  scopeLine,toolsNote,targetLines.find(line=>line.startsWith('当前渲染目标')),latestUserNote,resumeErrorNote,answered,recordedNote,sceneNote+scriptEdit+workbenchNote+reviewNote+feedback,
   job.interactionAnswer?'本轮用户回答：'+JSON.stringify(job.interactionAnswer):'',
   `已确认事实及本轮资源：${contextFile}`,sourceDiscipline,
   '平台阶段边界：只写当前项目工作目录；平台控制代码、数据库、审批记录和工具安装目录只读。',

@@ -154,7 +154,7 @@ export class BreakdownService{
  async step(record:any,log:any,script:string,args:string[],{optional=false}:{optional?:boolean}={}){
   const scriptPath=path.join(this.skillRoot,'scripts',script);
   try{
-   await this.runCommand('python3',[scriptPath,...args],{cwd:this.dirFor(record.id),timeout:600000,onLog:log});
+   await this.runCommand('python3',[scriptPath,...args],{cwd:this.dirFor(record.id),onLog:log});
   }catch(error:any){
    if(optional){record.warnings.push(error.message);log(`\n[跳过] ${error.message}\n`);return false}
    throw error;

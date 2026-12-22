@@ -112,6 +112,9 @@ export function ProjectReview({project:p,action,onDelete,capabilities}:{project:
  const generating=['ANALYZING','PLANNING','PRODUCTION','REVISION_REQUIRED'].includes(p.status);
  const showProduction=planApproved||Boolean(p.revisions?.keyframes||p.revisions?.storyboard&&(p.checkpoints?.storyboard||p.checkpoints?.delivery)||p.revisions?.production);
  const [workbench,setWorkbench]=useState<any>(null),[workbenchBusy,setWorkbenchBusy]=useState(false),[workbenchSyncing,setWorkbenchSyncing]=useState(false),[workbenchError,setWorkbenchError]=useState('');
+ const [effortDraft,setEffortDraft]=useState(p.creation?.effort||'');
+ const effortBusy=(p.jobs||[]).some((job:any)=>['queued','running'].includes(job.status));
+ useEffect(()=>{setEffortDraft(p.creation?.effort||'')},[p.creation?.effort]);
  const workbenchRevision=p.revisions?.production||p.revisions?.storyboard;
  const workbenchSkill=p.config?.production?.skill||p.config?.storyboard?.skill||p.config?.plan?.skill||'';
  useEffect(()=>{
@@ -165,6 +168,11 @@ export function ProjectReview({project:p,action,onDelete,capabilities}:{project:
   {(p.capabilityWarnings||[]).length>0&&<div className="review-warnings"><strong>能力检测提示</strong><ul>{p.capabilityWarnings.map((warning:string,index:number)=><li key={index}>{warning}</li>)}</ul></div>}
   {p.error&&<div className="error">{p.error}</div>}
   {workbenchError&&<div className="error" role="alert">{workbenchError}</div>}
+  <details className="panel project-agent-settings"><summary>执行设置（执行器 {p.creation?.agent||'—'} · 模型 {p.creation?.model||'CLI 默认'} · 思考程度 {p.creation?.effort||'CLI 默认'}）</summary>
+   <label>思考程度 <select aria-label="思考程度" value={effortDraft} disabled={effortBusy} onChange={e=>setEffortDraft(e.target.value)}><option value="">跟随 CLI 默认</option>{['low','medium','high','xhigh','max'].map(value=><option key={value} value={value}>{value}</option>)}</select></label>
+   <button className="secondary" disabled={effortBusy||effortDraft===(p.creation?.effort||'')} onClick={()=>void action('creation/settings',{effort:effortDraft||null})}>保存执行设置</button>
+   <p className="muted">修改只影响后续新任务；正在运行或排队的任务需等待结束后再改。low 更快，high 更适合复杂创作。</p>
+  </details>
   <ProjectProgress project={p}/>
   {p.livePreview?.contentHash&&(generating||p.status==='FAILED'||!p.revisions?.production&&p.status!=='COMPLETED')&&<LivePreviewPanel project={p} live={p.livePreview} inline={true}/>}
   <AgentConversation project={p}/>

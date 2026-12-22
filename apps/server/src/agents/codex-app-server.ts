@@ -99,6 +99,8 @@ export function createCodexTurnMapper():CodexTurnMapper{
  const textItems=new Set<string>();
  const textDeltas=new Map<string,string>();
  let lastReasoningItem='';
+ let previousUsageTotal:any=null;
+ let usageSignature='';
  const notification=(method:string,params:any={}):ActivityEventInput[]=>{
   const threadId=params?.threadId;
   if(threadId&&state.threadId&&threadId!==state.threadId)return [];
@@ -161,7 +163,27 @@ export function createCodexTurnMapper():CodexTurnMapper{
   }
   if(method==='thread/tokenUsage/updated'){
    const last=params?.tokenUsage?.last;
-   if(last)state.usage={input_tokens:last.inputTokens,output_tokens:last.outputTokens,cached_input_tokens:last.cachedInputTokens,reasoning_output_tokens:last.reasoningOutputTokens,total_tokens:last.totalTokens};
+   const total=params?.tokenUsage?.total;
+   if(state.threadId&&!state.turnId){
+    previousUsageTotal=total?{...total}:null;
+    return [];
+   }
+   const signature=JSON.stringify(params.tokenUsage);
+   if(!last||signature===usageSignature)return [];
+   usageSignature=signature;
+   const fields:any={input_tokens:'inputTokens',output_tokens:'outputTokens',cached_input_tokens:'cachedInputTokens',reasoning_output_tokens:'reasoningOutputTokens',total_tokens:'totalTokens'};
+   const usage:any=state.usage||{scope:'turn',request_count:0,requests:[]};
+   const request:any={};
+   for(const [key,field] of Object.entries(fields) as [string,string][]){
+    const delta=total&&previousUsageTotal?Math.max(0,Number(total[field]||0)-Number(previousUsageTotal[field]||0)):Number(last[field]||0);
+    usage[key]=(usage[key]||0)+delta;
+    request[key]=delta;
+   }
+   usage.requests.push(request);
+   usage.request_count++;
+   usage.last_request_input_tokens=Number(last.inputTokens||0);
+   state.usage=usage;
+   previousUsageTotal=total?{...total}:null;
    return [];
   }
   if(method==='turn/completed'){
@@ -216,14 +238,19 @@ export class CodexAppServerClient {
   this.send({id,method,params});
  }
 
- start(opts:{prompt:string;cwd:string;model?:string;resumeId?:string;images?:string[]}){
+ start(opts:{prompt:string;cwd:string;model?:string;effort?:string;resumeId?:string;images?:string[]}){
   this.startOpts=opts;
   this.request('initialize',{clientInfo:{name:'ai-video-studio',title:'AI Video Studio',version:'1'}},'initialize');
  }
 
  private threadParams(){
   const opts=this.startOpts||{};
-  const params:any={cwd:opts.cwd,approvalPolicy:'never',sandbox:'danger-full-access',config:{bypass_hook_trust:true}};
+  const params:any={
+   cwd:opts.cwd,approvalPolicy:'never',sandbox:'danger-full-access',
+   baseInstructions:'你是视频创作执行器。根据用户任务和所选 Skill 制作或修改当前项目的视频。优先查询任务提供的特效注册表，已有特效只填写参数，缺少合适特效时才在当前项目新增组件。以当前工程、用户已确认决定和实际素材为依据，使用完成本轮任务所需的工具。验证实际画面、声音、时长和播放效果，准确报告完成内容及缺口。需要用户决定时通过任务给定的交互协议暂停。',
+   developerInstructions:'当前工作目录是视频工程。仅在当前项目内写入，平台控制代码、数据库、审批记录和工具安装目录只读。审批由用户完成。平台仓库的开发、测试和构建指令不属于视频任务。先读本轮任务，以任务列出的资源路径为检索入口，按需读取相关镜头和直接依赖。缺少资源时定向检索，避免递归扫描平台仓库；命令输出保留与当前问题有关的部分，视觉检查使用必要的代表帧。',
+   config:{bypass_hook_trust:true,project_doc_max_bytes:0},
+  };
   if(opts.model)params.model=opts.model;
   return params;
  }
@@ -232,7 +259,7 @@ export class CodexAppServerClient {
   const opts=this.startOpts||{};
   const input:any[]=[{type:'text',text:String(opts.prompt||''),text_elements:[]}];
   for(const path of Array.isArray(opts.images)?opts.images:[])if(typeof path==='string'&&path)input.push({type:'localImage',path});
-  this.request('turn/start',{threadId,input},'turn/start');
+  this.request('turn/start',{threadId,input,...(opts.effort?{effort:opts.effort}:{})},'turn/start');
  }
 
  line(line:string):boolean{

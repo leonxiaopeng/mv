@@ -1,3 +1,4 @@
+import {hasCompletePlanPreview} from '../../../../packages/shared/src/review.ts';
 import {createActivitySink} from '../agents/activity-store.ts';
 import {randomUUID} from 'node:crypto';
 import {mkdir,writeFile,readFile,cp} from 'node:fs/promises';
@@ -9,7 +10,6 @@ import {validateMediaPlan} from '../media/quality.ts';
 import {buildTimelineProject} from '../artifacts/timeline.ts';
 import {ensureNativePublicAssets} from './native-public.ts';
 import {safeFile,fileHash} from '../artifacts/collector.ts';
-import {runtimePath,ensureRuntimeDir} from './context.ts';
 import {flowFor} from './flow.ts';
 import {assertProductionGate} from './production.ts';
 import {prepareCreativeContext,writeTaskContext,buildCreativePrompt,resolveAgent,effectiveCreationConfig} from './creative-context.ts';
@@ -41,7 +41,7 @@ export async function executeCreativeAgent({ctx,project,job,cwd,prompt,fallbackP
  let usage:any=null,callError:any=null;
  const actualResume=Boolean(job.sessionId);
  try{
-  result=await agent.execute({...job._task,sessionId:job.sessionId,model:config.model},{
+  result=await agent.execute({...job._task,sessionId:job.sessionId,model:config.model,effort:config.effort||null},{
    cwd,prompt,onLog,signal:ctx.abort.signal,readDirs:readDirs&&readDirs.length?readDirs:undefined,
    onSession,fallbackPrompt,onEvent:activity.onEvent,
   });
@@ -54,7 +54,9 @@ export async function executeCreativeAgent({ctx,project,job,cwd,prompt,fallbackP
   activity.finish();
   const durationMs=Date.now()-started;
   usage=result?.usage||callError?.usage||null;
-  if(usage)job.usage=mergeUsage(job.usage,usage);
+  if(usage){
+   job.usage=mergeUsage(job.usage,usage);
+  }
   job.agentDurationMs=(job.agentDurationMs||0)+durationMs;
   job.agentCalls=[...(job.agentCalls||[]),{at:new Date().toISOString(),durationMs,resume:actualResume,model:config.model||null,agent:agent.id,usage,status:ctx.abort?.signal?.aborted?'cancelled':callError?'failed':'completed',...(callError?{error:callError.message}:{})}];
   ctx.store.job(job);
@@ -70,6 +72,7 @@ function saveAgentSession(project:any,config:any,agentId:string,sessionId:string
  project.agentSession={
   agent:agentId,
   model:config.model||null,
+  effort:config.effort||null,
   skill:skillKey,
   skillIds:[...(config.skillIds||[])],
   skillFingerprints:job.methodFingerprints||[],
@@ -87,19 +90,24 @@ function mergeUsage(previous:any,next:any){
   if(!Number.isFinite(a)&&!Number.isFinite(b))return;
   out[key]=(Number.isFinite(a)?a:0)+(Number.isFinite(b)?b:0);
  };
- for(const key of ['input_tokens','output_tokens','cache_read_input_tokens','cache_creation_input_tokens','total_tokens','inputTokens','outputTokens','cacheReadInputTokens','cacheCreationInputTokens','reasoning_output_tokens'])sum(key);
+ for(const key of ['cached_input_tokens','request_count','input_tokens','output_tokens','cache_read_input_tokens','cache_creation_input_tokens','total_tokens','inputTokens','outputTokens','cacheReadInputTokens','cacheCreationInputTokens','reasoning_output_tokens'])sum(key);
+ if(next.last_request_input_tokens!=null)out.last_request_input_tokens=next.last_request_input_tokens;
+ if(next.requests)out.requests=[...(previous.requests||[]),...next.requests];
+ if(next.scope)out.scope=next.scope;
  return out;
 }
 
 function resumeCandidate(project:any,config:any,agentId:string,job:any){
  const session=project.agentSession;
  if(!session?.sessionId)return null;
- // Continue one continuous conversation when the method/config is unchanged;
- // switching model, agent or Skill set starts a fresh session on the workspace.
+ // Resume an interrupted task or a question in its original conversation.
+ // Independent work reads the saved project state instead of replaying tool history.
+ if(!job.sessionId&&!job.interactionAnswer&&!job.retryOfFailed&&!job.resumeFromJobId)return null;
  const skills=[...(session.skillIds||(session.skill?[session.skill]:[]))];
  const sameSkills=JSON.stringify(skills)===JSON.stringify([...(config.skillIds||[])]);
  if(session.agent!==agentId)return null;
  if((session.model||null)!==(config.model||null))return null;
+ if((session.effort||null)!==(config.effort||null))return null;
  if(!sameSkills)return null;
  if(session.skillFingerprints&&JSON.stringify(session.skillFingerprints)!==JSON.stringify(job.methodFingerprints||[]))return null;
  if(job.sessionId&&job.sessionId!==session.sessionId)return null;
@@ -530,7 +538,7 @@ export async function executeCreativeRevision({ctx,project,job,cwd,projectDir,on
  job.methodFingerprints=(prepared.skillManifest||[]).map((m:any)=>[m.id,m.fingerprint]);
  job.sessionId=resumeCandidate(project,config,agent.id,job)||undefined;
  const {task,contextFile}=await writeTaskContext({ctx,project,job,cwd,prepared,intent:'revision',extra:{note,workbench}});
- job._task={...task,...taskFields,sessionId:job.sessionId,model:config.model};
+ job._task={...task,...taskFields,sessionId:job.sessionId,model:config.model,effort:config.effort||null};
  const build=async(resumable:boolean)=>[await buildCreativePrompt({ctx,project,job,cwd,prepared,task:job._task,contextFile,resumable}),extraPrompt].filter(Boolean).join('\n');
  const readDirs=await creativeReadDirs(ctx,prepared,additionalReadDirs);
  const watcher=watchCreativePreview({ctx,project,job,cwd,projectDir,onLog});
@@ -654,7 +662,6 @@ export async function runCreativeStage(ctx:any,project:any,job:any,projectDir:st
  }
  const {config,agent}=prepared;
  const readDirs=await creativeReadDirs(ctx,prepared);
- await ensureRuntimeDir(cwd);
  job.methodFingerprints=(prepared.skillManifest||[]).map((m:any)=>[m.id,m.fingerprint]);
  const resumed=resumeCandidate(project,config,agent.id,job);
  job.sessionId=resumed||undefined;
@@ -670,8 +677,7 @@ export async function runCreativeStage(ctx:any,project:any,job:any,projectDir:st
  const resumeRenderId=typeof job.resumeRenderFromJobId==='string'&&/^[a-f0-9-]{36}$/i.test(job.resumeRenderFromJobId)?job.resumeRenderFromJobId:null;
  if(resumeRenderId){
   const failedJob=ctx.store.jobs(project.id).find((entry:any)=>entry.id===resumeRenderId);
-  const checkpoint=runtimePath(cwd,`render-checkpoint-${resumeRenderId}.json`);
-  const saved=failedJob?.renderCheckpoint?JSON.stringify(failedJob.renderCheckpoint):await readFile(checkpoint,'utf8').catch(()=>null);
+  const saved=failedJob?.renderCheckpoint?JSON.stringify(failedJob.renderCheckpoint):null;
   assert(saved,'找不到上一次渲染检查点，无法直接续渲');
   recoveredManifest=JSON.parse(saved);
   const collector=ctx.artifacts[config.artifact];
@@ -694,15 +700,11 @@ export async function runCreativeStage(ctx:any,project:any,job:any,projectDir:st
  const previewWatcher=recoveredManifest?null:watchCreativePreview({ctx,project,job,cwd,projectDir,onLog});
  const workbenchWatcher=!recoveredManifest&&['storyboard','production','draft-update','plan-update','conversation'].includes(stage)?await ctx.watchLiveWorkbench(project,cwd,onLog).catch(()=>null):null;
  let acceptedDraft=false;
- if(stage==='production'&&!job.repairOnly&&!job.noteId&&!job.interactionAnswer&&!job.retryOfFailed){
+ if(stage==='production'&&!job.repairOnly&&!job.noteId&&!job.retryOfFailed){
   const draft=project.revisions?.plan;
   // Only an explicitly complete frozen preview of the approved draft can
   // bypass creative execution. Re-collect and compare actual dependencies.
-  const coverage=draft?.livePreview?.coverage;
-  const plannedDuration=(draft?.plan?.scenes||[]).reduce((n:number,scene:any)=>n+Number(scene.durationSeconds||0),0);
-  const actualDuration=Number(draft?.livePreview?.durationSeconds||0);
-  const draftComplete=coverage?.from===0&&actualDuration>0&&coverage?.to>=actualDuration-.1&&plannedDuration>0&&Math.abs(actualDuration-plannedDuration)<.15&&!draft?.draft?.issues?.length&&!draft?.artifact?.placeholderScenes?.length&&!draft?.plan?.assets?.needs?.some((need:any)=>!['existing','supplied'].includes(need.status));
-  if(draftComplete&&draft?.livePreview?.verified===true&&!draft.livePreview.stale&&draft.sourceDigest){
+  if(hasCompletePlanPreview(draft)){
    try{await publishFinalPreview({ctx,project,job,cwd,projectDir,onLog});const current=await collectArtifact({ctx,project,cwd,job,config,prepared,onLog});acceptedDraft=sourceDigestOf(current.manifest)===draft.sourceDigest&&previewMatchesManifest(job.livePreview,current.manifest)&&job.livePreview?.snapshotJobId===job.id&&current.exportability.exportable;if(acceptedDraft)onLog('\n[作品复用] 已批准方案的完整探索性作品源和真实播放一致，无需重复 AI。\n')}catch{}
   }
  }
@@ -714,7 +716,6 @@ export async function runCreativeStage(ctx:any,project:any,job:any,projectDir:st
   await previewWatcher?.close();
   workbenchWatcher?.close();
   for(const message of ctx.store.messages(project.id).filter((entry:any)=>entry.status==='queued'&&initialQueued.has(entry.id)))ctx.store.updateMessage({...message,status:'delivered',taskId:job.id});
-  await writeFile(runtimePath(cwd,'agent-transcript.log'),String(job.log||'').slice(-200000)).catch(()=>{});
   delete job._task;
  }
  if(agentResult?.summary)ctx.store.message({id:randomUUID(),projectId:project.id,taskId:job.id,role:'agent',text:agentResult.summary,createdAt:new Date().toISOString()});

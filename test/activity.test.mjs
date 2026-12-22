@@ -226,6 +226,9 @@ test('Codex app-server 客户端：握手、thread/start、turn/start、delta �
   c.line(JSON.stringify({id:writes[0].id,result:{userAgent:'x'}}));
   assert.equal(writes[1].method,'initialized');
   assert.equal(writes[2].method,'thread/start');
+  assert.equal(writes[2].params.config.project_doc_max_bytes,0);
+  assert.match(writes[2].params.baseInstructions,/视频创作执行器/);
+  assert.match(writes[2].params.developerInstructions,/平台仓库的开发、测试和构建指令不属于视频任务/);
   c.line(JSON.stringify({id:writes[2].id,result:{thread:{id:'th1'}}}));
   assert.deepEqual(sessions,['th1']);
   assert.equal(writes[3].method,'turn/start');
@@ -346,4 +349,21 @@ test('修复：job-runner 节流延迟不会为负；/jobs 也走 trimJobs',asyn
   assert.match(runner,/Math\.max\(0,\s*400-\(now-lastLogPersist\)/);
   const routes=await readFile(new URL('../apps/server/src/routes/projects.ts',import.meta.url),'utf8');
   assert.match(routes,/operation==='jobs'\?trimJobs\(store\.jobs\(id\)\)/);
+});
+
+test('Codex 用量累计本轮请求，去除恢复前历史与重复通知',async()=>{
+ const {createCodexTurnMapper}=await import('../apps/server/src/agents/codex-app-server.ts');
+ const m=createCodexTurnMapper();
+ const usage=(input,output,cached)=>({inputTokens:input,outputTokens:output,cachedInputTokens:cached,totalTokens:input+output,reasoningOutputTokens:0});
+ const first={tokenUsage:{last:usage(100,10,80),total:usage(10100,1010,8080)}};
+ m.notification('thread/tokenUsage/updated',first);
+ m.notification('thread/tokenUsage/updated',first);
+ m.notification('thread/tokenUsage/updated',{tokenUsage:{last:usage(130,20,100),total:usage(10230,1030,8180)}});
+ assert.equal(m.state.usage.input_tokens,230);
+ assert.equal(m.state.usage.output_tokens,30);
+ assert.equal(m.state.usage.cached_input_tokens,180);
+ assert.equal(m.state.usage.total_tokens,260);
+ assert.equal(m.state.usage.request_count,2);
+ assert.equal(m.state.usage.last_request_input_tokens,130);
+ assert.equal(m.state.usage.requests.length,2);
 });

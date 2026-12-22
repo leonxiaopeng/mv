@@ -11,6 +11,7 @@ import {mimeForFile} from '../../../packages/shared/src/assets.ts';
 import type {NmtProject} from '../../../packages/shared/src/sound.ts';
 import {muxAudio} from '../../server/src/artifacts/audio-mix.ts';
 import {prepareSoundEvents} from '../../server/src/skills/sound-events.ts';
+import {runtimePath} from '../../server/src/workflow/context.ts';
 
 export const NMT_RENDER_VERSION=2;
 export async function installHtmlClock(page:any){
@@ -114,7 +115,7 @@ export async function renderHtml({cwd,artifact:a,output,quality='preview',sceneI
  const only=Array.isArray(onlyScenes)?new Set(onlyScenes):null;
  const scenes=(sceneId?a.scenes.filter((s:any)=>s.id===sceneId):quality==='pilot'?a.scenes.slice(0,1):a.scenes).filter((s:any)=>!only||only.has(s.id));
  if(!scenes.length)throw new Error('没有可渲染片段');
- const root=path.join(cwd,'.runtime/nmt');await mkdir(root,{recursive:true});await mkdir(path.dirname(output),{recursive:true});
+ const root=runtimePath(cwd,'nmt');await mkdir(root,{recursive:true});await mkdir(path.dirname(output),{recursive:true});
  const server=await serveHtmlProject(cwd);
  const {default:puppeteer}=await import('puppeteer-core');let browser:any;
  const clips:string[]=[],actual:any[]=[],renderedScenes:string[]=[],reusedScenes:string[]=[],failed:Array<{sceneId:string;error:string}>=[],renderedSceneIds:string[]=[];let captures=0;
@@ -196,7 +197,7 @@ export async function renderHtml({cwd,artifact:a,output,quality='preview',sceneI
       if(scale!==1)filters.push(`scale=${a.width}:${a.height}`);
       if(filters.length)args.push('-vf',filters.join(','));
       args.push('-r',String(a.fps),'-frames:v',String(scene.durationFrames),'-an','-c:v','libx264','-preset',quality==='final'?'fast':'veryfast','-crf',quality==='final'?'18':'26','-pix_fmt','yuv420p',tmp);
-      await run('ffmpeg',args,{cwd,signal,timeout:120000});await rename(tmp,clip);
+      await run('ffmpeg',args,{cwd,signal});await rename(tmp,clip);
       await writeFile(recordFile,JSON.stringify({key,clipSha:await fileHash(clip),dependencies:[...dependencies],events:normalized}));
      }finally{await Promise.allSettled(pages.map(page=>page.close()));await rm(frames,{recursive:true,force:true})}
 
@@ -211,7 +212,7 @@ export async function renderHtml({cwd,artifact:a,output,quality='preview',sceneI
  }finally{signal?.removeEventListener('abort',abort);if(browser)await browser.close().catch(()=>{});await server.close()}
  const concat=path.join(root,'concat-'+digest(clips)+'.txt');await writeFile(concat,clips.map(clip=>'file '+quoted(clip)).join('\n'));
  const silent=path.join(root,'silent-'+digest(clips)+'.mp4');
- await run('ffmpeg',['-y','-v','error','-f','concat','-safe','0','-i',concat,'-c','copy',silent],{cwd,signal,timeout:120000});
+ await run('ffmpeg',['-y','-v','error','-f','concat','-safe','0','-i',concat,'-c','copy',silent],{cwd,signal});
  const sound=await prepareSoundEvents(cwd,a,{actual,changedSceneIds:scenes.map((s:any)=>s.id)});
  const tracks=[...(spec.audioTracks||[]),...sound.events.filter(e=>e.status==='resolved'&&e.file&&Number.isInteger(e.frame)).map(e=>({file:e.file!,startFrame:e.frame-(e.anchorOffsetFrames||0),durationFrames:e.durationFrames,gainDb:e.gainDb,sourceOffsetSeconds:e.sourceOffsetSeconds,kind:'sfx' as const}))];
  const renderedScenesList=scenes.filter((s:any)=>renderedSceneIds.includes(s.id));

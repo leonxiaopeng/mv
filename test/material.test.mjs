@@ -26,7 +26,7 @@ test('素材创作不需要任何 Skill：能力检查只看平台工具，任�
  const build=(task,resumable=false)=>buildCreativePrompt({ctx,project,job:{stage:task.stage},cwd:'/not-a-project',prepared,task,contextFile:'skills_producer/context/task.json',resumable});
  const planPrompt=await build({stage:'plan',intent:'plan',renderTarget:'nmt'});
  assert.doesNotMatch(planPrompt,/SKILL\.md|video-talkcraft|material-create/);
- assert.match(planPrompt,/方案与初稿/);assert.match(planPrompt,/window\.renderAt/);
+ assert.match(planPrompt,/可审核的创作方案/);assert.match(planPrompt,/window\.renderAt/);
  const generic=await build({stage:'production',intent:'production',renderTarget:null});
  assert.doesNotMatch(generic,/渲染目标为 NMT HTML/);
  const update=await build({stage:'conversation',intent:'revision',sceneId:'s2',feedback:[{sceneId:'s2',text:'第二镜换个颜色'}]});

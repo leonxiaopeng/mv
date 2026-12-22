@@ -5,6 +5,7 @@ import {hash} from '../../../../packages/shared/src/contracts.ts';
 import {buildReferenceSnapshot} from '../breakdown/reference.ts';
 import {findStyle,styleSnapshot} from '../styles/library.ts';
 import {skillModes} from '../skills/modes.ts';
+import {normalizeAgentEffort} from '../../../../packages/shared/src/contracts.ts';
 
 // POST /api/projects: validates the create-form payload on the server. Material
 // must have arrived through the workbench upload route, reference breakdowns
@@ -50,6 +51,7 @@ export async function createProjectInput({input,uploadsRoot,presets,skills,break
   if(!entry)throw new Error('所选风格不存在于本机风格库：'+input.template.styleLibrary+'/'+String(input.template.style.id||''));
   input.template={...input.template,style:styleSnapshot(entry)};
  }
+ if(input.config?.creation&&'effort' in input.config.creation)input.config.creation.effort=normalizeAgentEffort(input.config.creation.effort);
  const selectedSkills=input.config?.creation?.skillIds??input.skillIds;
  if(selectedSkills!==undefined&&(!Array.isArray(selectedSkills)||selectedSkills.some((id:any)=>typeof id!=='string'||!id.trim())))throw new Error('Skill ID 无效');
  const renderTarget=input.config?.creation?.renderTarget??input.template?.renderTarget;

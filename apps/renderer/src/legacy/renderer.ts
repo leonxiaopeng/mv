@@ -1,7 +1,7 @@
 import {access,readFile,writeFile,mkdir,cp,realpath,rm,stat,mkdtemp} from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
-import {run,renderStallMs} from '../../../server/src/agents/process.ts';
+import {run} from '../../../server/src/agents/process.ts';
 import {sandboxProfile} from '../../../server/src/agents/sandbox.ts';
 import {fileURLToPath} from 'node:url';
 import {assert} from '../../../../packages/shared/src/contracts.ts';
@@ -141,7 +141,7 @@ export class RemotionRenderer {
    Object.assign(sanitized,{PATH:process.env.PATH,LANG:process.env.LANG||'en_US.UTF-8',HOME:home,TMPDIR:tmp,TMP:tmp,TEMP:tmp,XDG_CACHE_HOME:path.join(home,'.cache'),CHROME_PATH:chrome,REMOTION_RUNTIME_PATH:runtimeModules,NODE_PATH:runtimeModules});
    let result:any;
    await run('/usr/bin/sandbox-exec',['-p',profile,process.execPath,fileURLToPath(import.meta.url),'--studio-native-worker'],{
-    cwd:root,env:sanitized,processGroup:true,signal,stall:renderStallMs(),onLog:options.onLog,
+    cwd:root,env:sanitized,processGroup:true,signal,onLog:options.onLog,
     input:JSON.stringify({cwd:root,artifact:a,output:movie,quality,frameRange:options.frameRange}),
     onLine:line=>{if(line.startsWith(WORKER_RESULT)){try{const parsed=JSON.parse(line.slice(WORKER_RESULT.length));if(Array.isArray(parsed?.warnings)&&parsed.warnings.every(value=>typeof value==='string'))result=parsed}catch{}}}
    });

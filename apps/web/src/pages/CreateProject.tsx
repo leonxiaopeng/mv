@@ -26,6 +26,7 @@ export function CreateProject({capabilities,capabilitiesLoading=false,onCreate,o
  const [preset,setPreset]=useState('custom'),[title,setTitle]=useState(DEFAULT_TITLE),[brief,setBrief]=useState(DEFAULT_BRIEF);
  const [aspect,setAspect]=useState(defaults.aspect);
  const [agent,setAgent]=useState('');
+ const [effort,setEffort]=useState('');
  const [creationMode,setCreationMode]=useState('');
  const [renderTarget,setRenderTarget]=useState(''),[skillIds,setSkillIds]=useState<string[]>([]);
  const [cases,setCases]=useState<any[]>([]),[caseIds,setCaseIds]=useState<string[]>([]),[preferences,setPreferences]=useState<string[]>([]),[extraPreference,setExtraPreference]=useState('');
@@ -128,8 +129,9 @@ export function CreateProject({capabilities,capabilitiesLoading=false,onCreate,o
    if(sameName.length&&reuse==='new')finalTitle=`${projectTitle} · v${sameName.length+1}`;
    const agentId=chosenAgent?.id||String(data.get('agent')||'');
    const model=String(data.get('model')||'').trim()||undefined;
+   const effortValue=String(data.get('effort')||'').trim()||undefined;
    const artifactAdapter='talkcraft-artifacts';
-   const config={preset:activePreset,creation:{agent:agentId,model:model||null,artifact:artifactAdapter,skillIds,renderTarget:renderTarget||null}};
+   const config={preset:activePreset,creation:{agent:agentId,model:model||null,effort:effortValue||null,artifact:artifactAdapter,skillIds,renderTarget:renderTarget||null}};
    const styleTemplate=allowsStyleLibrary?selectedStyle:null;
    let template:any=styleTemplate?{styleLibrary:styleTemplate.library,style:{id:styleTemplate.id,name:styleTemplate.name,nameCn:styleTemplate.nameCn,category:styleTemplate.category,film:styleTemplate.film,filmCn:styleTemplate.filmCn,line:styleTemplate.line,lineCn:styleTemplate.lineCn,uses:styleTemplate.uses}}:null;
    let referenceVideoRecord=null;
@@ -231,6 +233,8 @@ export function CreateProject({capabilities,capabilitiesLoading=false,onCreate,o
   <details className="create-section create-agent" id="create-agent"><summary><span>执行器与模型</span><small>{chosenAgent?.id||'尚无可用 Agent'} · {defaultModelLabel||'CLI 默认模型'}</small></summary><fieldset disabled={busy} aria-label="执行器（可选覆盖）">
    <label>Agent<select name="agent" value={chosenAgent?.id||''} onChange={e=>setAgent(e.target.value)}>{agents.map((item:any)=><option disabled={!item.ok} key={item.id} value={item.id}>{item.id}</option>)}</select></label>
    <label>模型（可选）<input name="model" placeholder="留空使用 CLI 默认模型"/></label>
+   <label>思考程度（可选）<select name="effort" value={effort} onChange={e=>setEffort(e.target.value)}><option value="">跟随 CLI 默认</option>{['low','medium','high','xhigh','max'].map(value=><option key={value} value={value}>{value}</option>)}</select></label>
+   <p className="muted">思考越多通常越慢；low 更快，high 适合复杂创作。留空保持 CLI 默认档位。</p>
    {chosenAgent&&<p className="muted">当前 CLI 默认模型：{defaultModelLabel||'未读取到具体模型名（由 CLI 决定）'}{defaultModelLabel?'；模型留空时使用该默认模型':''}</p>}
   </fieldset></details>
   </div>

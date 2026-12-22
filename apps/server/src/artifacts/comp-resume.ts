@@ -1,4 +1,4 @@
-import {mkdir,readdir,link,open,rename,readFile,rm} from 'node:fs/promises';
+import {mkdir,readdir,link,open,rename,readFile,rm,stat} from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import {hash} from '../../../../packages/shared/src/contracts.ts';
@@ -51,11 +51,6 @@ export function compRenderWorkers(quality:'pilot'|'preview'|'final',env:Record<s
 export function isCompRenderInterruption(message:string){
  return /无新进展|执行超时|退出 (?:SIGTERM|SIGKILL|SIGINT|130|137|143)\b/.test(message);
 }
-export function compRenderTimeoutMs(value=process.env.STUDIO_COMP_RENDER_TIMEOUT_MINUTES){
- const minutes=value===undefined||value.trim()===''?360:Number(value);
- if(!Number.isFinite(minutes)||minutes<=0||minutes>1440)throw new Error('STUDIO_COMP_RENDER_TIMEOUT_MINUTES 必须大于 0 且不超过 1440');
- return Math.round(minutes*60000);
-}
 // Parse the onetake render.py progress lines so a stalled render can report
 // exactly how many frames were produced and kept.
 export function renderProgressOf(text:string){
@@ -79,7 +74,7 @@ export async function pruneCompRenderCaches(runtimeRoot:string,keep=3){
   const frames=path.join(dir,'_frames');
   const names=await readdir(frames).catch(()=>[] as string[]);
   let newest=0;
-  for(const name of names){try{const info=await (await open(path.join(frames,name))).stat();newest=Math.max(newest,info.mtimeMs)}catch{}}
+  for(const name of names){try{const info=await stat(path.join(frames,name));newest=Math.max(newest,info.mtimeMs)}catch{}}
   return {dir,mtime:newest,count:names.length};
  }));
  dated.sort((a,b)=>b.mtime-a.mtime);

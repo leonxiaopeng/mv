@@ -1,3 +1,4 @@
+import {currentCheckpoint} from '../workflow/interaction.ts';
 import path from 'node:path';
 import {contextPath} from '../workflow/context.ts';
 import {readFile} from 'node:fs/promises';
@@ -72,6 +73,9 @@ export async function projectRoutes({req,res,parts,store,workflow,json,body,base
  const projectDir=(project:any)=>typeof workflow.projectDirFor==='function'?workflow.projectDirFor(project):path.join(base,'projects',project.id);
  if(req.method==='DELETE'&&!operation){await workflow.remove(id);json(res,200,{ok:true});return true}
  if(req.method==='GET'&&operation==='events'){
+  // Validate before starting the stream so a missing project gets a normal JSON
+  // error instead of a half-open SSE response that throws on first emit.
+  store.get(id);
   res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache','Connection':'keep-alive'});
   let last='';
   const signature=()=>{
@@ -84,8 +88,16 @@ export async function projectRoutes({req,res,parts,store,workflow,json,body,base
    });
    return {value,project};
   };
-  const emit=()=>{const {value,project}=signature();if(value!==last){last=value;res.write('data: '+JSON.stringify({changed:true,status:project.status,checkpoints:project.checkpoints})+'\n\n')}else res.write(': heartbeat\n\n')};
-  emit();const timer=setInterval(emit,1000);req.on('close',()=>clearInterval(timer));return true;
+  let timer:any=null;
+  const stop=()=>{if(timer){clearInterval(timer);timer=null}if(!res.writableEnded&&!res.destroyed)res.end()};
+  const emit=()=>{
+   // The project can be deleted while a client is still subscribed; end the
+   // stream quietly instead of throwing from the interval callback.
+   let next;try{next=signature()}catch{stop();return}
+   const {value,project}=next;
+   if(value!==last){last=value;res.write('data: '+JSON.stringify({changed:true,status:project.status,checkpoints:project.checkpoints})+'\n\n')}else res.write(': heartbeat\n\n');
+  };
+  emit();if(timer===null&&!res.writableEnded&&!res.destroyed){timer=setInterval(emit,1000)}req.on('close',()=>{if(timer){clearInterval(timer);timer=null}});return true;
  }
  if(req.method==='GET'){
   const project=store.get(id);
@@ -106,7 +118,7 @@ export async function projectRoutes({req,res,parts,store,workflow,json,body,base
    }else json(res,200,{supported:false,compatible:false,manifestHasEditor,editorId:editor?.id||null,label:editor?.label||null,live,report:manifestHasEditor===false?'当前 Skill 没有原生编辑器；使用通用 Remotion 预览与审核':editor?'当前项目还没有可检查的工程':'当前项目没有可检查的原生工程'});
    return true;
   }
-  if(operation==='creative-plan'){const scriptState=workflow.scriptState?workflow.scriptState(project):{script:project.script||project.revisions.plan?.plan?.script||null,narrationLocked:false,updatedAt:project.scriptUpdatedAt||null};const plan=project.revisions.plan?.plan||null;json(res,200,plan?{plan,summary:plan.summary||plan.understanding?.summary||null,revision:{hash:project.revisions.plan.hash,jobId:project.revisions.plan.jobId,evidence:project.revisions.plan.evidence,styleFrames:project.revisions.plan.styleFrames||[],styleApplied:project.revisions.plan.styleApplied||null,createdAt:project.revisions.plan.createdAt,livePreview:project.revisions.plan.livePreview||null},script:scriptState.script,narrationLocked:scriptState.narrationLocked,scriptUpdatedAt:scriptState.updatedAt,manifest:publicProject(project,{uploadsRoot:workflow.uploadsRoot,previewServer}).assetManifest,needs:project.assetNeeds||[],checkpoint:project.checkpoints?.plan||null,reference:hasReferenceBreakdown(project.referenceBreakdown)?{meta:project.referenceBreakdown.meta,alignment:referenceAlignmentRows(plan,project.referenceBreakdown)}:null}:{plan:null,script:scriptState.script,narrationLocked:scriptState.narrationLocked,scriptUpdatedAt:scriptState.updatedAt,manifest:publicProject(project,{uploadsRoot:workflow.uploadsRoot,previewServer}).assetManifest,});return true}
+  if(operation==='creative-plan'){const scriptState=workflow.scriptState?workflow.scriptState(project):{script:project.script||project.revisions.plan?.plan?.script||null,narrationLocked:false,updatedAt:project.scriptUpdatedAt||null};const plan=project.revisions.plan?.plan||null;json(res,200,plan?{plan,summary:plan.summary||plan.understanding?.summary||null,revision:{hash:project.revisions.plan.hash,jobId:project.revisions.plan.jobId,evidence:project.revisions.plan.evidence,styleFrames:project.revisions.plan.styleFrames||[],styleApplied:project.revisions.plan.styleApplied||null,createdAt:project.revisions.plan.createdAt,livePreview:project.revisions.plan.livePreview||null},script:scriptState.script,narrationLocked:scriptState.narrationLocked,scriptUpdatedAt:scriptState.updatedAt,manifest:publicProject(project,{uploadsRoot:workflow.uploadsRoot,previewServer}).assetManifest,needs:project.assetNeeds||[],checkpoint:currentCheckpoint(store,project,'plan')||null,reference:hasReferenceBreakdown(project.referenceBreakdown)?{meta:project.referenceBreakdown.meta,alignment:referenceAlignmentRows(plan,project.referenceBreakdown)}:null}:{plan:null,script:scriptState.script,narrationLocked:scriptState.narrationLocked,scriptUpdatedAt:scriptState.updatedAt,manifest:publicProject(project,{uploadsRoot:workflow.uploadsRoot,previewServer}).assetManifest,});return true}
   if(operation==='script'){json(res,200,workflow.scriptState?workflow.scriptState(project):{script:project.script||project.revisions.plan?.plan?.script||null,narrationLocked:false,updatedAt:project.scriptUpdatedAt||null});return true}
   if(operation==='motion-library'){json(res,200,await motionLibraryFor(project,skills||{}));return true}
   if(operation==='review/pipeline'){json(res,200,workflow.reviewPipeline(project));return true}
@@ -208,6 +220,7 @@ export async function projectRoutes({req,res,parts,store,workflow,json,body,base
   case 'script/paragraph':result=workflow.postScriptParagraph(id,input);break;
   case 'draft/feedback':result=workflow.submitDraftFeedback(id,input);break;
   case 'plan/replan':case 'replan':result=workflow.replan(id,input.feedback);break;
+  case 'creation/settings':result=workflow.updateCreationSettings(id,input);break;
   case 'retry':result=workflow.retry(id);break;
   case 'conversation/message':result=workflow.postMessage(id,input.text);break;
   case 'conversation/answer':result=workflow.answerInteraction(id,input.interactionId,input.version,input.answer);break;

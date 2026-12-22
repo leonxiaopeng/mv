@@ -1,10 +1,11 @@
+import {currentCheckpoint} from './interaction.ts';
 const creativeStages=['plan','keyframes','storyboard','production'];
 import {randomUUID} from 'node:crypto';
 import {mkdir,cp,rm,rename,stat} from 'node:fs/promises';
 import path from 'node:path';
 import {existsSync,realpathSync,statSync} from 'node:fs';
 import {relativeAssetPath} from '../../../../packages/shared/src/assets.ts';
-import {assert,hash,aspectRatio} from '../../../../packages/shared/src/contracts.ts';
+import {assert,hash,aspectRatio,normalizeAgentEffort} from '../../../../packages/shared/src/contracts.ts';
 import {setState,statusForStage} from './transitions.ts';
 import {projectDirectoryName} from '../artifacts/workspace.ts';
 import {assertPreset} from '../skills/presets.ts';
@@ -18,6 +19,8 @@ import {isAllowedDownloadUrl} from '../assets/providers/shared.ts';
 import {isCompRenderInterruption} from '../artifacts/comp-resume.ts';
 import {previewDigestOf,sourceDigestOf,revisionHashV2} from './revision-hash.ts';
 import {previewMatchesManifest} from '../artifacts/live-preview.ts';
+import {runtimeRoot} from './context.ts';
+import {effectiveCreationConfig} from './creative-context.ts';
 
 // Project operations: creation, queueing, approvals, revisions, invalidation,
 // interactions and editor hand-off. Every function takes the Workflow instance
@@ -30,6 +33,18 @@ export async function migrateProjectDirectories(ctx:any){
    if(path.resolve(target)!==path.resolve(legacy)&&existsSync(legacy)&&!existsSync(target)){
     await mkdir(path.dirname(target),{recursive:true});
     await rename(legacy,target);
+   }
+   // Older builds kept agent CLI state/render caches inside the workspace as
+   // ai_runtime/. Move it out to data/runtime so project folders only contain
+   // authored work.
+   const legacyRuntime=path.join(target,'ai_runtime');
+   if(existsSync(legacyRuntime)){
+    const runtime=runtimeRoot(target);
+    if(!existsSync(runtime)){
+     await mkdir(path.dirname(runtime),{recursive:true});
+     await rename(legacyRuntime,runtime).catch(()=>{});
+    }
+    await rm(legacyRuntime,{recursive:true,force:true}).catch(()=>{});
    }
    for(const revision of [...Object.values(project.revisions||{}),...(project.revisionHistory||[]).map((entry:any)=>entry?.revision)].filter(Boolean) as any[]){
     if(revision.cwd===legacy)revision.cwd=target;
@@ -117,6 +132,7 @@ export function create(ctx:any, input){
   assert(aspectRatio(aspect),'无效画面比例：'+aspect);
   const config:any={...(input.config||ctx.defaults||{})};
   if(!input.config&&ctx.defaults)config.preset=presetId;
+  const requestedEffort=normalizeAgentEffort(input.config?.creation?.effort??config.effort??config.production?.effort??config.plan?.effort??ctx.defaults?.effort??null);
   const creationMode=input.creationMode?String(input.creationMode):null;
   const flow=flowForNewProject({presetId,explicitFlow:input.flow,config:input.config,creationMode});
   // Only the requested fields are normalised. A project may have no Skill.
@@ -137,6 +153,7 @@ export function create(ctx:any, input){
   config.creation={
    agent:(input.config?.creation?.agent||config.production?.agent||config.plan?.agent||agentId),
    model:sharedModel||input.config?.creation?.model||config.production?.model||config.plan?.model||null,
+   effort:requestedEffort,
    artifact:artifactId,
    skillIds,
    renderTarget:input.config?.creation?.renderTarget??input.template?.renderTarget??(input.config?.creation?null:preset?.renderTarget??null),
@@ -152,6 +169,7 @@ export function create(ctx:any, input){
    config[stage].artifact||=config.creation.artifact;
    if(!config[stage].agent)config[stage].agent=config.creation.agent;
    if(!config[stage].model&&config.creation.model)config[stage].model=config.creation.model;
+   if(config[stage].effort===undefined&&config.creation.effort)config[stage].effort=config.creation.effort;
   }
   // Template/render target and reference are now independent of preset.
   const styleReferences=(input.references||[]).map((reference:any)=>{
@@ -224,6 +242,22 @@ export function enqueue(ctx:any, project,stage,extra:any={}){
   return job;
 }
 
+export function updateCreationSettings(ctx:any,id:string,input:any={}){
+ return ctx.store.transaction(()=>{
+  const project=ctx.store.get(id);
+  assert(!ctx.store.jobs(id).some((job:any)=>['queued','running'].includes(job.status)),'已有任务正在执行，请等待完成后再修改执行设置');
+  const creation={...(project.config?.creation||{})};
+  if('effort' in input)creation.effort=normalizeAgentEffort(input.effort);
+  if('model' in input){
+   const model=typeof input.model==='string'?input.model.trim().slice(0,200):'';
+   creation.model=model||null;
+  }
+  project.config={...(project.config||{}),creation};
+  ctx.store.save(project);
+  return {creation:effectiveCreationConfig(project)};
+ });
+}
+
 export function start(ctx:any, id){
   return ctx.store.transaction(()=>{
    const project=ctx.store.get(id);
@@ -244,7 +278,8 @@ export function approve(ctx:any, id,stage,expectedHash,options:any={}){
    const revision=project.revisions[stage];
    assert(revision&&revision.hash===expectedHash,'产物版本已变化，请刷新后重新审核');
    const checkpointId=checkpointIdFor(stage);
-   const checkpoint=project.checkpoints?.[checkpointId];
+   const checkpoint=currentCheckpoint(ctx.store,project,checkpointId);
+   if(checkpoint)project.checkpoints[checkpointId]=checkpoint;
    assert(checkpoint,'当前没有可审批的检查点：'+checkpointId);
    if(checkpoint.status==='approved'&&checkpoint.approvedHash===expectedHash&&project.approvals.some((entry:any)=>entry.stage===stage&&entry.hash===expectedHash))return project;
    assert(checkpoint.status==='pending','当前检查点不在待审核状态：'+checkpoint.title);
@@ -318,7 +353,7 @@ export function revise(ctx:any, id,stage,feedback,details:any={}){
    assert(Array.isArray(assets),'新增素材格式错误');
    assert((typeof feedback==='string'&&feedback.trim())||visualNotes||assets.length,'请填写修改意见或添加素材');
    if(sceneId)assert((project.revisions[stage]?.artifact?.scenes||project.revisions[stage]?.plan?.scenes||[]).some((scene:any)=>scene.id===sceneId),'所选镜头不存在');
-   if(project.status==='WAITING_INPUT'){const checkpoint=project.checkpoints?.[checkpointIdFor(stage)];const item=checkpoint?.interactionId?ctx.store.getInteraction(checkpoint.interactionId):null;const waiting=item&&ctx.store.jobs(id).find((j:any)=>j.id===item.taskId&&j.status==='waiting');assert(item?.status==='pending'&&waiting&&checkpoint.expectedHash===project.revisions[stage]?.hash,'必须先回答当前独立交互');item.status='answered';item.answer='reject';item.updatedAt=new Date().toISOString();ctx.store.interaction(item);waiting.status='completed';ctx.store.job(waiting);details.resume={sessionId:waiting.sessionId,resumeFromJobId:waiting.id,interactionAnswer:{interactionId:item.interactionId,answer:'reject',question:item.question,type:'approval',expectedHash:checkpoint.expectedHash}};}
+   if(project.status==='WAITING_INPUT'){const checkpoint=currentCheckpoint(ctx.store,project,checkpointIdFor(stage));const item=checkpoint?.interactionId?ctx.store.getInteraction(checkpoint.interactionId):null;const waiting=item&&ctx.store.jobs(id).find((j:any)=>j.id===item.taskId&&j.status==='waiting');assert(item?.status==='pending'&&waiting&&checkpoint.expectedHash===project.revisions[stage]?.hash,'必须先回答当前独立交互');item.status='answered';item.answer='reject';item.updatedAt=new Date().toISOString();ctx.store.interaction(item);waiting.status='completed';ctx.store.job(waiting);details.resume={sessionId:waiting.sessionId,resumeFromJobId:waiting.id,interactionAnswer:{interactionId:item.interactionId,answer:'reject',question:item.question,type:'approval',expectedHash:checkpoint.expectedHash}};}
    const known=new Set<string>((project.assets||[]).map(relativeAssetPath));
    // Material validation is kept separate from revision semantics so upload
    // rules can evolve without making the state machine larger.
@@ -559,6 +594,9 @@ export async function remove(ctx:any, id:string){
   const directory=path.resolve(ctx.projectDirFor(project)),root=path.resolve(ctx.root);
   assert(directory.startsWith(root+path.sep),'项目目录越界');
   await rm(directory,{recursive:true,force:true});
+  // Runtime state lives outside the workspace; remove it with the project.
+  const runtime=path.resolve(runtimeRoot(directory));
+  await rm(runtime,{recursive:true,force:true}).catch(()=>{});
   return {ok:true,id};
 }
 

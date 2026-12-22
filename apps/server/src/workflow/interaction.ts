@@ -77,6 +77,18 @@ export async function writeAgentManifest(_ctx:any, cwd:string,manifest:any){
   await writeFile(contextPath(cwd,'asset-manifest.json'),JSON.stringify(copy,null,2));
 }
 
+// A conversation can republish the same plan and reopen its checkpoint.
+export function currentCheckpoint(store:any,project:any,id:string){
+ const checkpoint=project.checkpoints?.[id];
+ if(project.status!=='WAITING_INPUT'||checkpoint?.status!=='pending'||checkpoint.interactionId)return checkpoint;
+ const hash=project.revisions?.[id==='delivery'?'production':id]?.hash;
+ if(!hash)return checkpoint;
+ const waiting=store.jobs(project.id).filter((job:any)=>job.status==='waiting');
+ if(waiting.length!==1)return checkpoint;
+ const matches=store.interactions(project.id).filter((item:any)=>item.taskId===waiting[0].id&&item.type==='approval'&&item.status==='pending'&&item.checkpointId===id&&item.expectedHash===hash);
+ return matches.length===1?{...checkpoint,interactionId:matches[0].interactionId,expectedHash:hash}:checkpoint;
+}
+
 export function openCheckpoint(_ctx:any, project:any,stage:string){
   project.checkpoints||={};
   const report=project.capabilityReport;

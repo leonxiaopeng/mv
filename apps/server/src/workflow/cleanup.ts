@@ -1,5 +1,6 @@
 import {rm, readdir, lstat, stat, realpath} from 'node:fs/promises';
 import path from 'node:path';
+import {runtimeRoot} from './context.ts';
 
 // Runtime scratch directories created in a project workspace by agent sandboxes
 // and per-job renders. They are safe to delete once a job has finished: the
@@ -46,13 +47,13 @@ export async function cleanupJobTempDirs(cwd: string, {dryRun = false,credential
  // after the CLI has exited; the next invocation seeds them again.
  if(credentials){
   const root=await realpath(cwd);
-  for(const name of ['ai_runtime/codex-state/auth.json','ai_runtime/codex-state/config.toml','ai_runtime/claude-state/settings.json','ai_runtime/claude-state/settings.local.json']){
-   const target=path.join(root,name);
+  const runtime=runtimeRoot(root);
+  for(const name of ['codex-state/auth.json','codex-state/config.toml','claude-state/settings.json','claude-state/settings.local.json']){
+   const target=path.join(runtime,name);
    try{
-    if(!inside(root,await realpath(path.dirname(target))))continue;
     const info=await lstat(target);if(!info.isFile())continue;
     if(!dryRun)await rm(target,{force:true});
-    removed.push({name,bytes:info.size});
+    removed.push({name:'data/runtime/'+name,bytes:info.size});
    }catch{}
   }
  }

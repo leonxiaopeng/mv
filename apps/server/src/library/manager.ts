@@ -15,7 +15,7 @@ const videoExt=new Set(['.mp4','.webm','.mov','.mkv','.m4v','.avi']);
 const audioExt=new Set(['.wav','.mp3','.m4a','.aac','.flac','.ogg','.aiff','.aif']);
 const fontExt=new Set(['.ttf','.otf','.woff','.woff2']);
 const documentExt=new Set(['.srt','.vtt','.md','.txt','.json','.csv','.pdf','.doc','.docx','.xlsx','.pptx']);
-const excludedDirs=new Set(['node_modules','.git','player','.studio-render','keyframes','skills_producer','ai_runtime','.npm','.npm-cache','.qa','dist','.runtime','__MACOSX']);
+const excludedDirs=new Set(['node_modules','.git','player','.studio-render','keyframes','skills_producer','.npm','.npm-cache','.qa','dist','.runtime','__MACOSX']);
 // Project-folder subdirectories that hold code, previews or scratch output rather than material.
 const nonMaterialDirs=new Set(['public','src','remotion','animations','apps','packages','node_modules','scripts','out','output','previews','preview','player','editor','review','studio-artifacts','storyboard','video','clips','exports','final']);
 const ingestKinds=new Set<LibraryKind>(['image','video','audio','music','sfx','font']);
@@ -86,7 +86,7 @@ export {fontFamilyOf} from './copy.ts';
 // an automatic archive of project logs. Treat source/preview references as stale
 // as soon as any of the recorded files no longer matches the approved snapshot.
 const caseSha=(value:string)=>createHash('sha256').update(value).digest('hex');
-const safeCaseName=(value:unknown)=>typeof value==='string'&&Boolean(value)&&!path.isAbsolute(value)&&!path.win32.isAbsolute(value)&&!value.includes('\\')&&!String(value).split(/[\/]+/).some(part=>part==='..'||part.startsWith('.')||['ai_runtime','node_modules','codex-state','claude-state'].includes(part.toLowerCase()))&&!/\.(db|sqlite3?|log|pem|key)$/i.test(String(value))&&!/(?:^|\/)(?:auth\.json|credentials\.json|task\.json|approved-plan\.json|approved-storyboard\.json)$/i.test(String(value));
+const safeCaseName=(value:unknown)=>typeof value==='string'&&Boolean(value)&&!path.isAbsolute(value)&&!path.win32.isAbsolute(value)&&!value.includes('\\')&&!String(value).split(/[\/]+/).some(part=>part==='..'||part.startsWith('.')||['node_modules','codex-state','claude-state'].includes(part.toLowerCase()))&&!/\.(db|sqlite3?|log|pem|key)$/i.test(String(value))&&!/(?:^|\/)(?:auth\.json|credentials\.json|task\.json|approved-plan\.json|approved-storyboard\.json)$/i.test(String(value));
 const caseListText=(value:any,max=30)=>Array.isArray(value)?[...new Set<string>(value.filter(item=>typeof item==='string').map(item=>item.trim().slice(0,300)).filter(Boolean))].slice(0,max):[];
 const caseWithin=(base:string,file:string)=>file===base||file.startsWith(base+path.sep);
 async function checkedCaseFile(root:string,relative:string,expected?:string){

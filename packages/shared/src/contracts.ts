@@ -290,3 +290,13 @@ export function skillFingerprint(root:string,files:string[]){
  }
  return digest.digest('hex').slice(0,16);
 }
+
+// Optional thinking effort level passed to agent CLIs. null/empty means the
+// CLI's own default, so existing projects keep their behavior unchanged.
+export const agentEfforts=['low','medium','high','xhigh','max'] as const;
+export function normalizeAgentEffort(value:any):string|null{
+ if(value===undefined||value===null||String(value).trim()==='')return null;
+ const text=String(value).trim().toLowerCase();
+ if(!agentEfforts.includes(text as any))throw new Error(`无效的思考程度：${value}（可选 ${agentEfforts.join(' / ')}，或留空跟随 CLI 默认）`);
+ return text;
+}

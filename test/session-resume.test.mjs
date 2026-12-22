@@ -32,7 +32,7 @@ async function setup(t,{execute}={}){
  return {w,store,p,calls,root};
 }
 
-test('同一 Agent/Skill 的连续阶段恢复同一会话，后续阶段发送阶段切换短消息而不是重灌规则',async t=>{
+test('独立制作阶段从已保存工程接续，不携带前阶段工具历史',async t=>{
  const {w,store,p,calls}=await setup(t);
  w.start(p.id);await w.tick();await w.tick();
  let x=store.get(p.id);
@@ -45,22 +45,22 @@ test('同一 Agent/Skill 的连续阶段恢复同一会话，后续阶段发送�
  x=store.get(p.id);
  assert.equal(x.status,'PRODUCTION',x.error);
  const keyframes=calls.find(call=>call.stage==='keyframes');
- assert.equal(keyframes.sessionId,'session-plan');
- assert.match(keyframes.prompt,/继续当前项目会话/);
- assert.doesNotMatch(keyframes.prompt,/Skill 入口：/);
+ assert.equal(keyframes.sessionId,undefined);
+ assert.match(keyframes.prompt,/Skill 入口/);
+
  const storyboard=calls.find(call=>call.stage==='storyboard');
- assert.equal(storyboard.sessionId,'session-keyframes');
- assert.match(storyboard.prompt,/继续当前项目会话/);
- assert.doesNotMatch(storyboard.prompt,/Skill 入口：/);
+ assert.equal(storyboard.sessionId,undefined);
+ assert.match(storyboard.prompt,/Skill 入口/);
+
  assert.equal(x.agentSession.sessionId,'session-storyboard');
  w.approve(p.id,'storyboard',x.revisions.storyboard.hash);
  await w.tick();
  x=store.get(p.id);
  assert.equal(x.status,'DELIVERY_REVIEW',x.error);
  const production=calls.find(call=>call.stage==='production');
- assert.equal(production.sessionId,'session-storyboard');
- assert.match(production.prompt,/继续当前项目会话/);
- assert.doesNotMatch(production.prompt,/Skill 入口：/);
+ assert.equal(production.sessionId,undefined);
+ assert.match(production.prompt,/Skill 入口/);
+
 });
 
 test('非超时错误也保存 session，重试续用同一会话而不是从头开始',async t=>{
@@ -130,4 +130,18 @@ test('comp 渲染失败保留检查点，重试不调用 AI 并续渲完整帧',
  assert.equal(renderCalls.length,2);
  assert.equal(renderCalls[1].quality,'preview');
  assert.ok(renderCalls[1].hasCheckpoint);
+});
+
+test('普通续作按任务边界接续，与历史 token 数无关',async t=>{
+ const {w,store,p,calls}=await setup(t);
+ w.start(p.id);await w.tick();await w.tick();
+ const x=store.get(p.id);
+ x.agentContextInputTokens=1000;
+ store.save(x);
+ w.approve(p.id,'plan',x.revisions.plan.hash);
+ await w.tick();
+ const next=calls.at(-1);
+ assert.equal(next.sessionId,undefined);
+ assert.match(next.prompt,/Skill 入口/);
+ assert.equal(store.get(p.id).revisions.plan.hash,x.revisions.plan.hash);
 });

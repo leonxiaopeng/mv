@@ -8,7 +8,7 @@ export const EXPECTED_ROOT_FILES = new Set([
  'creative-plan.json', 'creative-script.json', 'storyboard.json', 'studio-artifacts.json', 'final.mp4',
 ]);
 export const EXPECTED_ROOT_DIRS = new Set([
- 'public', 'remotion', 'skills_producer', 'ai_runtime', 'out', 'output', 'review', 'previews', 'player',
+ 'public', 'remotion', 'skills_producer', 'out', 'output', 'review', 'previews', 'player',
  '.studio', '.studio-tmp', '.studio-home', '.studio-render', '.studio-cache', '.runtime',
  // Skill-native directories are allowed: the Skill owns its own layout.
  '00_本期控制', '01_稿件', '02_配音', '03_视觉设计', '04_素材', '05_制作工程', '06_审片与QA', '07_交付', 'film', 'reference',

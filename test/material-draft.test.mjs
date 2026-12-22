@@ -105,9 +105,8 @@ test('素材创作方案：Agent 只交结构化文件时仍保留问题清单�
  const planCall=calls.find(call=>call.task.stage==='plan');
  assert.ok(planCall,'plan Agent 未执行');
  assert.doesNotMatch(planCall.prompt,/SKILL\.md/);
- assert.notEqual(planCall.options.minimalResources,true,'素材创作应保留执行器已安装的能力');
- assert.match(planCall.prompt,/可审核的方案与(?:探索性作品|初稿)/);
- assert.match(planCall.prompt,/在方案获批前不要开始正式整片制作/);
+ assert.match(planCall.prompt,/可审核的创作方案/);
+ assert.match(planCall.prompt,/完整视频制作在方案获批后进行/);
  assert.match(planCall.prompt,/window\.renderAt/);
  assert.equal(renderCalls.length,0,'方案阶段不应等待视频渲染');
  const draft=x.revisions.plan.draft;

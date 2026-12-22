@@ -1,9 +1,9 @@
-import {access,readFile,writeFile,realpath,copyFile,mkdir,symlink,lstat,readdir,unlink} from 'node:fs/promises';
+import {access,readFile,writeFile,realpath,copyFile,mkdir,rm} from 'node:fs/promises';
 import {existsSync} from 'node:fs';
 import {execFileSync} from 'node:child_process';
 import path from 'node:path';
 import os from 'node:os';
-import {agentStallMs,agentTimeoutMs,run} from './process.ts';
+import {run} from './process.ts';
 import {acquireCodexLease,codexWorkspaceHome,localCodexSession,recoverCodexResume} from './codex-session.ts';
 import {assert} from '../../../../packages/shared/src/contracts.ts';
 import {sandboxProfile,toolEnvironment,toolCacheEnvironment} from './sandbox.ts';
@@ -15,9 +15,12 @@ export function codexSandboxProfile({cwd,codexHome,controllerPort=Number(process
 }
 // Preserve user-selected model and tool capabilities in an isolated CLI home.
 // The outer OS sandbox remains responsible for the project write boundary.
+// Personal skills, plugin caches and git marketplaces are never copied or
+// linked into the task home; project Skills come from the registry via prompt
+// paths and readDirs.
 export function minimalCodexConfig(source:string){
  const keepTop=new Set(['model','model_provider','model_reasoning_effort','model_reasoning_summary','model_verbosity','profile','service_tier','disable_response_storage','web_search','model_context_window','model_auto_compact_token_limit']);
- const keepSection=/^\[\[?(model_providers|profiles|plugins|marketplaces|mcp_servers|skills|shell_environment_policy|features|tools)(\.|\])/;
+ const keepSection=/^\[\[?(model_providers|profiles|mcp_servers|shell_environment_policy|features|tools)(\.|\])/;
  const out:string[]=[];
  let section='';
  for(const line of source.replace(/\r\n?/g,'\n').split('\n')){
@@ -36,24 +39,6 @@ export function minimalCodexConfig(source:string){
   if(keepSection.test(section))out.push(line);
  }
  return out.join('\n').trim()+'\n';
-}
-// A production task consumes installed plugin versions. Git marketplaces
-// normally refresh on CLI startup; reuse the existing local checkout instead
-// of making every isolated session contact each remote before it can create.
-export function cachedMarketplaceConfig(source:string,realHome:string,onLog:(line:string)=>void=()=>{}){
- return source.split(/(?=^\[[^\r\n]+\]\s*$)/m).map(section=>{
-  const match=section.match(/^\[marketplaces\.(?:"([\w-]+)"|([\w-]+))\]/);
-  if(!match||!/^source_type\s*=\s*"git"\s*$/m.test(section))return section;
-  const name=match[1]||match[2];
-  const cached=path.join(realHome,'.tmp','marketplaces',name);
-  if(!existsSync(cached)){
-   onLog(`\n[Codex] marketplace ${name} 无本地副本，当前任务仍使用已安装 Skill 和插件缓存。\n`);
-   return '';
-  }
-  return section
-   .replace(/^source_type\s*=\s*"git"\s*$/m,'source_type = "local"')
-   .replace(/^source\s*=.*$/m,'source = '+JSON.stringify(cached));
- }).join('');
 }
 // MCPs inherit the task environment unless their user config embeds an
 // explicit CODEX_HOME, which would send their writes back to the desktop home.
@@ -101,52 +86,16 @@ export async function readCodexDefaultModel(realHome=path.join(os.homedir(),'.co
  }catch{}
  return {model:null,source:'cli-default'};
 }
-/** Strip plugin enablement / marketplaces from the isolated Codex config.
- *  Built-in presets (素材创作) never use external Skills or plugins, so keeping
- *  them only adds context and startup cost. */
-export function minimalCodexConfigFor(source:string,mode:'full'|'minimal'){
- if(mode!=='minimal')return source;
- return source.split(/(?=^\[[^\r\n]+\]\s*$)/m).filter(section=>!/^\[(plugins|marketplaces)[.\]]/.test(section)).join('');
-}
-export async function prepareCodexHome(realHome:string,target:string,onLog?:(line:string)=>void,options:{minimal?:boolean}={}){
- const minimal=options.minimal===true;
+export async function prepareCodexHome(realHome:string,target:string,onLog?:(line:string)=>void){
  await mkdir(target,{recursive:true});
  await mkdir(path.join(target,'tmp'),{recursive:true});
  try{await copyFile(path.join(realHome,'auth.json'),path.join(target,'auth.json'))}catch{}
  try{
   const source=await readFile(path.join(realHome,'config.toml'),'utf8');
-  const config=minimal
-   ? minimalCodexConfigFor(minimalCodexConfig(source),'minimal')
-   : isolatedMcpHome(cachedMarketplaceConfig(minimalCodexConfig(source),realHome,onLog),target);
-  await writeFile(path.join(target,'config.toml'),minimal?isolatedMcpHome(config,target):config);
+  await writeFile(path.join(target,'config.toml'),isolatedMcpHome(minimalCodexConfig(source),target));
  }catch{}
- const skills=path.join(target,'skills');
- // Older runtimes linked the entire directory. Codex replaces skills/.system
- // during startup, so that link makes it write into the protected real home.
- try{if((await lstat(skills)).isSymbolicLink())await unlink(skills)}catch(e:any){if(e.code!=='ENOENT')throw e}
- await mkdir(skills,{recursive:true});
- if(!minimal){
-  try{
-   for(const name of await readdir(path.join(realHome,'skills'))){
-    if(name==='.system')continue;
-    try{await symlink(path.join(realHome,'skills',name),path.join(skills,name))}
-    catch(e:any){if(e.code!=='EEXIST')throw e}
-   }
-  }catch(e:any){if(e.code!=='ENOENT')throw e}
- }
- const cache=path.join(target,'plugins','cache');
- for(const directory of [path.join(target,'plugins'),cache]){
-  try{if((await lstat(directory)).isSymbolicLink())await unlink(directory)}catch(error:any){if(error.code!=='ENOENT')throw error}
-  await mkdir(directory,{recursive:true});
- }
- if(!minimal){
-  try{
-   for(const name of await readdir(path.join(realHome,'plugins','cache'))){
-    try{await symlink(path.join(realHome,'plugins','cache',name),path.join(cache,name))}
-    catch(error:any){if(error.code!=='EEXIST')throw error}
-   }
-  }catch(error:any){if(error.code!=='ENOENT')throw error}
- }
+ // Never leave host skill/plugin mirrors behind in the isolated home.
+ for(const name of ['skills','plugins'])await rm(path.join(target,name),{recursive:true,force:true}).catch(()=>{});
  return target;
 }
 export class CodexAdapter {
@@ -164,7 +113,7 @@ export class CodexAdapter {
  // through the CLI's actual close event so two writers never share state.
  const lease=acquireCodexLease(workDir);
  try{
- const codexHome=await prepareCodexHome(path.join(os.homedir(),'.codex'),codexWorkspaceHome(workDir),ctx.onLog,{minimal:ctx.minimalResources===true});
+ const codexHome=await prepareCodexHome(path.join(os.homedir(),'.codex'),codexWorkspaceHome(workDir),ctx.onLog);
  // The OS-level task sandbox is authoritative. A nested Codex sandbox on
  // macOS cannot start sandboxed shell/Node tools inside it.
  const taskTmp=path.join(workDir,'.studio-tmp'),taskHome=path.join(workDir,'.studio-home');
@@ -189,10 +138,10 @@ export class CodexAdapter {
   ctx.signal?.addEventListener('abort',onAbort,{once:true});
   try{
    await run('/usr/bin/sandbox-exec',['-f',isolationFile,'codex','app-server','--stdio'],{
-    ...ctx,timeout:agentTimeoutMs(),stall:agentStallMs(),onSpawn:pid=>lease.attach(pid),processGroup:true,
+    ...ctx,onSpawn:pid=>lease.attach(pid),processGroup:true,
     onStdin:(write)=>{
      client.bind(write);
-     client.start({prompt:prompt+(prompt.includes(interactionProtocol)?'': '\n'+interactionProtocol)+recoveryNote,cwd:ctx.cwd,model:task.model,resumeId:resume,images:Array.isArray(task.images)?task.images:[]});
+     client.start({prompt:prompt+(prompt.includes(interactionProtocol)?'': '\n'+interactionProtocol)+recoveryNote,cwd:ctx.cwd,model:task.model,effort:task.effort||undefined,resumeId:resume,images:Array.isArray(task.images)?task.images:[]});
     },
     onLine:line=>client.line(line)?true:false,
     env:{...process.env,CODEX_HOME:codexHome,TMPDIR:taskTmp,TMP:taskTmp,TEMP:taskTmp,CFFIXED_USER_HOME:taskHome,XDG_CACHE_HOME:cacheEnv.XDG_CACHE_HOME,EARSHOT_HOME:cacheEnv.EARSHOT_HOME,XDG_CONFIG_HOME:path.join(taskHome,'.config'),...toolEnvironment()},
@@ -200,14 +149,14 @@ export class CodexAdapter {
   }catch(error:any){
    // Any failure (timeout, API 502, sandbox exit, module error) keeps the
    // session so retry resumes the same conversation instead of starting over.
-   if(sessionId||client.result().sessionId)Object.assign(error,{sessionId:sessionId||client.result().sessionId});
+   if(sessionId||client.result().sessionId)Object.assign(error,{sessionId:sessionId||client.result().sessionId,usage:client.result().usage});
    throw error;
   }finally{ctx.signal?.removeEventListener('abort',onAbort)}
   client.finish();
   const failure=client.error();
   if(failure){
    if(failure.name==='CodexResumeConflict')failure.name='Error';
-   if(sessionId||client.result().sessionId)Object.assign(failure,{sessionId:sessionId||client.result().sessionId});
+   if(sessionId||client.result().sessionId)Object.assign(failure,{sessionId:sessionId||client.result().sessionId,usage:client.result().usage});
    throw failure;
   }
   const result=client.result();

@@ -296,7 +296,7 @@ export function reviewMutableFiles(_ctx:any, cwd:string){
    for(const entry of entries){
     if(skip.has(entry.name))continue;
     const child=relative?path.join(relative,entry.name):entry.name;
-    if(child==='skills_producer/context'||child==='ai_runtime')continue;
+    if(child==='skills_producer/context')continue;
     if(entry.isDirectory()){walk(child);continue}
     if(!entry.isFile())continue;
     if(entry.name.includes('.bak-'))continue;
@@ -476,7 +476,7 @@ export function reviewCodeFiles(_ctx:any, cwd:string,sceneId:string){
    for(const entry of entries){
     if(skip.has(entry.name))continue;
     const child=relative?path.join(relative,entry.name):entry.name;
-    if(child==='skills_producer/context'||child==='ai_runtime')continue;
+    if(child==='skills_producer/context')continue;
     if(entry.isDirectory()){walk(child);if(out.length>=40)return;continue}
     if(!entry.isFile())continue;
     const ext=path.extname(entry.name).toLowerCase();

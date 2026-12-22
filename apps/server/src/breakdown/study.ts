@@ -17,7 +17,7 @@ export async function runReferenceStudy({dir,videoFile,subtitleFile,skillRoot,ru
  const step=async(script:string,args:string[],optional=false)=>{
   try{
    onLog(`[参考预处理] ${script}\n`);
-   await runCommand('python3',[path.join(scripts,script),...args],{cwd:dir,timeout:600000,onLog});
+   await runCommand('python3',[path.join(scripts,script),...args],{cwd:dir,onLog});
    return true;
   }catch(error:any){
    if(!optional)throw error;

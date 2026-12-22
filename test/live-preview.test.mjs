@@ -86,14 +86,14 @@ test('实时 NMT 播放器实际加载嵌套镜头并响应寻址，无需生成
 test('实时预览：不复制任务认证、平台控制目录或越界符号链接中的模拟敏感文件',async t=>{
  const {root,cwd,put,index,final,snapshot}=await fixture(t);
  const external=path.join(root,'outside.json');await writeFile(external,'SYNTHETIC_EXTERNAL');
- await put('ai_runtime/codex-state/auth.json','SYNTHETIC_RUNTIME_AUTH');
+ await put('codex-state/auth.json','SYNTHETIC_RUNTIME_AUTH');
  await put('.studio/control.json','SYNTHETIC_PLATFORM_CONTROL');
  await symlink(external,path.join(cwd,'external.json'));
- await symlink(path.join(cwd,'ai_runtime','codex-state'),path.join(cwd,'alias'));
- const html='<html>内容<script src="ai_runtime/codex-state/auth.json"></script><script src=".studio/control.json"></script><script src="external.json"></script><script src="alias/auth.json"></script></html>';
+ await symlink(path.join(cwd,'codex-state'),path.join(cwd,'alias'));
+ const html='<html>内容<script src="codex-state/auth.json"></script><script src=".studio/control.json"></script><script src="external.json"></script><script src="alias/auth.json"></script></html>';
  await put('index.html',html);await index({html:'index.html'});
  const live=await final();
- for(const name of ['ai_runtime/codex-state/auth.json','.studio/control.json','external.json','alias/auth.json']){
+ for(const name of ['codex-state/auth.json','.studio/control.json','external.json','alias/auth.json']){
   await assert.rejects(access(path.join(snapshot,'project',name)),undefined,name);
   if(live){
    const href=new URL('../project/'+name,live.url);
@@ -279,9 +279,9 @@ test('实际完整时间轴无需额外 storyboard 即可构建共享 Player',as
 
 test('实际 NMT 截帧文件服务器不会开放运行时模拟认证文件',async t=>{
  const {cwd,put}=await fixture(t);
- await put('index.html','<h1>公开作品</h1>');await put('ai_runtime/codex-state/auth.json','SYNTHETIC_PRIVATE');
+ await put('index.html','<h1>公开作品</h1>');await put('codex-state/auth.json','SYNTHETIC_PRIVATE');
  const server=await serveHtmlProject(cwd);
- try{assert.equal((await fetch(server.url+'/index.html')).status,200);assert.equal((await fetch(server.url+'/ai_runtime/codex-state/auth.json')).status,404)}
+ try{assert.equal((await fetch(server.url+'/index.html')).status,200);assert.equal((await fetch(server.url+'/codex-state/auth.json')).status,404)}
  finally{await server.close()}
 });
 
