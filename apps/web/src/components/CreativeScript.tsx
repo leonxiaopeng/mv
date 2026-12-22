@@ -28,7 +28,7 @@ export function CreativeScript({projectId,script,title='创作脚本',hint,empty
    {script.text&&!paragraphs.length?<div className="script-text">{script.text}</div>:null}
    {script.source&&(script.sentences?.length||script.text)&&<details className="script-transcript"><summary>口播记录 · {script.source}</summary><p style={{whiteSpace:'pre-wrap'}}>{script.sentences?.length?script.sentences.map((sentence:any)=>sentence.text).join('\n'):script.text}</p></details>}
    {paragraphs.length?<><div className="director-columns" aria-hidden="true"><span>段落</span><span>口播</span><span>画面与动作</span><span>节奏</span></div><div className="script-paragraphs director-script">{paragraphs.map((paragraph:any,index:number)=><article key={paragraph.id||index} className="script-paragraph">
-    <header><strong>{paragraph.title||paragraph.label||('段落 '+(index+1))}</strong><span className="script-time">{timeRange(paragraph.startSeconds,paragraph.endSeconds)}</span>{paragraph.sceneId&&<span className="badge">{paragraph.sceneId}</span>}
+    <header><strong>{paragraph.title||paragraph.label||('段落 '+(index+1))}</strong>{(paragraph.startSeconds!=null||paragraph.endSeconds!=null)&&<span className="script-time">{timeRange(paragraph.startSeconds,paragraph.endSeconds)}</span>}{paragraph.sceneId&&<span className="badge">{paragraph.sceneId}</span>}
      {projectId&&<button type="button" className="link script-paragraph-edit" disabled={busy} onClick={()=>{setEditing(editing===index?null:index);setInstruction('');setError('');setNotice('')}}>{editing===index?'收起':'修改这一段'}</button>}
     </header>
     <p className="script-narration">{paragraph.narration||'（无口播）'}</p>

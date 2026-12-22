@@ -30,6 +30,7 @@ function ProjectNav({projects,selected,onSelect}:{projects:any[],selected:string
 }
 function App(){
  const [projects,setProjects]=useState<any[]>([]),[capabilities,setCapabilities]=useState<any>({adapters:[],presets:[],providers:[]}),[selected,setSelected]=useState<string|null>(null),[project,setProject]=useState<any>(null),[error,setError]=useState('');
+ const [navigationOpen,setNavigationOpen]=useState(false);
  const [view,setView]=useState<'create'|'library'|'breakdown'>('create');
  const [capabilitiesLoading,setCapabilitiesLoading]=useState(true);
  // 从拆片详情页选择「用我的素材复刻」时，带着拆片 ID 跳到创建项目页的复刻预设。
@@ -49,22 +50,23 @@ function App(){
  const providers=capabilities.providers||[];
  const activeProject=selected&&project?.id===selected?project:null;
  const currentTitle=selected?(activeProject?.title||projects.find(p=>p.id===selected)?.title||'项目'):{create:'新建创作',library:'素材库',breakdown:'拆片'}[view];
- const navigate=(next:typeof view)=>{setSelected(null);setReferenceId(null);setView(next);window.scrollTo({top:0,behavior:'instant'})};
- const selectProject=(id:string)=>{setReferenceId(null);setView('create');setSelected(id);window.scrollTo({top:0,behavior:'instant'})};
+ const navigate=(next:typeof view)=>{setNavigationOpen(false);setSelected(null);setReferenceId(null);setView(next);window.scrollTo({top:0,behavior:'instant'})};
+ const selectProject=(id:string)=>{setNavigationOpen(false);setReferenceId(null);setView('create');setSelected(id);window.scrollTo({top:0,behavior:'instant'})};
  return <>
   <header className="studio-toolbar">
+   <button className="studio-nav-toggle secondary" type="button" aria-label="项目导航" aria-controls="studio-navigation" aria-expanded={navigationOpen} onClick={()=>setNavigationOpen(open=>!open)}>项目</button>
    <h1><span className="brand-mark" aria-hidden="true"><i/></span><span>Studio<small>AI VIDEO</small></span></h1>
    <div className="studio-breadcrumb"><span>工作台</span><span aria-hidden="true">›</span><strong>{currentTitle}</strong></div>
    <div className="studio-toolbar-right"><span className="studio-local"><i/>本地工作区</span><span className="studio-toolbar-divider"/><span className="studio-agent-count">{capabilitiesLoading?'检测执行环境…':`${adapters.filter((a:any)=>a.kind==='agent'&&a.ok).length} 个 Agent 可用`}</span></div>
   </header>
   {error&&<div className="error studio-error" role="alert"><span>{error}</span><button className="link" onClick={()=>setError('')}>关闭</button></div>}
-  <main className="studio-shell"><aside className="studio-sidebar" aria-label="工作台导航">
+  <main className="studio-shell" data-nav-open={navigationOpen}><aside id="studio-navigation" className="studio-sidebar" aria-label="工作台导航">
    <button className="studio-new" aria-current={!selected&&view==='create'?'page':undefined} onClick={()=>navigate('create')}><span aria-hidden="true">＋</span>新建创作<small>↗</small></button>
    <div className="studio-nav-links"><button className={!selected&&view==='library'?'active':''} aria-current={!selected&&view==='library'?'page':undefined} onClick={()=>navigate('library')}><span className="studio-nav-icon studio-library-icon" aria-hidden="true"/>素材库</button><button className={!selected&&view==='breakdown'?'active':''} aria-current={!selected&&view==='breakdown'?'page':undefined} onClick={()=>navigate('breakdown')}><span className="studio-nav-icon studio-breakdown-icon" aria-hidden="true"/>拆片</button></div>
    <ProjectNav projects={projects} selected={selected} onSelect={selectProject}/>
    <details className="studio-diagnostics"><summary><span className="studio-local"><i/>执行环境</span><span className="muted">{capabilitiesLoading?'检测中':`${adapters.filter((item:any)=>item.ok).length}/${adapters.length} 可用`}</span></summary><div><h3>执行能力</h3>{adapters.length?adapters.map((item:any)=><p key={item.kind+item.id}>{item.ok?'●':'○'} {item.id}<br/><small>{item.ok?'可用':String(item.detail)}</small></p>):<p className="muted">{capabilitiesLoading?'检测中…':'暂无可用信息'}</p>}<h3>素材来源</h3>{providers.length?providers.map((item:any)=><p key={item.id}>{item.ok?'●':'○'} {item.title||item.id}<br/><small>{item.detail}</small></p>):<p className="muted">{capabilitiesLoading?'检测中…':'暂无来源'}</p>}</div></details>
   </aside>
-  <article className="studio-content" key={selected||view}>
+  <article className={activeProject?"studio-content project-content":"studio-content"} key={selected||view}>
    {activeProject?<ProjectReview key={activeProject.id} project={activeProject} action={action} onDelete={removeProject} capabilities={capabilities}/>:selected?<div className="studio-loading" role="status"><span className="studio-spinner"/>正在打开项目…</div>:view==='library'?<LibraryPage onError={fail}/>:view==='breakdown'?<BreakdownPage onError={fail} onRemake={record=>{setReferenceId(record.id);setView('create');window.scrollTo({top:0,behavior:'instant'})}}/>:<CreateProject capabilities={capabilities} capabilitiesLoading={capabilitiesLoading} onCreate={selectProject} onError={fail} projects={projects} referenceId={referenceId} onReferenceConsumed={()=>setReferenceId(null)}/>}
   </article></main>
  </>;
