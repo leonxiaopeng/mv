@@ -1,3 +1,6 @@
+import {readFile} from 'node:fs/promises';
+import {safeFile} from '../artifacts/collector.ts';
+import {parseSubtitleCues} from '../../../../packages/media-utils/src/index.ts';
 import {access} from 'node:fs/promises';
 import path from 'node:path';
 import {assetPath} from '../../../../packages/shared/src/assets.ts';
@@ -40,4 +43,29 @@ export async function validateMediaPlan(cwd:string,artifact:any,manifest:AssetMa
   warnings,
   checkedAt:new Date().toISOString(),
  };
+}
+
+
+// Exact text evidence is separate from any AI judgement about phrasing or listening.
+export async function checkSubtitleConsistency(cwd:string,artifact:any,script:any){
+ const narration=Array.isArray(script?.paragraphs)?script.paragraphs.map((item:any)=>item.narration||'').join(''):Array.isArray(script?.sentences)?script.sentences.map((item:any)=>item.text||'').join(''):script?.text;
+ const subtitles=artifact?.timeline?.subtitles||artifact?.subtitles;
+ if(!narration||!subtitles)return {status:'not_checked',detail:'缺少明确关联的脚本或字幕，未检查文本一致性'};
+ try{
+  let cues=subtitles.cues;
+  if(!Array.isArray(cues)&&subtitles.src){
+   let file:string;
+   try{file=await safeFile(cwd,subtitles.src)}
+   catch{file=await safeFile(cwd,path.posix.join('public/assets',subtitles.src))}
+   const parsed=parseSubtitleCues(await readFile(file,'utf8'),artifact.fps||30);
+   if(parsed.skipped)throw new Error('字幕包含无法解析的条目');
+   cues=parsed.cues;
+  }
+  if(!Array.isArray(cues)||!cues.length)throw new Error('没有可核对的字幕条目');
+  const normalize=(text:string)=>String(text).normalize('NFKC').replace(/[\p{P}\p{Z}\s]/gu,'');
+  const expected=normalize(narration),actual=normalize(cues.map((cue:any)=>cue.text||'').join(''));
+  const expectedChars=[...expected],actualChars=[...actual];
+  const mismatch=expectedChars.findIndex((character,index)=>character!==actualChars[index]);
+  return {status:expected===actual?'passed':'mismatch',detail:expected===actual?'字幕文本与当前口播脚本一致（忽略标点和空白）':'字幕文本与当前口播脚本不同',source:subtitles.src||'declared-cues',expectedCharacters:[...expected].length,subtitleCharacters:[...actual].length,firstDifference:mismatch<0&&expected!==actual?[...expected].length:mismatch};
+ }catch(error:any){return {status:'error',detail:'字幕一致性核对失败：'+error.message}}
 }

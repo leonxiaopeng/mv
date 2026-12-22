@@ -6,3 +6,8 @@ export function hasCompletePlanPreview(draft:any){
  const actualDuration=Number(preview?.durationSeconds||0);
  return Boolean(preview?.verified===true&&!preview.stale&&draft.sourceDigest&&coverage?.from===0&&actualDuration>0&&coverage?.to>=actualDuration-.1&&plannedDuration>0&&Math.abs(actualDuration-plannedDuration)<.15&&!draft?.draft?.issues?.length&&!draft?.artifact?.placeholderScenes?.length&&!draft?.plan?.assets?.needs?.some((need:any)=>!['existing','supplied'].includes(need.status)));
 }
+
+/** Frozen flow identifies conversation-led projects without migrating existing ones. */
+export function isScriptFirstProject(project:any):boolean{
+ return JSON.stringify(project?.flow)===JSON.stringify(['plan','keyframes','production']);
+}

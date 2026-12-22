@@ -78,6 +78,8 @@ export interface ScriptParagraph {
   sceneId?: string;
   onScreen?: ScriptOnScreen;
   visualIntent?: string;
+  visualAction?: string;
+  rhythm?: string;
   materials?: (string | ScriptMaterial)[];
   questions?: string[];
   notes?: string;

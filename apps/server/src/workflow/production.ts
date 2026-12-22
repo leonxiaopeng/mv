@@ -8,8 +8,8 @@ export function assertProductionGate(project: any, stage: string) {
   if (stage === 'production'||stage==='audio-review'||stage==='editor-apply'||stage==='review-repair') {
     const prev = prevStage(flowFor(project), 'production');
     if (prev && prev !== 'plan') {
-      assert(project.checkpoints?.[prev]?.status === 'approved', '首镜样片尚未批准，不能开始制作');
-      assert(project.checkpoints[prev].approvedHash === project.revisions[prev]?.hash, '首镜样片已变化，必须重新审核');
+      assert(project.checkpoints?.[prev]?.status === 'approved', '画面确认尚未批准，不能开始制作');
+      assert(project.checkpoints[prev].approvedHash === project.revisions[prev]?.hash, '画面确认已变化，必须重新审核');
     }
   }
 }

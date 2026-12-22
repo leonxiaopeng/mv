@@ -11,10 +11,8 @@ import {normalizeAgentInteraction,pauseForInteraction,storyboardFilePath,refresh
 import {verifyRevisionHash} from './revision-hash.ts';
 import {effectiveCreationConfig} from './creative-context.ts';
 
-// Creative stage → public state and checkpoint. The platform only knows three
-// user gates (plan, storyboard/first-shot, delivery). Every Skill-specific
-// step (SHOTBOOK, pilot sample, DESIGN still…) is folded into the manifest's
-// checkpoints, not hardcoded here.
+// Creative stages map to the project's frozen user-confirmation flow. Skill
+// methods and tools remain behind the registry and the shared Agent protocol.
 
 export class Workflow {
  store:any;root:string;uploadsRoot:string;providers:any;agents:any;skills:any;editors:any;renderer:any;prepareWorkspace:any;defaults:any;artifacts:any;library:any;breakdown:any;previewServer:any;liveWorkbenches:Map<string,any>;busy=false;current:any;abort:any;

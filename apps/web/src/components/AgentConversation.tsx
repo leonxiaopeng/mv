@@ -1,3 +1,4 @@
+import {AgentActivity} from './AgentActivity';
 import {useEffect,useRef,useState} from 'react';
 import {createPortal} from 'react-dom';
 import {api} from '../api/client';
@@ -18,26 +19,24 @@ export function AgentConversation({project}:{project:any}){
  const [data,setData]=useState<any>({messages:[],interactions:[]});
  const [text,setText]=useState('');const [answers,setAnswers]=useState<Record<string,any>>({});const [error,setError]=useState('');const [busy,setBusy]=useState(false);
  const [dismissed,setDismissed]=useState<string[]>([]);
- const [drawerOpen,setDrawerOpen]=useState(false);
  const [feedback,setFeedback]=useState('');
  const modalRef=useRef<HTMLDivElement>(null);
- const drawerRef=useRef<HTMLDivElement>(null);
  const historyRef=useRef<HTMLDivElement>(null);
- const launcherRef=useRef<HTMLButtonElement>(null);
+ const following=useRef(true);
  useEffect(()=>{let live=true;api(`/api/projects/${project.id}/conversation`).then(value=>{if(live)setData(value)}).catch(e=>{if(live)setError(e.message)});return()=>{live=false}},[project.id,project.status,project.jobs?.at(-1)?.status,project.jobs?.at(-1)?.log]);
  // While a task is running or waiting, poll the conversation as a safety net
  // for SSE hiccups so a pending Skill question still pops up immediately.
  useEffect(()=>{if(!['ANALYZING','PLANNING','PRODUCTION','WAITING_INPUT','REVISION_REQUIRED'].includes(project.status))return;let live=true;const timer=setInterval(()=>{api(`/api/projects/${project.id}/conversation`).then(value=>{if(live)setData(value)}).catch(()=>{})},2500);return()=>{live=false;clearInterval(timer)}},[project.id,project.status]);
- const send=async()=>{if(busy||!text.trim())return;setBusy(true);setError('');try{await api(`/api/projects/${project.id}/conversation/message`,{text});setText('');setFeedback('消息已提交');setData(await api(`/api/projects/${project.id}/conversation`))}catch(e:any){setError(e.message)}finally{setBusy(false)}};
+ const send=async()=>{if(busy||!text.trim())return;following.current=true;setBusy(true);setError('');try{await api(`/api/projects/${project.id}/conversation/message`,{text});setText('');setFeedback('消息已提交');setData(await api(`/api/projects/${project.id}/conversation`))}catch(e:any){setError(e.message)}finally{setBusy(false)}};
  const answer=async(item:any,value:any)=>{if(busy)return;setBusy(true);setError('');try{await api(`/api/projects/${project.id}/conversation/answer`,{interactionId:item.interactionId,version:item.version,answer:value});setFeedback('回答已提交，任务将自动继续');setData(await api(`/api/projects/${project.id}/conversation`))}catch(e:any){setError(e.message)}finally{setBusy(false)}};
  const linkedPending=(data.interactions||[]).filter((item:any)=>item.status==='pending'&&item.checkpointId&&item.expectedHash);
  const pending=(data.interactions||[]).filter((item:any)=>item.status==='pending'&&!(item.checkpointId&&item.expectedHash));
  const activeModal=pending.find((item:any)=>!dismissed.includes(item.interactionId))||null;
- const overlay=activeModal?'question':drawerOpen?'conversation':null;
+ const overlay=activeModal?'question':null;
  useEffect(()=>{
   if(!overlay)return;
   const previousFocus=document.activeElement instanceof HTMLElement?document.activeElement:null;
-  const panel=activeModal?modalRef.current:drawerRef.current;
+  const panel=modalRef.current;
   const root=document.getElementById('root');
   const wasInert=root?.inert;
   const previousOverflow=document.body.style.overflow;
@@ -48,7 +47,7 @@ export function AgentConversation({project}:{project:any}){
   const onKeyDown=(event:KeyboardEvent)=>{
    if(event.key==='Escape'){
     event.preventDefault();event.stopPropagation();
-    if(activeModal)setDismissed(current=>current.includes(activeModal.interactionId)?current:[...current,activeModal.interactionId]);else setDrawerOpen(false);
+    if(activeModal)setDismissed(current=>current.includes(activeModal.interactionId)?current:[...current,activeModal.interactionId]);
     return;
    }
    if(event.key!=='Tab'||!panel)return;
@@ -59,9 +58,9 @@ export function AgentConversation({project}:{project:any}){
    else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first.focus()}
   };
   document.addEventListener('keydown',onKeyDown,true);
-  return()=>{document.removeEventListener('keydown',onKeyDown,true);document.body.style.overflow=previousOverflow;if(root)root.inert=Boolean(wasInert);if(previousFocus?.isConnected)previousFocus.focus();else launcherRef.current?.focus()};
+  return()=>{document.removeEventListener('keydown',onKeyDown,true);document.body.style.overflow=previousOverflow;if(root)root.inert=Boolean(wasInert);if(previousFocus?.isConnected)previousFocus.focus()};
  },[overlay,activeModal?.interactionId]);
- useEffect(()=>{if(drawerOpen&&historyRef.current)historyRef.current.scrollTop=historyRef.current.scrollHeight},[drawerOpen,data.messages?.length,overlay]);
+ useEffect(()=>{if(following.current&&historyRef.current)historyRef.current.scrollTop=historyRef.current.scrollHeight},[data.messages?.length,overlay,project.jobs?.at(-1)?.activityRev,project.jobs?.at(-1)?.log]);
  useEffect(()=>{if(!feedback)return;const timer=setTimeout(()=>setFeedback(''),5000);return()=>clearTimeout(timer)},[feedback]);
  const dismiss=(item:any)=>setDismissed(current=>current.includes(item.interactionId)?current:[...current,item.interactionId]);
  const batchAnswers=(item:any)=>(answers[item.interactionId]&&typeof answers[item.interactionId]==='object'&&!Array.isArray(answers[item.interactionId])?answers[item.interactionId]:emptyAnswers(item))||{};
@@ -98,7 +97,7 @@ export function AgentConversation({project}:{project:any}){
  </>;
  const pendingSummary=(item:any)=>interactionQuestions(item)?.map(q=>q.question).filter(Boolean).join('；')||item.question||'请确认';
  return <>
-  <div className={`collaboration-bar ${pending.length?'has-pending':''}`}><span className="collaboration-icon" aria-hidden="true">✦</span><div className="collaboration-detail"><strong>{pending.length?'需要你的决定':linkedPending.length?'请审核当前作品':'创作协作'}</strong><p role="status">{pending.length?pendingSummary(pending[0]):linkedPending.length?'该请求已与当前作品版本的人工审批合并，请使用审核页的批准或返修按钮。':feedback||'与 Agent 讨论创作、补充要求、查看进展'}</p></div>{pending.length>0&&<button className="collaboration-answer" type="button" onClick={()=>setDismissed(current=>current.filter(id=>id!==pending[0].interactionId))}>回答问题 <span>{pending.length}</span></button>}<button ref={launcherRef} type="button" className="secondary collaboration-launch" onClick={()=>setDrawerOpen(true)}>打开对话 <span aria-hidden="true">↗</span></button></div>
+  <div className={`collaboration-bar ${pending.length?'has-pending':''}`}><span className="collaboration-icon" aria-hidden="true">✦</span><div className="collaboration-detail"><strong>{pending.length?'需要你的决定':linkedPending.length?'请审核当前作品':'创作协作'}</strong><p role="status">{pending.length?pendingSummary(pending[0]):linkedPending.length?'该请求已与当前作品版本的人工审批合并，请使用审核页的批准或返修按钮。':feedback||'与 Agent 讨论创作、补充要求、查看进展'}</p></div>{pending.length>0&&<button className="collaboration-answer" type="button" onClick={()=>setDismissed(current=>current.filter(id=>id!==pending[0].interactionId))}>回答问题 <span>{pending.length}</span></button>}</div>
   {activeModal&&createPortal(<div className="interaction-modal-backdrop studio-overlay" onMouseDown={e=>{if(e.target===e.currentTarget)dismiss(activeModal)}}>
    <div ref={modalRef} className="interaction-modal" role="dialog" aria-modal="true" aria-labelledby="interaction-modal-title">
     <div className="interaction-modal-head">
@@ -113,10 +112,22 @@ export function AgentConversation({project}:{project:any}){
     {error&&<p className="error" role="alert">{error}</p>}
    </div>
   </div>,document.body)}
-  {drawerOpen&&!activeModal&&createPortal(<div className="studio-drawer-backdrop studio-overlay" onMouseDown={e=>{if(e.target===e.currentTarget)setDrawerOpen(false)}}><div ref={drawerRef} className="agent-conversation studio-drawer" role="dialog" aria-modal="true" aria-labelledby="conversation-title"><div className="studio-drawer-head"><span className="collaboration-icon" aria-hidden="true">✦</span><div><h3 id="conversation-title">创作对话</h3><p>{project.title}</p></div><button type="button" className="studio-close" aria-label="关闭对话" onClick={()=>setDrawerOpen(false)}>×</button></div>
+  <section className="agent-conversation conversation-panel" aria-label="创作对话">
+   <h3>创作对话</h3>
    {pending.length>0&&<div className="conversation-alert" role="alert"><strong>等待你的回答</strong><span>{pending.map((item:any)=>`${stageNames[item.stage]||item.stage}：${pendingSummary(item)}`).join('；')}</span><button className="secondary" onClick={()=>setDismissed(current=>current.filter(id=>!pending.some((item:any)=>item.interactionId===id)))}>回答并继续 →</button></div>}
-   <div ref={historyRef} aria-live="polite" className="conversation-history">{!(data.messages||[]).length&&<div className="conversation-empty"><span className="collaboration-icon" aria-hidden="true">✦</span><h3>一起创作</h3><p>告诉 Agent 想调整的画面、素材或内容。</p></div>}{(data.messages||[]).map((message:any)=><div key={message.id} className={`conversation-message ${message.role}`}><strong>{message.role==='user'?'你':'Agent'}</strong><p>{message.text}</p><small>{new Date(message.createdAt).toLocaleString()}{message.status==='queued'?' · 已排队':''}</small></div>)}</div>
+   <div ref={historyRef} aria-live="polite" className="conversation-history" onScroll={e=>{const el=e.currentTarget;following.current=el.scrollHeight-el.scrollTop-el.clientHeight<80}}>
+    {!(data.messages||[]).length&&<div className="conversation-empty"><h3>一起创作</h3><p>讨论脚本、画面或具体修改，执行过程会显示在这里。</p></div>}
+    {[
+     ...(data.messages||[]).map((message:any)=>({kind:'message',at:message.createdAt,id:message.id,message})),
+     ...(project.jobs||[]).filter((job:any)=>job.activity?.length||job.log||['running','queued'].includes(job.status)).map((job:any)=>({kind:'activity',at:job.startedAt||job.createdAt,id:'job-'+job.id,job})),
+    ].sort((a:any,b:any)=>new Date(a.at||0).getTime()-new Date(b.at||0).getTime()).map((entry:any)=>{
+     if(entry.kind==='message'){const message=entry.message;return <div key={entry.id} className={`conversation-message ${message.role}`}><strong>{message.role==='user'?'你':'Agent'}</strong><p>{message.text}</p><small>{new Date(message.createdAt).toLocaleString()}{message.status==='queued'?' · 已排队':''}</small></div>}
+     const job=entry.job,active=['running','queued','waiting'].includes(job.status);
+     const trace=<AgentActivity job={active?job:{...job,activity:(job.activity||[]).filter((event:any)=>event.kind!=='text')}}/>;
+     return active?<div key={entry.id} className="conversation-execution" role="status"><strong>{job.status==='queued'?'已排队':job.status==='waiting'?'等待你的决定':'正在处理'} · {stageNames[job.stage]||job.stage}</strong>{trace}</div>:<details key={entry.id} className="conversation-execution"><summary>{stageNames[job.stage]||job.stage} · {job.status==='failed'?'失败':job.status==='cancelled'?'已取消':'执行记录'}</summary>{trace}</details>;
+    })}
+   </div>
    <div className="studio-drawer-compose"><div className="conversation-compose"><textarea value={text} onChange={e=>setText(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();void send()}}} placeholder="描述你希望如何修改…" aria-label="与你的 Agent 对话"/><button aria-label="发送消息" disabled={busy||!text.trim()} onClick={send}>{busy?'…':'↑'}</button></div><small>Enter 发送 · Shift + Enter 换行</small>{feedback&&<p className="drawer-feedback" role="status">{feedback}</p>}{error&&<p className="error" role="alert">{error}</p>}</div>
-  </div></div>,document.body)}
+  </section>
  </>;
 }

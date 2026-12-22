@@ -1,3 +1,4 @@
+import {isScriptFirstProject} from '../../../../packages/shared/src/review.ts';
 import {randomUUID} from 'node:crypto';
 import {mkdir,cp,writeFile,readFile} from 'node:fs/promises';
 import path from 'node:path';
@@ -97,7 +98,7 @@ export function openCheckpoint(_ctx:any, project:any,stage:string){
   const owner=declared?manifests.find(manifest=>(manifest.checkpoints||[]).includes(declared)):null;
   project.checkpoints[stage]={
    id:stage,
-   title:declared?.title||(stage==='plan'?'创作方案审核':stage==='keyframes'?'关键帧与分镜确认':stage==='storyboard'?'分镜与首镜确认':'成片交付审核'),
+   title:(isScriptFirstProject(project)?({plan:'导演脚本确认',keyframes:'关键帧确认',delivery:'成片审核'} as any)[stage]:null)||declared?.title||(stage==='plan'?'创作方案审核':stage==='keyframes'?'关键帧与分镜确认':stage==='storyboard'?'分镜与首镜确认':'成片交付审核'),
    description:declared?.description||'由平台记录审批版本，批准前不得进入下一阶段',
    sourceSkill:owner?.id||project.config?.plan?.skill,
    stage,status:'pending',at:new Date().toISOString(),

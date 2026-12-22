@@ -156,9 +156,10 @@ const server=http.createServer(async(req,res)=>{try{
   const index=Number(parts[4]);
   if(!scene||!Number.isInteger(index)||index<0||index>=(scene.keyframes?.length||0))throw new Error('关键帧不存在');
   const relative=typeof scene.keyframes[index]==='string'?scene.keyframes[index]:scene.keyframes[index]?.path;
-  const file=await safeFile(revision.cwd,relative);
-  const mime=previewMime(file,new Set(['.png','.jpg','.jpeg','.webp','.svg']),'该关键帧不是图片');
-  await sendFile(res,file,{'Content-Type':mime,'Cache-Control':'private, max-age=3600'});return;
+  const file=await safeFile(revision.keyframeSnapshotRoot||revision.cwd,relative);
+  if(revision.keyframeSnapshotRoot){const expected=revision.artifactManifest?.artifacts?.find((item:any)=>item.path===relative)?.sha256;if(!expected||await fileHash(file)!==expected)throw new Error('关键帧历史快照发生变化')}
+  const mime=previewMime(file,new Set(['.png','.jpg','.jpeg','.webp','.gif','.svg']),'该关键帧不是图片');
+  await sendFile(res,file,{'Content-Type':mime,'Cache-Control':'private, max-age=3600','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox"});return;
  }
  if(parts[0]==='style-frame'&&parts.length===4&&req.method==='GET'){const project=store.get(parts[1]);const revision=findRevision(project,parts[2]);const index=Number(parts[3]);if(!revision||!Number.isInteger(index)||index<0||index>=(revision.styleFrames?.length||0))throw new Error('风格帧不存在');const file=path.join(projectDirFor(project),'previews',`${revision.jobId}-style-${index+1}.jpg`);await sendFile(res,file,{'Content-Type':'image/jpeg','Cache-Control':'private, max-age=3600'});return}
  if(parts[0]==='plan-style-frame'&&parts.length===4&&req.method==='GET'){

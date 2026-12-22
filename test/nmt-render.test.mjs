@@ -57,3 +57,20 @@ test('HTML 音效按实际动作帧合轨，破损音效降级为问题提示',a
  const info=JSON.parse(execFileSync('ffprobe',['-v','error','-show_entries','stream=codec_type','-of','json',output],{encoding:'utf8'}));assert.ok(info.streams.some(s=>s.codec_type==='audio'));
  await writeFile(path.join(root,'click.wav'),'broken');const degraded=await renderHtml({cwd:root,artifact:a,output});assert.equal(degraded.captures,0);assert.ok(degraded.warnings.some(w=>w.includes('混音失败')));
 });
+
+test('失败镜头重跑复用已完成镜头，并记录真实解码帧数',async t=>{
+ const root=await mkdtemp(path.join(os.tmpdir(),'mv-failed-shot-'));t.after(()=>rm(root,{recursive:true,force:true}));
+ const a=await writeHtmlFixture(root);
+ const original=await readFile(path.join(root,'s2.html'),'utf8');
+ await writeFile(path.join(root,'s2.html'),original.replace('window.renderAt=t=>{','window.renderAt=t=>{throw new Error("failed shot");'));
+ await assert.rejects(()=>renderHtml({cwd:root,artifact:a,output:path.join(root,'failed.mp4')}),error=>{
+  assert.deepEqual(error.failedScenes,['s2']);
+  assert.equal(error.sceneResults.find(item=>item.sceneId==='s1').frames,8);
+  return true;
+ });
+ await writeFile(path.join(root,'s2.html'),original);
+ const result=await renderHtml({cwd:root,artifact:a,output:path.join(root,'retry.mp4')});
+ assert.deepEqual(result.reusedScenes,['s1']);
+ assert.deepEqual(result.renderedScenes,['s2']);
+ assert.equal(result.sceneResults.every(item=>item.verified&&item.frames===8),true);
+});

@@ -1,9 +1,9 @@
+import {isScriptFirstProject} from '../../../../packages/shared/src/review';
 import {hasCompletePlanPreview} from '../../../../packages/shared/src/review';
 import {useEffect,useState} from 'react';
 import {api,uploadManual} from '../api/client';
 import {AssetNeeds} from '../components/AssetNeeds';
 import {CapabilityPanel} from '../components/CapabilityPanel';
-import {AgentActivity} from '../components/AgentActivity';
 import {CreativeScript} from '../components/CreativeScript';
 
 const statusGroups=[
@@ -94,11 +94,23 @@ export function CreativeAnalysis({project,action,capabilities}:{project:any;acti
  const preset=(capabilities?.presets||[]).find((item:any)=>item.id===project.preset);
  if(error&&!data)return <div className="panel error">{error}</div>;
  if(!data){
+  if(isScriptFirstProject(project))return <section className="panel"><h3>讨论导演脚本</h3><p>在对话中说明想法，AI 会结合素材整理口播、逐字稿和脚本。完成后可在这里确认。</p>{project.status==='FAILED'&&<p className="error">{project.error}</p>}</section>;
   const statusMessage=project.status==='ANALYZING'?'正在提取素材信息（FFprobe、字幕、关键帧）…':project.status==='PLANNING'?'Skill 正在按自身流程生成创作方案、素材安排与镜头草案；静态预览帧优先采用 Skill 设计产物，未定义时由平台兜底…':project.status==='WAITING_INPUT'?'Skill / Agent 正在等待你的补充回答，请在弹窗中回答，或在上方“创作对话”中回复。':project.status==='FAILED'?project.error||'规划失败':'等待分析结果';
-  const latestJob=[...(project.jobs||[])].reverse().find((job:any)=>['running','queued','waiting','failed'].includes(job.status))||(project.jobs||[]).at(-1);
-  return <div className="creative-analysis"><div className="panel plan-waiting"><span className="eyebrow">AI PREPRODUCTION</span><h3>AI 素材整理与创作预演</h3><p className="muted">{statusMessage}</p>{latestJob&&<AgentActivity job={latestJob}/>}</div></div>;
+  return <div className="creative-analysis"><div className="panel plan-waiting"><span className="eyebrow">AI PREPRODUCTION</span><h3>AI 素材整理与创作预演</h3><p className="muted">{statusMessage}</p></div></div>;
  }
  const approve=async()=>{setBusy(true);try{await action('plan/approve',{hash:plan?.revision?.hash||project.revisions.plan.hash,styleConfirmed:true,confirmOpenNeeds:gapsConfirmed,confirmRenderIssues:renderIssuesConfirmed})}finally{setBusy(false)}};
+ if(isScriptFirstProject(project)){
+  const directorScript=script||(data.scenes?.length?{paragraphs:data.scenes.map((scene:any)=>({id:scene.id,sceneId:scene.id,title:scene.purpose,narration:scene.narration||'',visualAction:scene.visual||'',rhythm:scene.rhythm||'',materials:scene.assets||[]}))}:null);
+  const hasScript=Boolean(directorScript?.text||directorScript?.paragraphs?.length);
+  const failedFrames=project.revisions?.plan?.draft?.failedScenes||[];
+  return <section className="director-work">
+   <CreativeScript projectId={project.id} script={directorScript} title="导演脚本" emptyHint="在左侧对话中讨论内容、整理口播和画面。脚本形成后显示在这里。"/>
+   {openNeeds.length>0&&<div className="panel"><h4>待补充素材</h4><ul>{openNeeds.map((need:any)=><li key={need.id}>{need.description}</li>)}</ul><label><input type="checkbox" checked={gapsConfirmed} onChange={e=>setGapsConfirmed(e.target.checked)}/>已知悉素材缺口，继续确认脚本</label></div>}
+   {failedFrames.length>0&&<label><input type="checkbox" checked={renderIssuesConfirmed} onChange={e=>setRenderIssuesConfirmed(e.target.checked)}/>已知悉探索预览中未完成的镜头</label>}
+   {reviewing&&<button disabled={busy||!hasScript||openNeeds.length>0&&!gapsConfirmed||failedFrames.length>0&&!renderIssuesConfirmed} onClick={approve}>{busy?'正在确认…':'确认脚本，生成关键帧'}</button>}
+   {error&&<p role="alert" className="error">{error}</p>}
+  </section>;
+ }
  const submitDraftFeedback=async()=>{if(!draftFeedback.trim()||draftBusy)return;setDraftBusy(true);try{if(await action('draft/feedback',{text:draftFeedback.trim(),sceneId:draftScene||undefined}))setDraftFeedback('')}finally{setDraftBusy(false)}};
 
  // The next gate comes from the preset flow, not a fixed four-stage list.
@@ -209,7 +221,7 @@ export function CreativeAnalysis({project,action,capabilities}:{project:any;acti
      {data.openQuestions?.length?<section className="panel"><h3>需要你决定</h3>{data.openQuestions.map((question:string)=><p key={question}>· {question}</p>)}</section>:null}
     </>}
     {tab==='script'&&script&&<>
-     <CreativeScript projectId={project.id} script={script} title="脚本与笔记" hint="若 Skill 产出脚本或逐段文档，会显示在这里；有段落时可对单段提出修改，也可在创作对话中说明。" emptyHint="当前方案没有脚本或逐段文档（例如纯动效/节拍表驱动的 Skill）；可以直接在创作对话里调整方案或按 Skill 流程修改。"/>
+     <CreativeScript projectId={project.id} script={script} title={isScriptFirstProject(project)?"导演脚本":"脚本与笔记"} hint="若 Skill 产出脚本或逐段文档，会显示在这里；有段落时可对单段提出修改，也可在创作对话中说明。" emptyHint="当前方案没有脚本或逐段文档（例如纯动效/节拍表驱动的 Skill）；可以直接在创作对话里调整方案或按 Skill 流程修改。"/>
      {(manifest?.assets||[]).some((asset:any)=>asset.type==='subtitle'||asset.type==='audio')&&<section className="panel">
       <span className="eyebrow">AUDIO &amp; SUBTITLES</span><h3>素材中的音频与字幕</h3>
       {(manifest?.assets||[]).filter((asset:any)=>asset.type==='subtitle'||asset.type==='audio').map((asset:any)=><p key={asset.id}><strong>{asset.relativePath}</strong><br/><small className="muted">{asset.type==='subtitle'?`字幕 ${asset.metadata?.subtitleCues||0} 条`:`${kindLabels[asset.type]||asset.type}${asset.duration?` · ${asset.duration.toFixed(1)}s`:''}`} · {analysisLabels[asset.analysisStatus]||asset.analysisStatus}</small></p>)}
@@ -244,7 +256,7 @@ export function CreativeAnalysis({project,action,capabilities}:{project:any;acti
       {styleFrames.length>0&&!styleConfirmed&&<p className="muted">请先查看并确认静态预览帧后再继续。</p>}
       {openNeeds.length>0&&<div className="panel need-gap-warning" role="alert"><strong>方案还有 {openNeeds.length} 项未满足的素材需求</strong><ul>{openNeeds.slice(0,6).map((need:any)=><li key={need.id}>{need.id} · {need.status==='to_generate'?'待生成':need.status==='to_retrieve'?'待检索':'未满足'} · {need.description}</li>)}</ul><p className="muted">这些缺口不会自动补齐：未配音时镜头时长只是估时，待检索的素材在制作前需要补充。请先在「素材需求」里补充，或确认接受这些缺口继续。</p><label className="style-confirm"><input type="checkbox" checked={gapsConfirmed} onChange={e=>setGapsConfirmed(e.target.checked)}/> 我已知悉以上素材缺口，按现有素材继续</label></div>}
       {materialDraft&&(project.revisions?.plan?.draft?.failedScenes?.length||0)>0&&<div className="panel need-gap-warning" role="alert"><strong>{project.revisions.plan.draft.failedScenes.length} 个镜头未成功渲染（{project.revisions.plan.draft.failedScenes.join('、')}）</strong><p className="muted">可以先提交修改让 AI 修复，或确认已知悉后继续。</p><label className="style-confirm"><input type="checkbox" checked={renderIssuesConfirmed} onChange={e=>setRenderIssuesConfirmed(e.target.checked)}/> 我已知悉未成功渲染的镜头，继续批准</label></div>}
-      <button disabled={busy||(styleFrames.length>0&&!styleConfirmed)||(openNeeds.length>0&&!gapsConfirmed)||((project.revisions?.plan?.draft?.failedScenes?.length||0)>0&&!renderIssuesConfirmed)} onClick={approve}>{busy?'正在提交…':(hasCompletePlanPreview(project.revisions?.plan)?'批准方案，核验已有整片':`批准方案，进入${nextGateLabel}`)}</button>
+      <button disabled={busy||(styleFrames.length>0&&!styleConfirmed)||(openNeeds.length>0&&!gapsConfirmed)||((project.revisions?.plan?.draft?.failedScenes?.length||0)>0&&!renderIssuesConfirmed)} onClick={approve}>{busy?'正在提交…':(isScriptFirstProject(project)?'确认脚本，生成关键帧':hasCompletePlanPreview(project.revisions?.plan)?'批准方案，核验已有整片':`批准方案，进入${nextGateLabel}`)}</button>
       {waitingApproval?<><label className="field-label">方案修改意见<textarea value={feedback} onChange={e=>setFeedback(e.target.value)}/></label><button disabled={busy||!feedback.trim()} onClick={()=>action('revise',{stage:'plan',feedback})}>提交返修</button></>:materialDraft?<><label className="field-label">提交修改（只更新受影响镜头）<textarea value={feedback} onChange={e=>setFeedback(e.target.value)} placeholder="例如：第二镜换个颜色、开头加一个标题"/></label>
       <button className="secondary" disabled={busy||!feedback.trim()} onClick={async()=>{if(!feedback.trim())return;setBusy(true);try{if(await action('draft/feedback',{text:feedback.trim()}))setFeedback('')}finally{setBusy(false)}}}>提交修改</button></>:<><label className="field-label">让 AI 重新规划<textarea value={feedback} onChange={e=>setFeedback(e.target.value)} placeholder="说明方向调整、素材取舍或风格变化；重新规划会使本方案与后续产物失效"/></label>
       <button className="secondary" disabled={busy||!feedback.trim()} onClick={replan}>重新规划</button></>}

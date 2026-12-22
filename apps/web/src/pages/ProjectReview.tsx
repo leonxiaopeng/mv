@@ -1,3 +1,4 @@
+import {isScriptFirstProject} from '../../../../packages/shared/src/review';
 import {useEffect,useState} from 'react';
 import {api} from '../api/client';
 import {Assets} from './Assets';
@@ -57,7 +58,7 @@ function ProductionReview({p,action}:{p:any,action:(name:string,data?:any)=>Prom
  const hasStoryboard=flow.includes('storyboard');
  const legacyFlow=!keyframesRevision;
  const directProduction=!keyframesRevision&&!storyboardRevision&&!p.checkpoints?.storyboard&&Boolean(productionRevision);
- let stage:'keyframes'|'storyboard'|'production'=hasDelivery?'production':storyboardRevision?'storyboard':!hasStoryboard||(legacyFlow&&productionRevision)||directProduction?'production':'keyframes';
+ let stage:'keyframes'|'storyboard'|'production'=isScriptFirstProject(p)&&keyframesRevision&&!productionRevision?'keyframes':hasDelivery?'production':storyboardRevision?'storyboard':!hasStoryboard||(legacyFlow&&productionRevision)||directProduction?'production':'keyframes';
  const currentRevision=stage==='keyframes'?keyframesRevision:stage==='storyboard'?storyboardRevision:productionRevision;
  const history=(p.revisionHistory||[]).filter((entry:any)=>entry.stage===stage);
  const revision=history.find((entry:any)=>entry.revision.jobId===viewJobId)?.revision||currentRevision;
@@ -72,10 +73,11 @@ function ProductionReview({p,action}:{p:any,action:(name:string,data?:any)=>Prom
   const keyframeJobId=revision.jobId;
   return <div className="panel keyframes-stage">
    <div className="column-title">{p.checkpoints?.keyframes?.title||'分镜与关键帧'} <span>{scenes.length} 个镜头</span></div>
-   <p className="muted">分镜关键帧已生成，正在制作首镜动画样片；完成后会进入审片台确认。</p>
+   <p className="muted">{isScriptFirstProject(p)?'检查这些画面并在对话中讨论，确认后才开始完整视频制作。':'分镜关键帧已生成，正在制作首镜动画样片；完成后会进入审片台确认。'}</p>
    {revision.artifact.reviewWarnings?.length>0&&<div className="review-warnings"><strong>审核提示（{revision.artifact.reviewWarnings.length}）</strong><ul>{revision.artifact.reviewWarnings.map((warning:string,index:number)=><li key={index}>{warning}</li>)}</ul></div>}
+   {history.length>0&&<label>关键帧版本<select aria-label="关键帧版本" value={viewJobId||currentRevision.jobId} onChange={e=>setViewJobId(e.target.value===currentRevision.jobId?null:e.target.value)}><option value={currentRevision.jobId}>当前版本</option>{history.map((entry:any,index:number)=><option key={entry.revision.jobId} value={entry.revision.jobId}>历史版本 {index+1}</option>)}</select></label>}
    <div className="keyframe-showcase">{scenes.map((scene:any)=>(scene.keyframes||[]).map((item:any,index:number)=><figure key={`${scene.id}-${index}`}><a href={`/design-keyframe/${p.id}/${keyframeJobId}/${encodeURIComponent(scene.id)}/${index}`} target="_blank" rel="noreferrer"><img src={`/design-keyframe/${p.id}/${keyframeJobId}/${encodeURIComponent(scene.id)}/${index}`} alt={`${scene.id} 关键帧 ${index+1}`}/></a><figcaption>{scene.id} · {typeof item==='string'?item.split('/').at(-1):item?.label||`关键帧 ${index+1}`}</figcaption></figure>))}</div>
-   {p.checkpoints?.keyframes?.status==='pending'&&<button disabled={!canReview} onClick={()=>action('keyframes/approve',{hash:currentRevision.hash})}>确认{p.checkpoints?.keyframes?.title||'关键帧与分镜'}</button>}
+   {p.checkpoints?.keyframes?.status==='pending'&&<button disabled={!canReview} onClick={()=>action('keyframes/approve',{hash:currentRevision.hash})}>{isScriptFirstProject(p)?'确认画面，开始制作':'确认'+(p.checkpoints?.keyframes?.title||'关键帧与分镜')}</button>}
   </div>;
  }
  const previewOnlyDelivery=stage==='production'&&(revision.exportable===false||revision.artifactManifest?.htmlOnly===true);
@@ -107,6 +109,8 @@ function ProductionReview({p,action}:{p:any,action:(name:string,data?:any)=>Prom
  </div>;
 }
 export function ProjectReview({project:p,action,onDelete,capabilities}:{project:any;action:(name:string,data?:any)=>Promise<boolean>;onDelete:(id:string)=>Promise<boolean>;capabilities:any}){
+ const scriptFirst=isScriptFirstProject(p);
+ const [workspaceTab,setWorkspaceTab]=useState('conversation');
  const planApproved=hasPlanApproval(p);
  const planPending=p.status==='PLAN_REVIEW';
  const generating=['ANALYZING','PLANNING','PRODUCTION','REVISION_REQUIRED'].includes(p.status);
@@ -175,10 +179,15 @@ export function ProjectReview({project:p,action,onDelete,capabilities}:{project:
   </details>
   <ProjectProgress project={p}/>
   {p.livePreview?.contentHash&&(generating||p.status==='FAILED'||!p.revisions?.production&&p.status!=='COMPLETED')&&<LivePreviewPanel project={p} live={p.livePreview} inline={true}/>}
-  <AgentConversation project={p}/>
+  {scriptFirst&&<><nav className="creation-nodes" aria-label="创作节点">{[['脚本讨论',p.checkpoints?.plan],['画面确认',p.checkpoints?.keyframes],['制作与审片',p.checkpoints?.delivery]].map(([label,checkpoint]:any)=><span key={label} className={checkpoint?.status==='approved'?'approved':''}>{label}{checkpoint?.status==='approved'?' ✓':''}</span>)}</nav><div className="workspace-tabs"><button aria-pressed={workspaceTab==='conversation'} onClick={()=>setWorkspaceTab('conversation')}>对话</button><button aria-pressed={workspaceTab==='work'} onClick={()=>setWorkspaceTab('work')}>当前作品</button></div></>}
+  <div className={scriptFirst?'creation-workspace':'project-workspace'} data-tab={workspaceTab}>
+  <aside className="creation-conversation"><AgentConversation project={p}/></aside>
+  <div className="creation-work">
   {showProduction&&<ProductionReview p={p} action={action}/>}
-  {planApproved&&(p.script||p.revisions?.plan?.plan?.script)&&<CreativeScript projectId={p.id} script={p.script||p.revisions?.plan?.plan?.script||null} title="创作脚本" hint="若 Skill 产出脚本或逐段文档，会显示在这里；有段落时可对单段提出修改，或在创作对话中告诉 Agent。"/>}
+  {planApproved&&(p.script||p.revisions?.plan?.plan?.script)&&<CreativeScript projectId={p.id} script={p.script||p.revisions?.plan?.plan?.script||null} title={scriptFirst?"导演脚本":"创作脚本"} hint="若 Skill 产出脚本或逐段文档，会显示在这里；有段落时可对单段提出修改，或在创作对话中告诉 Agent。"/>}
   {(!planApproved||planPending||p.status==='PLANNING'||p.status==='ANALYZING'||p.status==='CREATED')&&<CreativeAnalysis project={p} action={action} capabilities={capabilities}/>}
+  {scriptFirst&&p.scriptHistory?.length>0&&<details className="panel"><summary>脚本历史版本（{p.scriptHistory.length}）</summary>{p.scriptHistory.map((entry:any,index:number)=><details key={index}><summary>版本 {index+1} · {entry.updatedAt||'初始稿'}</summary><CreativeScript script={entry.script} title={'导演脚本 · 版本 '+(index+1)}/></details>)}</details>}
+  </div></div>
   <details className="panel project-media-collapsed"><summary>项目与素材（{p.assets?.length||0} 个用户素材）</summary><Assets project={p}/></details>
   <details className="panel"><summary>素材清单与分析结果</summary><pre>{JSON.stringify(p.assetManifest||p.analysis,null,2)}</pre></details>
  </>;

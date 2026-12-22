@@ -49,6 +49,8 @@ export async function runJob(ctx:any){
    const failedSession=typeof e?.sessionId==='string'?e.sessionId:typeof job.sessionId==='string'?job.sessionId:null;
    if(failedSession)job.resumeSessionId=failedSession;
    if(e?.renderRetryable)job.renderRetryable=true;
+   if(e?.failedScenes)job.failedScenes=e.failedScenes;
+   if(e?.sceneResults)job.sceneResults=e.sceneResults;
    const project=ctx.store.get(job.project);
    if(job.stage==='review-repair'||job.stage==='production'&&job.noteId){
     const note=project.review?.notes?.find((item:any)=>item.id===job.noteId);

@@ -1,3 +1,6 @@
+import {assertProductionGate} from './production.ts';
+import {isScriptFirstProject} from '../../../../packages/shared/src/review.ts';
+import {assertKeyframesUnchanged} from '../artifacts/keyframes.ts';
 import {currentCheckpoint} from './interaction.ts';
 const creativeStages=['plan','keyframes','storyboard','production'];
 import {randomUUID} from 'node:crypto';
@@ -273,10 +276,12 @@ export function approve(ctx:any, id,stage,expectedHash,options:any={}){
   return ctx.store.transaction(()=>{
    const project=ctx.store.get(id);
    const flow=flowFor(project);
+   if(stage==='production'&&isScriptFirstProject(project))assertProductionGate(project,'production');
    const previewOnlyDelivery=stage==='production'&&(project.revisions?.production?.exportable===false||project.revisions?.production?.artifactManifest?.htmlOnly===true);
    assert(flow.includes(stage),'该阶段不在当前制作流程中：'+stage);
    const revision=project.revisions[stage];
    assert(revision&&revision.hash===expectedHash,'产物版本已变化，请刷新后重新审核');
+   if(stage==='keyframes'&&isScriptFirstProject(project))assertKeyframesUnchanged(revision);
    const checkpointId=checkpointIdFor(stage);
    const checkpoint=currentCheckpoint(ctx.store,project,checkpointId);
    if(checkpoint)project.checkpoints[checkpointId]=checkpoint;
@@ -478,7 +483,7 @@ export function retry(ctx:any,id){
 export function postMessage(ctx:any,id:string,text:string){return ctx.store.transaction(()=>{
  const project=ctx.store.get(id);assert(typeof text==='string'&&text.trim(),'消息不能为空');
  const value=ctx.store.message({id:randomUUID(),projectId:id,taskId:ctx.current?.project===id?ctx.current.id:null,role:'user',text:text.trim(),status:'queued',createdAt:new Date().toISOString()});
- if(!ctx.store.jobs(id).some((job:any)=>['queued','running'].includes(job.status)))ctx.enqueue(project,'conversation',{previousStatus:project.status});
+ if(!ctx.store.jobs(id).some((job:any)=>['queued','running'].includes(job.status)))ctx.enqueue(project,'conversation',{previousStatus:project.status,...(isScriptFirstProject(project)&&project.checkpoints?.keyframes?.status==='pending'&&!project.revisions?.production?{reviewStage:'keyframes'}:{})});
  return value;
 })}
 

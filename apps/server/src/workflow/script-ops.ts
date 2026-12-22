@@ -1,3 +1,4 @@
+import {isScriptFirstProject} from '../../../../packages/shared/src/review.ts';
 import {mkdir,writeFile,readFile} from 'node:fs/promises';
 import path from 'node:path';
 import {existsSync} from 'node:fs';
@@ -23,6 +24,7 @@ export async function writePlanFiles(_ctx:any, projectDir:string,cwd:string|null
 }
 
 export async function persistScript(ctx:any, project:any,projectDir:string,script:any){
+  if(project.script&&hash(project.script)!==hash(script)){project.scriptHistory||=[];project.scriptHistory.push({script:project.script,updatedAt:project.scriptUpdatedAt||null})}
   project.script=script;project.scriptUpdatedAt=new Date().toISOString();
   await writeFile(path.join(projectDir,'creative-script.json'),JSON.stringify(script,null,2));
   const revision=project.revisions?.plan;
@@ -45,12 +47,12 @@ export async function editScript(ctx:any, id:string,incoming:any){
   }
   const projectDir=ctx.projectDirFor(project);await mkdir(projectDir,{recursive:true});
   const changed=hash(script)!==hash(previous);
-  if(changed&&previous&&scriptNarrationChanged(previous,script)&&project.revisions?.plan){ctx.invalidate(project,'plan');delete project.outputJob;project.status='PLAN_REVIEW';for(const stage of flowFor(project).slice(1))if(project.revisions[stage]){project.revisionHistory||=[];project.revisionHistory.push({stage,revision:project.revisions[stage]});delete project.revisions[stage]}}
+  if(changed&&previous&&(isScriptFirstProject(project)||scriptNarrationChanged(previous,script))&&project.revisions?.plan){ctx.invalidate(project,'plan');delete project.outputJob;project.status='PLAN_REVIEW';for(const stage of flowFor(project).slice(1))if(project.revisions[stage]){project.revisionHistory||=[];project.revisionHistory.push({stage,revision:project.revisions[stage]});delete project.revisions[stage]}}
   await ctx.persistScript(project,projectDir,script);
   ctx.store.save(project);
   await ctx.syncWorkspace(projectDir,project,()=>{});
   // 素材创作：脚本改了，受影响的分镜/动画/字幕/音效需要自动识别并局部更新。
-  if(project.revisions.plan&&hash(script)!==hash(previous)){
+  if(!isScriptFirstProject(project)&&project.revisions.plan&&hash(script)!==hash(previous)){
    ctx.submitDraftFeedback?.(id,{text:'用户直接修改了创作脚本，请只更新受影响镜头与声音',scriptEdited:true});
   }
   return {...ctx.scriptState(project),project};
@@ -76,7 +78,7 @@ export async function ingestStageScript(ctx:any, project:any,cwd:string,projectD
   }
   validateScript(next);
   if(hash(next)===hash(previous))return false;
-  if(previous&&scriptNarrationChanged(previous,next)&&project.revisions?.plan&&project.checkpoints?.plan?.status==='approved'){ctx.invalidate(project,'plan');project.status='PLAN_REVIEW';for(const stage of flowFor(project).slice(1))if(project.revisions[stage]){project.revisionHistory||=[];project.revisionHistory.push({stage,revision:project.revisions[stage]});delete project.revisions[stage]}}
+  if(previous&&(isScriptFirstProject(project)||scriptNarrationChanged(previous,next))&&project.revisions?.plan&&project.checkpoints?.plan?.status==='approved'){ctx.invalidate(project,'plan');project.status='PLAN_REVIEW';for(const stage of flowFor(project).slice(1))if(project.revisions[stage]){project.revisionHistory||=[];project.revisionHistory.push({stage,revision:project.revisions[stage]});delete project.revisions[stage]}}
   await ctx.persistScript(project,projectDir,next);
   ctx.store.save(project);
   if(preserved)onLog('\n[创作脚本] 已保留已有录音的真实口播原文与时间范围，仅采纳视觉表达等修订。\n');
@@ -97,17 +99,18 @@ export async function ingestStagePlan(ctx:any, project:any, cwd:string, projectD
   try{raw=JSON.parse(await readFile(file,'utf8'))}
   catch(error:any){onLog(`\n[创作方案] creative-plan.json 不是有效 JSON，保留已批准方案（${error.message}）\n`);return {changed:false,requiresReapproval:false}}
   if(!raw||typeof raw!=='object'||Array.isArray(raw))return {changed:false,requiresReapproval:false};
-  const withoutScript=(value:any)=>{const copy={...value};delete copy.script;return copy};
+  const decision=(value:any)=>isScriptFirstProject(project)?value:planDecision(value);
+ const withoutScript=(value:any)=>{const copy={...value};delete copy.script;return copy};
   // A separate live script update or a pure visual-description rewrite alone
   // must not look like a plan decision change.
-  if(hash(planDecision(withoutScript(raw)))===hash(planDecision(withoutScript(existing.plan||{}))))return {changed:false,requiresReapproval:false};
+  if(hash(decision(withoutScript(raw)))===hash(decision(withoutScript(existing.plan||{}))))return {changed:false,requiresReapproval:false};
   const liveScript=project.script||existing.plan?.script;
   if(liveScript!==undefined)raw.script=liveScript;
   let plan:any;
   try{plan=validateCreativePlan(raw)}
   catch(error:any){throw new Error('创作方案 creative-plan.json 无法读取：'+error.message)}
   if(typeof skill?.validatePlan==='function')plan=skill.validatePlan(plan);
-  if(hash(planDecision(plan))===hash(planDecision(existing.plan)))return {changed:false,requiresReapproval:false};
+  if(hash(decision(plan))===hash(decision(existing.plan)))return {changed:false,requiresReapproval:false};
   const approved=project.checkpoints?.plan?.status==='approved';
   project.revisions.plan={...existing,plan,...hashPlanRevision(project,plan,project.script||plan.script||null)};
   if(Array.isArray(plan.assets?.needs))project.assetNeeds=plan.assets.needs;

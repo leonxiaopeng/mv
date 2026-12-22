@@ -1,3 +1,5 @@
+import {isScriptFirstProject} from '../../../../packages/shared/src/review.ts';
+import {collectKeyframes,snapshotKeyframes} from '../artifacts/keyframes.ts';
 import {hasCompletePlanPreview} from '../../../../packages/shared/src/review.ts';
 import {createActivitySink} from '../agents/activity-store.ts';
 import {randomUUID} from 'node:crypto';
@@ -6,7 +8,7 @@ import {existsSync} from 'node:fs';
 import path from 'node:path';
 import {manifestDigest} from '../artifacts/comp-resume.ts';
 import {assert,hash,validateCreativePlan,aspectWarning,planDecision,scriptNarrationChanged} from '../../../../packages/shared/src/contracts.ts';
-import {validateMediaPlan} from '../media/quality.ts';
+import {checkSubtitleConsistency,validateMediaPlan} from '../media/quality.ts';
 import {buildTimelineProject} from '../artifacts/timeline.ts';
 import {ensureNativePublicAssets} from './native-public.ts';
 import {safeFile,fileHash} from '../artifacts/collector.ts';
@@ -128,6 +130,14 @@ function planObjectFromContext({project,agentResult,artifact}:{project:any;agent
    skillSources:[],...(summary?{summary}:{}),
   });
  }
+ const script=project.script;
+ if(script?.paragraphs?.length||script?.text){
+  return validateCreativePlan({
+   schemaVersion:2,understanding:{summary:summary||script.title||'导演脚本'},style:{direction:''},
+   assets:{existing:(project.assets||[]).map((asset:any)=>asset.relativePath),needs:[]},
+   scenes:[],script,skillSources:[],
+  });
+ }
  assert(summary,'Agent 没有返回实际方案、创作决定或可审核作品');
  return validateCreativePlan({schemaVersion:2,understanding:{summary},style:{direction:''},assets:{existing:(project.assets||[]).map((asset:any)=>asset.relativePath),needs:[]},scenes:[],skillSources:[]});
 }
@@ -153,6 +163,11 @@ export async function collectArtifact({ctx,project,cwd,job,config,prepared}:any)
  const stage=job.reviewStage||(['conversation','editor-apply','review-repair','audio-review','workbench-preview'].includes(job.stage)?'production':job.stage);
  config||=effectiveCreationConfig(project,stage);
  prepared||={config,skillIds:config.skillIds||[],primarySkill:ctx.skills?.[config.skillIds?.[0]]};
+ if(stage==='keyframes'&&isScriptFirstProject(project)){
+  const manifest=await collectKeyframes(cwd,ctx.abort?.signal);
+  manifest.adapterId=config.artifact;
+  return {manifest,artifact:manifest.storyboard,quality:{},prepared,exportability:{exportable:false}};
+ }
  const collector=ctx.artifacts[config.artifact];
  let manifest:any=null,verifiedVideo:any=null,exportability:any=null;
  try{
@@ -254,6 +269,7 @@ export async function collectArtifact({ctx,project,cwd,job,config,prepared}:any)
  }
  // Objective media facts only; no visual AI/Q&A loops or forced report files.
  const quality:any={};
+ quality.subtitleConsistency=await checkSubtitleConsistency(cwd,artifact,project.script||project.revisions?.plan?.plan?.script);
  try{
   const planWarnings=await validateMediaPlan(cwd,artifact,project.assetManifest,manifest);
   quality.media={assetReferences:planWarnings.assetReferences,narrationDuration:planWarnings.narrationDuration,narrationAsset:planWarnings.narrationAsset,missingAssets:planWarnings.missingAssets,warnings:planWarnings.warnings,checkedAt:planWarnings.checkedAt};
@@ -445,7 +461,7 @@ async function savePlanRevision({ctx,project,cwd,projectDir,job,plan,prepared,ar
  // Visual-only edits to a draft preserve the actual approved decision and
  // script snapshot. A new direction, real narration/timing, selected input or
  // Skill version must instead receive another plan approval.
- if(wasApproved&&prior&&hash(approvalPlanDecision(prior.plan))===hash(approvalPlanDecision(plan))&&!scriptNarrationChanged(prior.script||prior.plan?.script,script)){
+ if(!isScriptFirstProject(project)&&wasApproved&&prior&&hash(approvalPlanDecision(prior.plan))===hash(approvalPlanDecision(plan))&&!scriptNarrationChanged(prior.script||prior.plan?.script,script)){
   const candidate={...planHashFields.hashInput,script:prior.script||prior.plan?.script||null};
   const oldInput=prior.hashInput;
   if(!oldInput?.plan||hash({...oldInput,plan:approvalPlanDecision(prior.plan),script:prior.script||prior.plan?.script||null})===hash(candidate)){
@@ -605,13 +621,18 @@ function interactiveApprovalLink(project:any,input:any,stage:string){
  const raw=typeof input==='string'?{question:input}:input&&typeof input==='object'?input:null;
  if(!raw)return null;
  const type=raw.type;
- const checkpointId=stage==='storyboard'?'storyboard':stage==='plan'?'plan':stage==='production'?'delivery':null;
+ const checkpointId=stage==='storyboard'?'storyboard':stage==='plan'?'plan':stage==='keyframes'&&isScriptFirstProject(project)?'keyframes':stage==='production'?'delivery':null;
  if(!checkpointId||type!=='approval'||raw.approvalScope!==checkpointId)return null;
  const refs=Array.isArray(raw.artifactRefs)?raw.artifactRefs:[];
- if(checkpointId==='plan'&&!refs.some((ref:any)=>['creative-plan.json','plan.json','skills_producer/context/creative-plan.json'].includes(ref)))return null;
+ if(checkpointId==='plan'&&!refs.some((ref:any)=>['creative-plan.json','plan.json','skills_producer/context/creative-plan.json',...(isScriptFirstProject(project)&&project.script?['creative-script.json']:[])].includes(ref)))return null;
  const checkpoint=project.checkpoints?.[checkpointId];
  const revision=checkpointId==='delivery'?project.revisions?.production:project.revisions?.[stage];
  if(!checkpoint||checkpoint.status!=='pending'||!revision?.hash)return null;
+ if(checkpointId==='keyframes'){
+  const images=(revision.artifactManifest?.artifacts||[]).filter((item:any)=>item.type==='image');
+  if(!images.length||!refs.includes('keyframes.json')&&!refs.includes('storyboard.json')&&!images.every((item:any)=>refs.includes(item.path)))return null;
+  return {checkpointId,expectedHash:revision.hash};
+ }
  if(checkpointId!=='plan'&&(!revision.livePreview?.verified||revision.livePreview?.stale||!refs.some((ref:any)=>ref===revision.livePreview?.source||ref==='studio-artifacts.json')))return null;
  return {checkpointId,expectedHash:revision.hash};
 }
@@ -661,11 +682,17 @@ export async function runCreativeStage(ctx:any,project:any,job:any,projectDir:st
   assert(saved,'找不到上一次渲染检查点，无法直接续渲');
   recoveredManifest=JSON.parse(saved);
   const collector=ctx.artifacts[config.artifact];
-  assert(recoveredManifest.stage===job.stage&&recoveredManifest.engine==='comp','上一次渲染检查点与当前阶段不匹配');
+  assert(recoveredManifest.stage===job.stage&&['comp','nmt'].includes(recoveredManifest.engine),'上一次渲染检查点与当前阶段不匹配');
   await ensureNativePublicAssets(cwd);
-  await collector.verify({...recoveredManifest,workDir:cwd});
   const current=await collector.collect(cwd,job.stage);
-  assert(manifestDigest(current)===manifestDigest(recoveredManifest),'工程内容已改变，无法安全恢复上一轮的渲染帧');
+  if(recoveredManifest.engine==='comp'){
+   await collector.verify({...recoveredManifest,workDir:cwd});
+   assert(manifestDigest(current)===manifestDigest(recoveredManifest),'工程内容已改变，无法安全恢复上一轮的渲染帧');
+  }else{
+   // NMT validates each cached clip against its actual dependencies. Changed
+   // inputs invalidate only affected clips, including shared-file dependants.
+   recoveredManifest=current;
+  }
   onLog('\n[渲染恢复] 已核验上一轮制作产物与当前工程一致，直接继续渲染（不重新调用 AI）。\n');
  }
  if(stage==='audio-review')await prepareAudioReview({ctx,project,cwd,projectDir,job,prepared,onLog});
@@ -677,7 +704,8 @@ export async function runCreativeStage(ctx:any,project:any,job:any,projectDir:st
  const prompt=recoveredManifest?'':resumable?await buildCreativePrompt({ctx,project,job,cwd,prepared,task:taskBundle.task,contextFile:taskBundle.contextFile,resumable:true}):await freshPrompt();
  // Start preview observation before the Agent starts; the watcher publishes
  // any playable candidate independently of revisions/approval.
- const previewWatcher=recoveredManifest?null:watchCreativePreview({ctx,project,job,cwd,projectDir,onLog});
+ const observePreview=!isScriptFirstProject(project)||stage==='production'||Boolean(project.revisions?.production);
+ const previewWatcher=recoveredManifest||!observePreview?null:watchCreativePreview({ctx,project,job,cwd,projectDir,onLog});
  const workbenchWatcher=!recoveredManifest&&['storyboard','production','draft-update','plan-update','conversation'].includes(stage)?await ctx.watchLiveWorkbench(project,cwd,onLog).catch(()=>null):null;
  let acceptedDraft=false;
  if(stage==='production'&&!job.repairOnly&&!job.noteId&&!job.retryOfFailed){
@@ -706,11 +734,29 @@ export async function runCreativeStage(ctx:any,project:any,job:any,projectDir:st
  if(job.feedbackItem){const appliedAt=new Date().toISOString();const index=project.feedback.findIndex((item:any)=>item&&item.at===job.feedbackItem.at&&item.text===job.feedbackItem.text);if(index>=0)project.feedback[index]={...project.feedback[index],appliedAt};job.feedbackItem={...job.feedbackItem,appliedAt}}
  if(job.feedback?.sceneId){try{await ctx.ingestStagePlan?.(project,cwd,projectDir,prepared.primarySkill,onLog)}catch(error:any){onLog(`\n[创作方案] 同步失败（不阻塞）：${error.message}\n`)}}
  // Final preview probe after the Agent stops.
- await publishFinalPreview({ctx,project,job,cwd,projectDir,onLog});
+ if(observePreview)await publishFinalPreview({ctx,project,job,cwd,projectDir,onLog});
  if(ctx.abort.signal.aborted)throw new Error('用户取消');
  // Optional script update is collected only when present; history persists.
  const paragraphScope=targetParagraph?{targetParagraph:{...targetParagraph,label:targetParagraph.label||`段落 ${Number(targetParagraph.index)+1}${targetParagraph.sceneId?`（${targetParagraph.sceneId}）`:''}`}}:{};
  await ingestOptionalScript(ctx,project,cwd,projectDir,onLog,paragraphScope);
+ if(isScriptFirstProject(project)&&stage!=='keyframes'&&project.revisions?.keyframes&&project.checkpoints?.plan?.status==='approved'){
+  const prior=project.revisions.keyframes;
+  let frames:any;
+  try{frames=await collectKeyframes(cwd,ctx.abort.signal)}
+  catch(error){
+   invalidateFrameWork(ctx,project);
+   throw error;
+  }
+  const changed=hash(frames.storyboard.scenes)!==hash(prior.artifact.scenes)||
+   project.checkpoints?.keyframes?.status==='pending'&&sourceDigestOf(frames)!==prior.sourceDigest;
+  if(changed){
+   frames.adapterId=config.artifact;
+   await saveLegacyKeyframesRevision({ctx,project,cwd,projectDir,job,artifactInfo:{manifest:frames,artifact:frames.storyboard},prepared,onLog});
+   invalidateFrameWork(ctx,project);
+   onLog('\n[画面确认] 关键帧发生变化，已保留历史版本，等待重新确认画面。\n');
+   return true;
+  }
+ }
  // Save the actual result. A missing optional file is never a failure reason.
  // Only the preview publisher can record firstPlayableAt after a real playback probe.
  let artifactInfo:any=null;
@@ -730,12 +776,12 @@ export async function runCreativeStage(ctx:any,project:any,job:any,projectDir:st
     // A clarification question before any plan exists pauses without creating
     // a fake plan revision; only an explicit approval request is merged with
     // the pending checkpoint and saved revision below.
-    const explicitPlanApproval=agentResult.interaction?.type==='approval'&&agentResult.interaction?.approvalScope==='plan'&&Array.isArray(agentResult.interaction.artifactRefs)&&agentResult.interaction.artifactRefs.some((ref:any)=>['creative-plan.json','plan.json','skills_producer/context/creative-plan.json'].includes(ref));
-    if(planRaw&&explicitPlanApproval){const plan=validateCreativePlan(planRaw);await savePlanRevision({ctx,project,cwd,projectDir,job,plan,agentResult,prepared,artifactInfo,onLog})}
+    const explicitPlanApproval=agentResult.interaction?.type==='approval'&&agentResult.interaction?.approvalScope==='plan'&&Array.isArray(agentResult.interaction.artifactRefs)&&agentResult.interaction.artifactRefs.some((ref:any)=>['creative-plan.json','plan.json','skills_producer/context/creative-plan.json',...(isScriptFirstProject(project)&&project.script?['creative-script.json']:[])].includes(ref));
+    if((planRaw||isScriptFirstProject(project)&&project.script)&&explicitPlanApproval){const plan=planRaw?validateCreativePlan(planRaw):planObjectFromContext({project,agentResult,artifact:artifactInfo?.artifact});await savePlanRevision({ctx,project,cwd,projectDir,job,plan,agentResult,prepared,artifactInfo,onLog})}
 
     else{await ctx.syncWorkspace(projectDir,project,onLog);ctx.pauseForInteraction(project,job,agentResult.interaction,agentResult.sessionId);return false}
    }else if(stage==='keyframes'){
-    if(artifactInfo)await saveLegacyKeyframesRevision({ctx,project,cwd,projectDir,job,artifactInfo,prepared,onLog});
+    if(artifactInfo){await saveLegacyKeyframesRevision({ctx,project,cwd,projectDir,job,artifactInfo,prepared,onLog});if(isScriptFirstProject(project))ctx.openCheckpoint(project,'keyframes')}
    }else if(artifactInfo){
     await ensureReviewable({ctx,project,cwd,projectDir,job,stage,artifactInfo,prepared,onLog});
     await saveWorkRevision({ctx,project,cwd,projectDir,job,stage,artifactInfo,prepared,onLog,repairOnly:job.repairOnly,sceneId:job.sceneId});
@@ -748,12 +794,12 @@ export async function runCreativeStage(ctx:any,project:any,job:any,projectDir:st
   return false;
  }
  if(collectError&&!['plan','audio-review','conversation','draft-update','plan-update'].includes(stage)){
-  if(ctx.abort.signal.aborted||job.creativeContinuation||!job.sessionId||recoveredManifest)throw new Error(collectError);
+  if(isScriptFirstProject(project)||ctx.abort.signal.aborted||job.creativeContinuation||!job.sessionId||recoveredManifest)throw new Error(collectError);
   job.creativeContinuation=true;ctx.store.job(job);job._task=taskBundle.task;
   const correction=`继续当前项目会话；本轮作品未能收集：${collectError}。只修复该实际问题，交付可播放作品，遵循 ${taskBundle.contextFile} 原有授权范围。`;
   try{const second=await executeCreativeAgent({ctx,project,job,cwd,prompt:correction,fallbackPrompt:freshPrompt,readDirs,onLog});if(second?.interaction){ctx.pauseForInteraction(project,job,second.interaction,second.sessionId);return false}}finally{delete job._task}
   if(ctx.abort.signal.aborted)throw new Error('用户取消');
-  await publishFinalPreview({ctx,project,job,cwd,projectDir,onLog});
+  if(observePreview)await publishFinalPreview({ctx,project,job,cwd,projectDir,onLog});
   artifactInfo=await collectArtifact({ctx,project,cwd,job,config,prepared,onLog});collectError=null;
  }
  if(stage==='plan'||stage==='draft-update'||stage==='plan-update'){
@@ -778,12 +824,13 @@ export async function runCreativeStage(ctx:any,project:any,job:any,projectDir:st
   if(!artifactInfo)throw new Error(collectError||'没有可确认的关键帧/分镜产物');
   await saveLegacyKeyframesRevision({ctx,project,cwd,projectDir,job,artifactInfo,prepared,onLog});
   job.status='completed';ctx.store.job(job);
-  ctx.enqueue(project,'storyboard');
+  if(isScriptFirstProject(project)){ctx.openCheckpoint(project,'keyframes');ctx.store.save(project)}
+  else ctx.enqueue(project,'storyboard');
   return false;
  }else if(stage==='conversation'){
   // A conversation turn does not require a work artifact: plain conversation is
   // valid. If it changed an existing work, save a new revision for re-approval.
-  const changed=artifactInfo?await conversationChanged({project,artifactInfo,projectDir}):false;
+  const changed=job.reviewStage!=='keyframes'&&artifactInfo?await conversationChanged({project,artifactInfo,projectDir}):false;
   if(artifactInfo&&changed){
    const wasPlanApproved=project.checkpoints?.plan?.status==='approved';
    if(wasPlanApproved&&project.revisions?.production&&(artifactInfo.artifact.renderEngine&&stage!=='plan')){
@@ -805,6 +852,7 @@ export async function runCreativeStage(ctx:any,project:any,job:any,projectDir:st
   }
   const waiting=ctx.store.interactions(project.id).some((item:any)=>item.status==='pending');
   if(waiting)project.status='WAITING_INPUT';
+  else if(isScriptFirstProject(project)&&project.revisions?.keyframes&&project.checkpoints?.keyframes?.status==='pending'&&project.checkpoints?.plan?.status==='approved')project.status='PRODUCTION';
   else if(project.status==='WAITING_INPUT')project.status=job.previousStatus||'PLAN_REVIEW';
   ctx.store.save(project);
   job.status='completed';
@@ -841,11 +889,13 @@ export async function ensureReviewable({ctx,cwd,projectDir,job,stage,artifactInf
  }
  const outputFile=path.join(projectDir,'previews',job.id+'.mp4');
  await mkdir(path.dirname(outputFile),{recursive:true});
- if(manifest.engine==='comp'||job.resumeRenderFromJobId){job.renderCheckpoint=manifest;ctx.store.job(job)}
+ if(['comp','nmt'].includes(manifest.engine)||job.resumeRenderFromJobId){job.renderCheckpoint=manifest;ctx.store.job(job)}
  const started=Date.now();
  try{
   await ctx.renderer.check(cwd,artifact);
   const result=await ctx.renderer.render(cwd,artifact,outputFile,stage==='storyboard'?'pilot':'preview',{manifest,onLog,signal:ctx.abort.signal,reusePreview:Boolean(artifact.previewPath)&&!sound?.requiresCues,nativePreviewSince:Date.parse(job.startedAt||job.createdAt)||undefined,...(manifest.engine==='nmt'?{partial:false,forceSingleSample:true}:{})});
+  job.renderResult=result;
+  artifactInfo.quality.sceneResults=result?.sceneResults||null;
   if(result?.warnings?.length)artifact.reviewWarnings=[...new Set([...(artifact.reviewWarnings||[]),...result.warnings])];
   if(ctx.abort.signal.aborted)throw new Error('用户取消');
   if(result?.renderInputs?.length){
@@ -857,15 +907,25 @@ export async function ensureReviewable({ctx,cwd,projectDir,job,stage,artifactInf
 
   artifactInfo.quality.currentReviewVideo=await verifyCurrentReviewVideo(projectDir,job,ctx.abort.signal);
   if(stage==='production'&&manifest.engine==='nmt')await (await import('../artifacts/audio-mix.ts')).assertNmtReviewAudio(cwd,artifact,result,artifactInfo.quality.currentReviewVideo);
- }finally{job.renderDurationMs=(job.renderDurationMs||0)+(Date.now()-started);ctx.store.job(job)}
+ }catch(error:any){if(manifest.engine==='nmt')error.renderRetryable=true;throw error}
+ finally{job.renderDurationMs=(job.renderDurationMs||0)+(Date.now()-started);ctx.store.job(job)}
+}
+
+function invalidateFrameWork(ctx:any,project:any){
+ ctx.invalidate(project,'keyframes');ctx.openCheckpoint(project,'keyframes');
+ for(const stage of ['storyboard','production'])if(project.revisions[stage]){
+  project.revisionHistory||=[];project.revisionHistory.push({stage,revision:project.revisions[stage]});delete project.revisions[stage];
+ }
+ delete project.outputJob;project.status='PRODUCTION';ctx.store.save(project);
 }
 
 async function saveLegacyKeyframesRevision({ctx,project,cwd,projectDir,job,artifactInfo,prepared,onLog}:any){
  const {manifest,artifact}=artifactInfo;
  const hashInput=revisionHashInput({project,planDecision:project.revisions?.plan?.plan?planDecision(project.revisions.plan.plan):null,sourceDigest:sourceDigestOf(manifest),skillIds:prepared.skillIds||[]});
+ const keyframeSnapshotRoot=isScriptFirstProject(project)?await snapshotKeyframes(cwd,projectDir,job.id,manifest):null;
  const prior=project.revisions?.keyframes;
  if(prior){project.revisionHistory||=[];project.revisionHistory.push({stage:'keyframes',revision:prior})}
- project.revisions.keyframes={artifactManifest:manifest,artifactAdapterId:prepared.config.artifact,artifact,cwd,jobId:job.id,hash:revisionHashV2({...hashInput,mediaConfig:null}),hashVersion:CURRENT_HASH_VERSION,hashInput,sourceDigest:hashInput.sourceDigest,provenance:{agentId:prepared.config.agent,skillId:prepared.skillIds[0]||'platform'},createdAt:new Date().toISOString()};
+ project.revisions.keyframes={keyframeSnapshotRoot,artifactManifest:manifest,artifactAdapterId:prepared.config.artifact,artifact,cwd,jobId:job.id,hash:revisionHashV2({...hashInput,mediaConfig:null}),hashVersion:CURRENT_HASH_VERSION,hashInput,sourceDigest:hashInput.sourceDigest,provenance:{agentId:prepared.config.agent,skillId:prepared.skillIds[0]||'platform'},createdAt:new Date().toISOString()};
  await writeFile(path.join(projectDir,'.studio','storyboard.json'),JSON.stringify(project.revisions.keyframes,null,2)).catch(()=>{});
  await ctx.syncWorkspace(projectDir,project,onLog);
 }

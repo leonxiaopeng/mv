@@ -28,7 +28,7 @@ export function CreateProject({capabilities,capabilitiesLoading=false,onCreate,o
  const [agent,setAgent]=useState('');
  const [effort,setEffort]=useState('');
  const [creationMode,setCreationMode]=useState('');
- const [renderTarget,setRenderTarget]=useState(''),[skillIds,setSkillIds]=useState<string[]>([]);
+ const [skillIds,setSkillIds]=useState<string[]>([]);
  const [cases,setCases]=useState<any[]>([]),[caseIds,setCaseIds]=useState<string[]>([]),[preferences,setPreferences]=useState<string[]>([]),[extraPreference,setExtraPreference]=useState('');
  const [reuse,setReuse]=useState<'new'|'reuse'>('new');
  // 整片风格库（如 Lemo-Opuscar）：独立于制作 Skill，从 /api/style-libraries 读取本机已安装的库。
@@ -70,12 +70,15 @@ export function CreateProject({capabilities,capabilitiesLoading=false,onCreate,o
  const presets=capabilities.presets||[];
  const current=presets.find((item:any)=>item.id===preset)||null;
  const activePreset=current?.id||'custom';
+ const renderTarget=current?.renderTarget||null;
  const allSkills=(capabilities.adapters||[]).filter((item:any)=>item.kind==='skill');
  const primarySkillId=skillIds[0]||'';
  const primaryPreset=current?.skillId===primarySkillId?current:presets.find((item:any)=>item.skillId===primarySkillId&&!item.experimental);
- const choosePreset=(id:string)=>{setPreset(id);const item=presets.find((entry:any)=>entry.id===id);setSkillIds([...new Set([item?.skillId,item?.motionSkillId].filter(Boolean))] as string[]);setRenderTarget(item?.renderTarget||'');setCreationMode('')};
- const toggleSkill=(id:string,on:boolean)=>{setPreset('custom');setSkillIds(ids=>on?[...new Set([...ids,id])]:ids.filter(value=>value!==id));};
- const selectPrimary=(id:string)=>{setPreset('custom');setSkillIds(ids=>[id,...ids.filter(value=>value!==id)]);};
+ const choosePreset=(id:string)=>{setPreset(id);const item=presets.find((entry:any)=>entry.id===id);setSkillIds([...new Set([item?.skillId,item?.motionSkillId].filter(Boolean))] as string[]);setCreationMode('')};
+ const selectPrimary=(id:string)=>{
+  setPreset('custom');
+  setSkillIds(ids=>id?[id,...ids.slice(1).filter(value=>value!==id)]:[]);
+ };
  const remakeMode=Boolean(current?.referenceMode);
  const referenceModeChoice=referenceVideoFile?'upload':referenceChoice?'breakdown':'none';
  // Creative modes declared by the selected Skill (e.g. Shotcraft: template /
@@ -83,7 +86,6 @@ export function CreateProject({capabilities,capabilitiesLoading=false,onCreate,o
  const creationModes:any[]=Array.isArray(primaryPreset?.creationModes)?primaryPreset.creationModes:[];
  useEffect(()=>{if(creationModes.every((mode:any)=>mode.id!==creationMode))setCreationMode('')},[activePreset,creationModes.map((mode:any)=>mode.id).join(',')]);
  // Style-library entries are optional independent references, not a preset gate.
- const allowsStyleLibrary=true;
  const selectedReference=breakdowns.find((item:any)=>item.id===referenceChoice)||null;
  const referenceAspect=referenceAspectOf(selectedReference);
  const referenceImages=(selectedReference?.outputs?.images||[]).filter((image:any)=>image.group==='frames'||image.group==='overview');
@@ -132,7 +134,7 @@ export function CreateProject({capabilities,capabilitiesLoading=false,onCreate,o
    const effortValue=String(data.get('effort')||'').trim()||undefined;
    const artifactAdapter='talkcraft-artifacts';
    const config={preset:activePreset,creation:{agent:agentId,model:model||null,effort:effortValue||null,artifact:artifactAdapter,skillIds,renderTarget:renderTarget||null}};
-   const styleTemplate=allowsStyleLibrary?selectedStyle:null;
+   const styleTemplate=selectedStyle;
    let template:any=styleTemplate?{styleLibrary:styleTemplate.library,style:{id:styleTemplate.id,name:styleTemplate.name,nameCn:styleTemplate.nameCn,category:styleTemplate.category,film:styleTemplate.film,filmCn:styleTemplate.filmCn,line:styleTemplate.line,lineCn:styleTemplate.lineCn,uses:styleTemplate.uses}}:null;
    let referenceVideoRecord=null;
    if(referenceVideoFile){setBusy(true);setProgress('正在上传参考视频…');referenceVideoRecord=await uploadReferenceVideo(referenceVideoFile,referenceSubtitleFile,null);setReferenceVideoRecord(referenceVideoRecord)}
@@ -172,10 +174,26 @@ export function CreateProject({capabilities,capabilitiesLoading=false,onCreate,o
     </span></label>)}
    {!presets.length&&<p className="studio-loading" role="status">{capabilitiesLoading?<><span className="studio-spinner"/>正在检查制作模板…</>:'能力注册表未返回制作预设。'}</p>}
   </fieldset>
-  <fieldset disabled={busy} className="create-segment-field"><legend>选择 Skill（第一项为主方法，其余为可选参考/工具）</legend>{allSkills.length?allSkills.map((item:any)=><div key={item.id} className="create-field"><label><input type="checkbox" checked={skillIds.includes(item.id)} disabled={!item.ok&&!skillIds.includes(item.id)} onChange={e=>toggleSkill(item.id,e.target.checked)}/> {item.title||item.id}{!item.ok?"（当前不可用）":""}</label>{skillIds.includes(item.id)&&<small>{primarySkillId===item.id?"主方法":<button type="button" className="link" onClick={()=>selectPrimary(item.id)}>设为主方法</button>}</small>}</div>):<p className="muted">没有已检测到的 Skill，仍可自由创作。</p>}</fieldset>
+  <fieldset disabled={busy} className="create-segment-field">
+   <legend>选择 Skill</legend>
+   <label className="create-field">主方法
+    <select name="primarySkill" value={primarySkillId} onChange={e=>selectPrimary(e.target.value)}>
+     <option value="">自由创作</option>
+     {allSkills.map((item:any)=><option key={item.id} value={item.id} disabled={!item.ok}>{item.title||item.id}{!item.ok?'（当前不可用）':''}</option>)}
+    </select>
+   </label>
+   {primarySkillId&&<>
+    <label className="create-field">参考与工具（可选）
+     <select name="referenceSkill" value="" onChange={e=>{const id=e.target.value;if(id){setPreset('custom');setSkillIds(ids=>[...ids,id])}}}>
+      <option value="">添加参考或工具</option>
+      {allSkills.filter((item:any)=>!skillIds.includes(item.id)).map((item:any)=><option key={item.id} value={item.id} disabled={!item.ok}>{item.title||item.id}{!item.ok?'（当前不可用）':''}</option>)}
+     </select>
+    </label>
+    {skillIds.slice(1).map(id=><button key={id} type="button" className="secondary" aria-label={'移除参考 Skill '+id} onClick={()=>{setPreset('custom');setSkillIds(ids=>ids.filter(value=>value!==id))}}>{allSkills.find((item:any)=>item.id===id)?.title||id} ×</button>)}
+   </>}
+  </fieldset>
   {creationModes.length>0&&<fieldset className="create-segment-field" disabled={busy} aria-label="选择创作模式"><legend>创作模式（{primarySkillId} 声明）</legend><div className="studio-segmented creation-modes">{creationModes.map((mode:any)=><label key={mode.id} className={creationMode===mode.id?'active':''} title={mode.note||mode.label}><input type="radio" name="creationMode" value={mode.id} checked={creationMode===mode.id} onChange={()=>setCreationMode(mode.id)}/>{mode.label}{!mode.supported?'（由 Skill 自行处理节点）':''}</label>)}</div>{creationModes.some((mode:any)=>mode.id===creationMode&&mode.note)&&<p className="muted">{creationModes.find((mode:any)=>mode.id===creationMode)?.note}</p>}</fieldset>}
   </section>
-  <label className="create-field">渲染方式（可选）<select value={renderTarget} disabled={busy} onChange={e=>{setRenderTarget(e.target.value);setPreset("custom")}}><option value="">自动选择 / 按所选 Skill 原生方式</option><option value="native">Remotion 原生工程</option><option value="nmt">确定性 HTML / NMT</option><option value="comp">单文件 HTML 合成（comp）</option><option value="timeline">时间线工程</option></select><small>预览和最终导出按实际作品引擎处理。</small></label>
   {<details className="panel reference-upload" id="create-reference">
    <summary className="asset-manager-head"><div><span className="eyebrow">MATERIAL CREATION · 素材创作</span><h3>参考（完全可选）</h3></div><small>不需要参考也能直接创作 · 展开可上传参考视频或选已有拆片</small></summary>
    <p className="muted">你的素材和口播放在下方「我的素材」里即可直接创作，不需要先拆片，也不需要任何参考视频。只有想借鉴某个视频的节奏、构图或做法时，才需要在这里选一个参考（参考内容不会进入成片）。</p>
@@ -197,7 +215,7 @@ export function CreateProject({capabilities,capabilitiesLoading=false,onCreate,o
    {selectedReference&&!referenceVideoFile&&<><h4>参考截帧（只读研究，不会进入成片）</h4><div className="reference-grid">{referenceImages.slice(0,8).map((image:any)=><figure key={image.path} className="reference-item"><img loading="lazy" src={mediaUrl(selectedReference.id,image.path)} alt={image.path}/><figcaption title={image.path}>{image.path}</figcaption></figure>)}</div></>}
    </>}
   </details>}
-  {allowsStyleLibrary&&<div className="panel template-picker style-library-picker">
+  <div className="panel template-picker style-library-picker">
    <div className="asset-manager-head"><div><span className="eyebrow">STYLE LIBRARY · 整片风格库</span><h3>选择整片视觉风格（可选）</h3></div><small>可选 · 与制作方式独立 · 不选则按当前素材、需求与所选 Skill 创作</small></div>
    <p className="muted">风格库是独立安装的整片风格参考（每套风格带海报、样片与风格描述），和制作 Skill 自带的动效卡无关：选定后，平台会把这种风格的视觉特征注入创作提示，让整片的材质、配色、字形与镜头语法统一到这个风格，不改动你的素材和口播。只展示本机已安装的风格库；原库文档不会复制进项目。</p>
    {styleError&&<p className="muted">风格库读取失败：{styleError}</p>}
@@ -223,7 +241,7 @@ export function CreateProject({capabilities,capabilitiesLoading=false,onCreate,o
      <button type="button" className="secondary" onClick={()=>setSelectedStyle(null)}>不选风格 / 取消选择</button>
     </div></div>}
    </>}
-  </div>}
+  </div>
   <details className="create-section"><summary>已认可的创作案例与偏好（可选）</summary><p className="muted">仅将当前明确选择的案例与偏好交给创作执行器，历史项目的全部记录不会自动注入。</p>{cases.map(item=><div key={item.id}><label><input type="checkbox" checked={caseIds.includes(item.id)} disabled={!item.available&&!caseIds.includes(item.id)} onChange={e=>{if(e.target.checked)setCaseIds(ids=>[...ids,item.id]);else {setCaseIds(ids=>ids.filter(id=>id!==item.id));setPreferences(values=>values.filter(value=>!(item.preferences||[]).includes(value)))}}}/> {item.title}{!item.available?"（"+(item.warning||"来源已不可用")+"）":""}</label>{caseIds.includes(item.id)&&(item.preferences||[]).map((value:string)=><label key={value}><input type="checkbox" checked={preferences.includes(value)} onChange={e=>setPreferences(values=>e.target.checked?[...new Set([...values,value])]:values.filter(item=>item!==value))}/>{value}</label>)}</div>)}{!cases.length&&<p className="muted">尚无已认可案例，可在素材库中保存。</p>}<label className="create-field">本项目的明确偏好<textarea rows={2} value={extraPreference} onChange={e=>setExtraPreference(e.target.value)} placeholder="可按行填写；不自动应用到其他项目"/></label></details>
   <section className="create-section folder-picker" id="create-assets"><div className="create-section-head"><h3>{remakeMode?'我的素材':'素材文件夹'}</h3><span>{selected.length?`${selected.length} 个文件`:'导入素材'}</span></div><p className="muted">{remakeMode?'选择你的素材文件夹，可包含文稿、口播音频、字幕、图片、视频或项目资料。需要补充的音轨及其他素材由 Skill 在方案阶段确认。请勿放入参考原片。':'选择一个包含视频、图片、音频和文稿的文件夹，自动分析素材并保留子目录。'}</p>
    <input ref={picker} type="file" hidden {...({webkitdirectory:'',directory:''} as any)} disabled={busy} onChange={choose}/>
@@ -244,8 +262,8 @@ export function CreateProject({capabilities,capabilitiesLoading=false,onCreate,o
    {uploadProgress&&uploadProgress.total>0&&<div className="upload-progress"><div className="progress-bar"><div className="progress-bar-fill" style={{width:`${Math.round(uploadProgress.done/uploadProgress.total*100)}%`}}/></div><span className="muted">已导入 {uploadProgress.done} / {uploadProgress.total} 个文件</span></div>}
    {progress&&<p role="status" className="status-line">{progress}</p>}
    {submitError&&<p className="error" role="alert">{submitError}</p>}
-   <button className="primary-create studio-start" disabled={busy||!ready}>{busy?<><span className="studio-spinner"/>正在导入…</>:<>开始创作<span aria-hidden="true">→</span></>}</button>
-   <p className="create-summary-note">{busy?'导入完成后将进入项目工作台。':nextStep?nextStep.reason:'准备就绪，生成方案后等待你审核。'}</p></section>
+   <button className="primary-create studio-start" disabled={busy||!ready}>{busy?<><span className="studio-spinner"/>正在导入…</>:<>进入讨论<span aria-hidden="true">→</span></>}</button>
+   <p className="create-summary-note">{busy?'导入完成后将进入项目工作台。':nextStep?nextStep.reason:'准备就绪，先讨论脚本，再确认画面和制作。'}</p></section>
   </div>
  </form></div>;
 }

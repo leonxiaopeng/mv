@@ -1,3 +1,4 @@
+import {isScriptFirstProject} from '../../../../packages/shared/src/review.ts';
 import {readFile,writeFile} from 'node:fs/promises';
 import {existsSync} from 'node:fs';
 import path from 'node:path';
@@ -28,23 +29,17 @@ import {hasRecordedNarration} from './script.ts';
 
 export function effectiveCreationConfig(project:any,stage?:string):any{
  const creation=project?.config?.creation;
- if(creation&&typeof creation==='object'&&!project.config?.legacyStageOverrides)return {
-  agent:creation.agent||Object.keys(project?.config?.agents||{})[0],
-  model:creation.model||null,
-  effort:normalizeAgentEffort(creation.effort??null),
-  artifact:creation.artifact||'talkcraft-artifacts',
-  skillIds:Array.isArray(creation.skillIds)?creation.skillIds:(creation.skillIds?[String(creation.skillIds)]:[]),
-  renderTarget:creation.renderTarget||null,
- };
+ const unified=creation&&typeof creation==='object'&&!project.config?.legacyStageOverrides;
  const stageKey=stage==='conversation'||stage==='draft-update'||stage==='plan-update'?'plan':stage==='review-repair'||stage==='editor-apply'||stage==='audio-review'?'production':stage;
- const legacy={...(creation||{}),...(project?.config?.[stageKey||'production']||project?.config?.production||project?.config?.plan||project?.config?.storyboard||{})};
+ const config=unified?creation:{...(creation||{}),...(project?.config?.[stageKey||'production']||project?.config?.production||project?.config?.plan||project?.config?.storyboard||{})};
+ const selectedSkills=!unified&&config.skill?[config.skill]:config.skillIds;
  return {
-  agent:legacy.agent||Object.keys(project?.config?.agents||{})[0],
-  model:legacy.model||null,
-  effort:normalizeAgentEffort(legacy.effort??null),
-  artifact:legacy.artifact||'talkcraft-artifacts',
-  skillIds:legacy.skill?[legacy.skill]:(Array.isArray(legacy.skillIds)?legacy.skillIds:[]),
-  renderTarget:project?.template?.renderTarget||legacy.renderTarget||null,
+  agent:config.agent||Object.keys(project?.config?.agents||{})[0],
+  model:config.model||null,
+  effort:normalizeAgentEffort(config.effort??null),
+  artifact:config.artifact||'talkcraft-artifacts',
+  skillIds:Array.isArray(selectedSkills)?selectedSkills:(selectedSkills?[String(selectedSkills)]:[]),
+  renderTarget:(!unified&&project?.template?.renderTarget)||config.renderTarget||null,
  };
 }
 
@@ -85,7 +80,7 @@ export async function prepareCreativeContext({ctx,project,job,cwd,onLog=()=>{}}:
  }
  const styleContext=await injectStyleContext(cwd,project.template?.style).catch(()=>null);
  // Approved plan/script/board are provided only when they exist.
- if(project.revisions?.plan?.plan)await writeChanged(contextPath(cwd,'approved-plan.json'),JSON.stringify(planContract(project.revisions.plan.plan),null,2)).catch(()=>{});
+ if(project.revisions?.plan?.plan)await writeChanged(contextPath(cwd,'approved-plan.json'),JSON.stringify(isScriptFirstProject(project)?project.revisions.plan.plan:planContract(project.revisions.plan.plan),null,2)).catch(()=>{});
  if(project.script)await writeChanged(path.join(cwd,'creative-script.json'),JSON.stringify(project.script,null,2)).catch(()=>{});
  const board=project.revisions?.storyboard?.artifact||project.revisions?.keyframes?.artifact;
  if(board)await writeChanged(contextPath(cwd,'approved-storyboard.json'),JSON.stringify(board,null,2)).catch(()=>{});
@@ -210,6 +205,8 @@ export async function buildCreativePrompt({project,job,prepared,task,contextFile
    : '按用户需求自主选择创作方法。';
  return [
   intro,
+  isScriptFirstProject(project)&&task.stage==='plan'?'自由创作先讨论导演脚本，按需要分析素材、整理口播与逐字稿。可在脚本中记录段落、口播、visualAction（画面动作）、rhythm（节奏）。已有录音/字幕保留来源与真实时间；转录工具不可用时说明缺口，不能把拟写口播称为逐字稿。脚本由用户确认后才进入关键帧。':'',
+  isScriptFirstProject(project)&&task.stage==='keyframes'?'本轮生成供用户确认的关键帧，选择代表画面和来源，登记 keyframes.json 的 frames 数组（path、sceneId、label、source），也可沿用分镜中的 keyframes 字段；不要求视频工程。等待用户确认画面后才制作整片。':'',
   '当前授权：'+(scopes[task.stage==='keyframes'?'keyframes':intent]||'按用户要求继续当前工作。'),
   '任务上下文：'+contextFile+'。先读取本轮要求和资源路径，其他资料按需读取；局部修改只读取相关镜头及直接依赖。',
   task.sceneId?'本次重点镜头：'+task.sceneId+'。'+(task.reviewNote?.scope==='global'?'处理用户授权的同类问题。':'保持其他镜头不变。'):'',

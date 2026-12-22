@@ -106,6 +106,13 @@ async function inputHashes(cwd:string,files:string[]){
  return Promise.all([...new Set(files)].sort().map(async file=>{const safe=await safePreviewFile(cwd,file);if(!safe)throw new Error('渲染依赖越界或属于运行时目录：'+file);return {file:safe.relative,sha256:await fileHash(safe.file)}}));
 }
 
+async function verifySceneClip(clip:string,artifact:any,scene:any,signal?:AbortSignal){
+ const media=JSON.parse(await run('ffprobe',['-v','error','-select_streams','v:0','-count_frames','-show_entries','stream=width,height,nb_read_frames','-of','json',clip],{signal,timeout:120000}));
+ const stream=media.streams?.[0];
+ if(!stream||Number(stream.nb_read_frames)!==scene.durationFrames||stream.width!==artifact.width||stream.height!==artifact.height)throw new Error('镜头媒体解码帧数或尺寸与工程不一致：'+scene.id);
+ return {verified:true,frames:Number(stream.nb_read_frames),width:stream.width,height:stream.height};
+}
+
 export async function renderHtml({cwd,artifact:a,output,quality='preview',sceneId,signal,onLog=()=>{},partial=false,forceSingleSample=false,onlyScenes}:{cwd:string;artifact:any;output:string;quality?:string;sceneId?:string;signal?:AbortSignal;onLog?:(s:string)=>void;partial?:boolean;forceSingleSample?:boolean;onlyScenes?:string[]}){
  const spec:NmtProject=a.nmt;if(!spec?.entry)throw new Error('NMT 产物缺少 HTML 入口');
  // 素材创作固定每帧只截图一次：忽略产物里的运动模糊多采样声明。
@@ -118,6 +125,7 @@ export async function renderHtml({cwd,artifact:a,output,quality='preview',sceneI
  const root=runtimePath(cwd,'nmt');await mkdir(root,{recursive:true});await mkdir(path.dirname(output),{recursive:true});
  const server=await serveHtmlProject(cwd);
  const {default:puppeteer}=await import('puppeteer-core');let browser:any;
+ const sceneResults:any[]=[];
  const clips:string[]=[],actual:any[]=[],renderedScenes:string[]=[],reusedScenes:string[]=[],failed:Array<{sceneId:string;error:string}>=[],renderedSceneIds:string[]=[];let captures=0;
  const started=Date.now(),renderInputs=new Map<string,string>();
  const remember=(inputs:{file:string;sha256:string}[])=>{for(const item of inputs)renderInputs.set(item.file,item.sha256)};
@@ -138,6 +146,8 @@ export async function renderHtml({cwd,artifact:a,output,quality='preview',sceneI
      let key=digest({settings,files:knownInputs});
      let clip=path.join(root,key+'.mp4');
      if(prior?.key===key&&prior.clipSha===await fileHash(clip).catch(()=>null)){
+      const evidence=prior.evidence||await verifySceneClip(clip,a,scene,signal);
+      sceneResults.push({sceneId:scene.id,status:'reused',...evidence});
       remember(knownInputs);clips.push(clip);actual.push(...(prior.events||[]).map((e:any)=>({...e,sceneId:scene.id,frame:scene.startFrame+e.localFrame})));reusedScenes.push(scene.id);renderedSceneIds.push(scene.id);onLog(`[NMT 缓存] ${scene.id}\n`);continue;
      }
      if(!browser)browser=await puppeteer.launch({executablePath:browserPath(),headless:true,pipe:true,args:['--force-color-profile=srgb','--hide-scrollbars','--disable-background-timer-throttling']});
@@ -198,13 +208,16 @@ export async function renderHtml({cwd,artifact:a,output,quality='preview',sceneI
       if(filters.length)args.push('-vf',filters.join(','));
       args.push('-r',String(a.fps),'-frames:v',String(scene.durationFrames),'-an','-c:v','libx264','-preset',quality==='final'?'fast':'veryfast','-crf',quality==='final'?'18':'26','-pix_fmt','yuv420p',tmp);
       await run('ffmpeg',args,{cwd,signal});await rename(tmp,clip);
-      await writeFile(recordFile,JSON.stringify({key,clipSha:await fileHash(clip),dependencies:[...dependencies],events:normalized}));
+      const evidence=await verifySceneClip(clip,a,scene,signal);
+      await writeFile(recordFile,JSON.stringify({key,clipSha:await fileHash(clip),dependencies:[...dependencies],events:normalized,evidence}));
+      sceneResults.push({sceneId:scene.id,status:'rendered',...evidence});
      }finally{await Promise.allSettled(pages.map(page=>page.close()));await rm(frames,{recursive:true,force:true})}
 
    clips.push(clip);renderedScenes.push(scene.id);renderedSceneIds.push(scene.id);
    }catch(sceneError:any){
     if(signal?.aborted)throw sceneError;
-    if(!partial){failed.push({sceneId:scene.id,error:String(sceneError?.message||sceneError)});throw sceneError;}
+    sceneResults.push({sceneId:scene.id,status:'failed',verified:false,error:String(sceneError?.message||sceneError)});
+    if(!partial)throw Object.assign(sceneError,{failedScenes:[scene.id],sceneResults,renderRetryable:true});
     failed.push({sceneId:scene.id,error:String(sceneError?.message||sceneError)});onLog(`[NMT] 镜头 ${scene.id} 渲染失败：${sceneError?.message||sceneError}\n`);
    }
   }
@@ -218,6 +231,6 @@ export async function renderHtml({cwd,artifact:a,output,quality='preview',sceneI
  const renderedScenesList=scenes.filter((s:any)=>renderedSceneIds.includes(s.id));
  const mixed=await muxAudio(cwd,silent,output,tracks,{fps:a.fps,startFrame:renderedScenesList[0]?.startFrame||0,durationFrames:renderedScenesList.reduce((n:number,s:any)=>n+s.durationFrames,0),signal});
  for(const relative of [...tracks.map(track=>track.file),'sound-plan.json','audio/sfx-index.json']){const safe=await safePreviewFile(cwd,relative);if(safe)renderInputs.set(safe.relative,await fileHash(safe.file))}
- const result={engine:'nmt',renderInputs:[...renderInputs].sort(([a],[b])=>a.localeCompare(b)).map(([path,sha256])=>({path,sha256})),soundEvents:sound.events,captures,renderedScenes,reusedScenes,durationMs:Date.now()-started,warnings:[...sound.warnings,...mixed.warnings],...(failed.length?{partial:true,failedScenes:failed.map(f=>f.sceneId),renderErrors:failed}:{})};
+ const result={engine:'nmt',sceneResults,renderInputs:[...renderInputs].sort(([a],[b])=>a.localeCompare(b)).map(([path,sha256])=>({path,sha256})),soundEvents:sound.events,captures,renderedScenes,reusedScenes,durationMs:Date.now()-started,warnings:[...sound.warnings,...mixed.warnings],...(failed.length?{partial:true,failedScenes:failed.map(f=>f.sceneId),renderErrors:failed}:{})};
  await writeFile(path.join(root,'last-render.json'),JSON.stringify(result,null,2));return result;
 }

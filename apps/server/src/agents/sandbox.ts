@@ -1,5 +1,4 @@
 import path from 'node:path';
-import os from 'node:os';
 import {realpathSync,existsSync} from 'node:fs';
 import {execFileSync} from 'node:child_process';
 import {chromeCandidates,nodePathValue,runtimeModules} from '../runtime/paths.ts';
@@ -28,7 +27,6 @@ export function sandboxProfile({cwd,writable=[],literals=[],controllerPort=Numbe
  const network=Number.isInteger(controllerPort)&&controllerPort>0?`(deny network-outbound (remote ip "localhost:${controllerPort}"))`:'';
  return `(version 1)(allow default)(deny file-write*)(allow file-write* ${allow})${network}`;
 }
-export function homeStateDirs(home=os.homedir()){return [path.join(home,'.codex')]}
 // Tool caches that must stay inside the project workspace because the macOS
 // sandbox only allows writes there (and the real ~/.cache stays read-only).
 // earshot resolves its cache from EARSHOT_HOME, NOT XDG_CACHE_HOME, so it

@@ -1,8 +1,8 @@
+import {isScriptFirstProject} from '../../../../packages/shared/src/review';
 import {useEffect,useState} from 'react';
-import {AgentActivity} from './AgentActivity';
 import {parseRenderProgress} from './render-progress';
 
-const jobStageLabels:Record<string,string>={analysis:'素材分析',plan:'脚本与分镜方案','draft-update':'局部更新与初稿预览',keyframes:'分镜与首镜样片',storyboard:'分镜与首镜样片',production:'整片制作','audio-review':'音频校准（earshot）',export:'高清导出','editor-preview':'预览更新','preview-refresh':'重新合成整片预览','workbench-preview':'同步工作台修改','review-repair':'单镜返修',conversation:'对话处理'};
+const jobStageLabels:Record<string,string>={analysis:'素材分析',plan:'脚本与分镜方案','draft-update':'局部更新与初稿预览',keyframes:'关键帧',storyboard:'分镜与首镜样片',production:'整片制作','audio-review':'音频校准（earshot）',export:'高清导出','editor-preview':'预览更新','preview-refresh':'重新合成整片预览','workbench-preview':'同步工作台修改','review-repair':'单镜返修',conversation:'对话处理'};
 const jobStatusLabels:Record<string,string>={running:'执行中',queued:'排队中',waiting:'等待输入',completed:'已完成',failed:'失败',cancelled:'已取消'};
 
 function pendingCheckpoint(project:any){
@@ -27,6 +27,17 @@ function statusText(project:any,working:boolean){
 }
 
 export function ProjectProgress({project:p}:{project:any}){
+ const calls=(p.jobs||[]).flatMap((job:any)=>job.agentCalls||[]);
+ const count=(...keys:string[])=>calls.reduce((sum:number,call:any)=>sum+Number(keys.map(key=>call.usage?.[key]).find(value=>value!==undefined)||0),0);
+ const subtitle=(p.revisions?.production||p.revisions?.plan)?.quality?.subtitleConsistency;
+ const evidence=p.revisions?.production?.quality?.sceneResults;
+ const failedShots=p.status==='FAILED'?(p.jobs||[]).filter((job:any)=>job.failedScenes?.length).at(-1)?.failedScenes:null;
+ const engineering=<div className="engineering-summary">
+  {calls.length>0&&<small>AI 执行 {calls.length} 轮{count('request_count')>0?' · 已记录模型请求 '+count('request_count')+' 次':''} · 已记录输入 {count('input_tokens','inputTokens')} · 输出 {count('output_tokens','outputTokens')} · 缓存输入 {count('cached_input_tokens','cache_read_input_tokens','cacheReadInputTokens')}{calls.some((call:any)=>!call.usage||call.agent==='codex'&&call.usage.scope!=='turn')?' · 部分调用缺少完整用量记录':''}</small>}
+  {failedShots&&<p className="error">失败镜头 {failedShots.join("、")}，重试会核对并复用已完成的有效镜头。</p>}
+  {subtitle&&<p className={['mismatch','error'].includes(subtitle.status)?'error':'muted'}>{subtitle.detail}</p>}
+  {evidence?.length>0&&<small>已核验 {evidence.filter((item:any)=>item.verified).length} 个镜头 · 复用 {evidence.filter((item:any)=>item.status==='reused').length} 个</small>}
+ </div>;
  const [now,setNow]=useState(Date.now());
  const [expanded,setExpanded]=useState(()=>{try{return localStorage.getItem('studio-progress-expanded')==='1'}catch{return false}});
  useEffect(()=>{const timer=setInterval(()=>setNow(Date.now()),1000);return()=>clearInterval(timer)},[]);
@@ -40,8 +51,9 @@ export function ProjectProgress({project:p}:{project:any}){
    :[{title:'整片制作',hint:'按已批准方案完成整片制作并渲染预览',check:Boolean(p.revisions?.production)||['DELIVERY_REVIEW','COMPLETED'].includes(p.status),status:''}]),
   {title:p.deliveryMode==='preview'||p.revisions?.production?.exportable===false?'网页演示审核':'成片审核与导出',hint:p.deliveryMode==='preview'||p.revisions?.production?.exportable===false?'复核网页演示后明确确认仅交付演示（不导出 MP4）':'在审片工作台复核整片后导出高清 MP4',check:p.status==='COMPLETED',status:''},
  ];
- const skillPhases=p.skillWorkflow?.phases||[];
- const steps=skillPhases.length?skillPhases.map((phase:any)=>({title:phase.title,hint:phase.description||(phase.outputs||[]).join('、')||phase.platform||'',check:phase.status==='done',status:phase.status||''})):fallbackSteps;
+ const skillPhases=isScriptFirstProject(p)?[]:p.skillWorkflow?.phases||[];
+ const scriptSteps=[{title:'讨论导演脚本',hint:'与 AI 讨论内容、口播和画面',check:p.checkpoints?.plan?.status==='approved',status:''},{title:'确认关键帧',hint:'确认真实画面后才进入制作',check:p.checkpoints?.keyframes?.status==='approved',status:''},{title:'制作与审片',hint:'按镜修改并确认实际成片',check:p.checkpoints?.delivery?.status==='approved',status:''},{title:'导出',hint:'导出已批准版本',check:p.status==='COMPLETED',status:''}];
+ const steps=isScriptFirstProject(p)?scriptSteps:skillPhases.length?skillPhases.map((phase:any)=>({title:phase.title,hint:phase.description||(phase.outputs||[]).join('、')||phase.platform||'',check:phase.status==='done',status:phase.status||''})):fallbackSteps;
  const firstUnchecked=steps.findIndex(step=>!step.check);
  const allDone=firstUnchecked===-1;
  const failed=p.status==='FAILED';
@@ -70,6 +82,7 @@ export function ProjectProgress({project:p}:{project:any}){
    <span className="progress-compact-bar" aria-hidden="true"><i style={{width:`${percent}%`}}/></span>
    <button type="button" className="secondary progress-toggle" aria-expanded={false} onClick={toggle}>展开详情</button>
   </div>
+  {engineering}
  </section>;
  return <section className={`project-progress ${failed?'failed':''} ${working?'working':''}`} aria-label="项目进度">
   <div className="progress-head">
@@ -106,15 +119,8 @@ export function ProjectProgress({project:p}:{project:any}){
    </div>
    {frameProgress?<div className="job-frame-progress"><p className="muted">{renderStatus}</p><div className="progress-bar" role="progressbar" aria-label="真实渲染进度" aria-valuemin={0} aria-valuemax={100} aria-valuenow={frameProgress.percent}><div className="progress-bar-fill" style={{width:`${frameProgress.percent}%`}}/></div></div>:
     (currentJob.status==='running'||currentJob.status==='queued'||currentJob.status==='waiting')&&<div className="indeterminate-bar" aria-hidden="true"><span/></div>}
-   <AgentActivity job={currentJob}/>
   </div>}
-  {!currentJob&&(()=>{
-   const historyJob=[...jobs].reverse().find((job:any)=>Array.isArray(job.activity)&&job.activity.length);
-   if(!historyJob)return null;
-   const stepCount=historyJob.activity.filter((event:any)=>event.kind!=='status'&&event.kind!=='agentDone').length;
-   const stageLabel=p.skillWorkflow?.phases?.find((phase:any)=>phase.platform===historyJob.stage)?.title||jobStageLabels[historyJob.stage]||historyJob.stage;
-   return <details className="progress-history"><summary>AI 执行过程 · {stageLabel}（{stepCount} 步）</summary><AgentActivity job={{...historyJob,status:historyJob.status==='running'?'completed':historyJob.status}}/></details>;
-  })()}
+  {engineering}
   <p className="progress-footnote muted">已完成 {doneCount} / {steps.length} 个阶段{p.status==='COMPLETED'?'':'，审批通过后才会进入下一阶段'}</p>
  </section>;
 }

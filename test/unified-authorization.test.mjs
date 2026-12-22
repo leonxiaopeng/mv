@@ -16,7 +16,7 @@ async function setup(t){
 }
 test('新项目不能借旧 preset 及任意 flow 绕开方案或交付审批',()=>{
  assert.throws(()=>flowForNewProject({explicitFlow:['production']}),/审批/);
- assert.deepEqual(flowForNewProject({config:{creation:{skillIds:['video-talkcraft']}}}),['plan','storyboard','production']);
+ assert.deepEqual(flowForNewProject({config:{creation:{skillIds:['video-talkcraft']}}}),['plan','keyframes','production']);
  assert.deepEqual(flowFor({preset:'table-sop-complete',checkpoints:{plan:{},keyframes:{},storyboard:{}}}),['plan','keyframes','storyboard','production']);
 });
 test('历史阶段设置优先且不误用正式制作模型',()=>{
@@ -55,6 +55,8 @@ test('同 job 已验证的网页若冻结源与待审核 manifest 不一致，�
  const p=store.get(project.id),jobId='html-job';
  const manifest={engine:'html',htmlEntry:'index.html',artifacts:[{path:'index.html',type:'source',sha256:'current-source'}]};
  const preview={kind:'html',source:'index.html',verified:true,snapshotJobId:jobId,contentHash:'old-player',snapshotDigest:'frozen-snapshot',inputFiles:[{path:'index.html',sha256:'previous-source'}]};
+ p.revisions.plan={hash:'approved-plan'};p.checkpoints.plan={status:'approved',approvedHash:'approved-plan'};
+ p.revisions.keyframes={hash:'approved-frames'};p.checkpoints.keyframes={status:'approved',approvedHash:'approved-frames'};
  const register=(live)=>{const hashInput={sourceDigest:sourceDigestOf(manifest),previewDigest:previewDigestOf(live)};const revision={jobId,hashVersion:2,hashInput,hash:revisionHashV2(hashInput),sourceDigest:hashInput.sourceDigest,previewDigest:hashInput.previewDigest,artifactManifest:manifest,exportable:false,previewOnly:true,reviewVerified:true,livePreview:live};p.revisions.production=revision;p.checkpoints.delivery={id:'delivery',status:'pending'};p.status='DELIVERY_REVIEW';store.save(p);store.job({id:jobId,project:p.id,stage:'production',status:'completed',livePreview:live});return revision.hash};
  const mismatch=register(preview);
  assert.throws(()=>workflow.approve(p.id,'production',mismatch,{confirmPreviewOnly:true}),/指纹|核验|同源/);

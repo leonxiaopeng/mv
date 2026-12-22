@@ -29,10 +29,10 @@ async function pendingPlan(t,value,assets=manifest()){
  project.assetNeeds=value.assets.needs;store.save(project);
  return {w,store,id:project.id};
 }
-test('闲置视频和重复画面不产生强制物料策略，用户批准真实方案后直接排制作',async t=>{
+test('闲置视频和重复画面不产生强制物料策略，用户批准真实方案后进入画面确认',async t=>{
  const {w,store,id}=await pendingPlan(t,plan());
  w.approve(id,'plan','plan-hash');
- assert.equal(store.next().stage,'production');
+ assert.equal(store.next().stage,'keyframes');
  assert.equal(store.interactions(id).length,0);
  assert.equal(store.get(id).revisions.plan.plan.style.notes,plan().style.notes);
 });
@@ -40,7 +40,7 @@ test('素材使用多样化时也只通过同一个方案审批',async t=>{
  const diverse=plan();diverse.style.notes='使用全部真实素材';diverse.scenes=diverse.scenes.map((scene,index)=>({...scene,assets:[`assets/unused-${index}.png`]}));
  const {w,store,id}=await pendingPlan(t,diverse);
  w.approve(id,'plan','plan-hash');
- assert.equal(store.next().stage,'production');assert.equal(store.interactions(id).length,0);
+ assert.equal(store.next().stage,'keyframes');assert.equal(store.interactions(id).length,0);
 });
 test('真正待补充的素材缺口仍必须明确知悉，而不增加独立素材策略审批',async t=>{
  const value=plan();value.assets={existing:[],needs:[{id:'n1',kind:'image',description:'真实网页截图',purpose:'演示',scenes:['s01'],status:'to_retrieve'}]};
@@ -48,7 +48,7 @@ test('真正待补充的素材缺口仍必须明确知悉，而不增加独立�
  assert.throws(()=>w.approve(id,'plan','plan-hash'),/素材需求|缺口/);
  assert.equal(store.next(),undefined);
  w.approve(id,'plan','plan-hash',{confirmOpenNeeds:true});
- assert.equal(store.next().stage,'production');assert.equal(store.interactions(id).length,0);
+ assert.equal(store.next().stage,'keyframes');assert.equal(store.interactions(id).length,0);
 });
 
 test('素材策略提示不再阻断方案批准后的流程（平台只提示不替 Skill 决定）',async t=>{
@@ -90,5 +90,5 @@ test('已补充内容的 need 不再算作待检索缺口',async t=>{
  value.assets={existing:[],needs:[{id:'n1',kind:'document',description:'安装命令',purpose:'演示',scenes:['s01'],status:'supplied',supplied:{text:'npm i',at:'2026-12-19T00:00:00.000Z'}}]};
  const {w,store,id}=await pendingPlan(t,value,{assets:[]});
  w.approve(id,'plan','plan-hash');
- assert.equal(store.next().stage,'production');assert.equal(store.interactions(id).length,0);
+ assert.equal(store.next().stage,'keyframes');assert.equal(store.interactions(id).length,0);
 });

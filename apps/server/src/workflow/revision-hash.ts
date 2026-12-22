@@ -1,3 +1,4 @@
+import {isScriptFirstProject} from '../../../../packages/shared/src/review.ts';
 import path from 'node:path';
 import {fileHash,safeFile} from '../artifacts/collector.ts';
 import {verifyPublishedPreview,previewMatchesManifest} from '../artifacts/live-preview.ts';
@@ -10,7 +11,7 @@ export function approvalPlanDecision(plan:any){const value=planDecision(plan);if
 export function planHashInput(project:any,plan:any,script:any){
  const assets=(project.assets||[]).map((asset:any)=>{const relativePath=asset.relativePath||asset.name||asset.path;const meta=(project.assetManifest?.assets||[]).find((m:any)=>m.relativePath===relativePath);return {relativePath,fingerprint:meta?._fingerprint||asset.sha256||null}}).sort((a:any,b:any)=>String(a.relativePath).localeCompare(String(b.relativePath)));
  const skills=Object.entries(project.skillVersions||{}).map(([id,value]:any)=>[id,value?.fingerprint||null]).sort();
- return {hashVersion:CURRENT_HASH_VERSION,plan:approvalPlanDecision(plan),script:script??null,brief:project.brief||'',assets,referenceHash:project.referenceBreakdown?.snapshotHash||null,referenceSource:project.referenceSource?{id:project.referenceSource.id,videoFile:project.referenceSource.videoFile,subtitleFile:project.referenceSource.subtitleFile||null,fingerprint:project.referenceSource._fingerprint||null}:null,style:project.template||null,styleReferences:(project.styleReferences||[]).map((s:any)=>({relativePath:s.relativePath,sha256:s.sha256||null})),creativeReferences:project.creativeReferences||null,mode:project.creationMode||null,skills};
+ return {hashVersion:CURRENT_HASH_VERSION,plan:isScriptFirstProject(project)?{...approvalPlanDecision(plan),scenes:plan?.scenes||[]}:approvalPlanDecision(plan),script:script??null,brief:project.brief||'',assets,referenceHash:project.referenceBreakdown?.snapshotHash||null,referenceSource:project.referenceSource?{id:project.referenceSource.id,videoFile:project.referenceSource.videoFile,subtitleFile:project.referenceSource.subtitleFile||null,fingerprint:project.referenceSource._fingerprint||null}:null,style:project.template||null,styleReferences:(project.styleReferences||[]).map((s:any)=>({relativePath:s.relativePath,sha256:s.sha256||null})),creativeReferences:project.creativeReferences||null,mode:project.creationMode||null,skills};
 }
 export function hashPlanRevision(project:any,plan:any,script:any){
  const hashInput=planHashInput(project,plan,script);

@@ -2,10 +2,10 @@ import type {Stage} from '../../../../packages/shared/src/types.ts';
 import {assert} from '../../../../packages/shared/src/contracts.ts';
 import {presets,type PresetDefinition} from '../skills/presets.ts';
 
-// New projects default to two platform reviews: plan and final cut. A Skill
-// or creation mode with its own explicit first-shot/design confirmation adds
-// the storyboard gate. Legacy projects keep the four-stage chain.
+// Free creation freezes script, picture and delivery confirmations. Preset
+// shortcuts retain their declared flow; stored project flows are never migrated.
 export const defaultFlow:Stage[]=['plan','production'];
+export const conversationFlow:Stage[]=['plan','keyframes','production'];
 export const legacyFlow:Stage[]=['plan','keyframes','storyboard','production'];
 
 function presetFlowFor(presetId:string|undefined|null,lookup:(id:string)=>PresetDefinition|undefined){
@@ -33,9 +33,10 @@ export function flowFor(project:any,lookup:(id:string)=>PresetDefinition|undefin
 /** Flow frozen into a newly created project. */
 export function flowForNewProject({presetId,explicitFlow,config,creationMode}:{presetId?:string|null;explicitFlow?:string[]|null;config?:any;creationMode?:string|null}={}):Stage[]{
  if(Array.isArray(explicitFlow)&&explicitFlow.length){
-  assert(JSON.stringify(explicitFlow)===JSON.stringify(defaultFlow)||JSON.stringify(explicitFlow)===JSON.stringify(['plan','storyboard','production'])||(!config?.creation&&JSON.stringify(explicitFlow)===JSON.stringify(legacyFlow)),'审批流程必须先审核方案，再审核正式作品');
+  assert(JSON.stringify(explicitFlow)===JSON.stringify(defaultFlow)||JSON.stringify(explicitFlow)===JSON.stringify(conversationFlow)||JSON.stringify(explicitFlow)===JSON.stringify(['plan','storyboard','production'])||(!config?.creation&&JSON.stringify(explicitFlow)===JSON.stringify(legacyFlow)),'审批流程必须先审核方案，再审核正式作品');
   return [...explicitFlow] as Stage[];
  }
+ if((!presetId||presetId==='custom')&&config?.creation)return [...conversationFlow];
  const ids=config?.creation?.skillIds;
  if(Array.isArray(ids)){
   const declared=Object.values(presets).find(p=>p.skillId===ids[0]&&!p.experimental);
