@@ -110,10 +110,11 @@ function ProductionReview({p,action}:{p:any,action:(name:string,data?:any)=>Prom
 }
 export function ProjectReview({project:p,action,onDelete,capabilities}:{project:any;action:(name:string,data?:any)=>Promise<boolean>;onDelete:(id:string)=>Promise<boolean>;capabilities:any}){
  const scriptFirst=isScriptFirstProject(p);
- const [workspaceTab,setWorkspaceTab]=useState('conversation');
+ const [workOpen,setWorkOpen]=useState(false);
  const planApproved=hasPlanApproval(p);
  const planPending=p.status==='PLAN_REVIEW';
  const generating=['ANALYZING','PLANNING','PRODUCTION','REVISION_REQUIRED'].includes(p.status);
+ const cancellable=(p.jobs||[]).some((job:any)=>['queued','running','waiting'].includes(job.status));
  const showProduction=planApproved||Boolean(p.revisions?.keyframes||p.revisions?.storyboard&&(p.checkpoints?.storyboard||p.checkpoints?.delivery)||p.revisions?.production);
  const [workbench,setWorkbench]=useState<any>(null),[workbenchBusy,setWorkbenchBusy]=useState(false),[workbenchSyncing,setWorkbenchSyncing]=useState(false),[workbenchError,setWorkbenchError]=useState('');
  const [effortDraft,setEffortDraft]=useState(p.creation?.effort||'');
@@ -150,15 +151,15 @@ export function ProjectReview({project:p,action,onDelete,capabilities}:{project:
   finally{setWorkbenchSyncing(false)}
  };
  return <>
-  <div className="project-heading"><div><span className="eyebrow">PROJECT WORKSPACE</span><h2>{p.title}</h2><p className="muted">{p.brief}</p>
-   {p.workspace?.path&&<p className="workspace-path muted">项目工作区：<code>{p.workspace.path}</code></p>}
+  <div className="project-heading"><div><span className="eyebrow">PROJECT WORKSPACE</span><h2>{p.title}</h2>{!scriptFirst&&<p className="muted">{p.brief}</p>}
+   {!scriptFirst&&p.workspace?.path&&<p className="workspace-path muted">项目工作区：<code>{p.workspace.path}</code></p>}
    {(p.template?.style||p.template?.card||p.template?.theme)&&<p className="muted">风格参考：{p.template?.style?`整片风格《${p.template.style.nameCn||p.template.style.name}》（${p.template.style.libraryTitle||p.template.style.library}）`:p.template?.theme?.name||p.template?.card?.name||'未指定'}{p.template?.theme&&p.template?.card?' + '+p.template.card.name:''}</p>}
   </div>
    <div className="project-heading-side">
     <span className={`badge status-badge status-${String(p.status||'').toLowerCase()}`}>{projectStatusLabel(p)}</span>
     <div className="project-actions">
      {p.status==='FAILED'&&<button onClick={()=>action('retry')}>从当前进度重试</button>}
-     {generating&&<button className="secondary" onClick={()=>action('cancel')}>取消任务</button>}
+     {!scriptFirst&&cancellable&&<button className="secondary" onClick={()=>action('cancel')}>取消任务</button>}
      {(p.liveWorkbench?.url||workbench?.live?.url)&&<a className="secondary project-workbench" href={(p.liveWorkbench?.url||workbench?.live?.url)} target="_blank" rel="noreferrer">实时工作台（多轨）↗</a>}
      {workbenchAvailable&&<button className="secondary project-workbench" disabled={workbenchBusy||Boolean(workbenchDisabledReason)} title={workbenchDisabledReason||'打开原生编辑台做精细调整；修改会自动写入 override，请返回点击“同步工作台修改”重新渲染预览'} onClick={()=>void openNativeWorkbench()}>{workbenchBusy?'正在打开…':workbench?`打开 ${workbenchLabel} ↗`:'检查工作台…'}</button>}
      {workbenchAvailable&&workbench?.supported&&workbench?.compatible&&<button className="secondary project-workbench" disabled={workbenchSyncing||p.status!=='DELIVERY_REVIEW'||generating||workbenchBusyJob} title="原生工作台修改会写入工程 overrides.json；点击后平台重新收集产物、渲染整片预览并失效当前审批" onClick={()=>void syncNativeWorkbench()}>{workbenchSyncing?'正在提交…':'同步工作台修改并重渲'}</button>}
@@ -177,17 +178,19 @@ export function ProjectReview({project:p,action,onDelete,capabilities}:{project:
    <button className="secondary" disabled={effortBusy||effortDraft===(p.creation?.effort||'')} onClick={()=>void action('creation/settings',{effort:effortDraft||null})}>保存执行设置</button>
    <p className="muted">修改只影响后续新任务；正在运行或排队的任务需等待结束后再改。low 更快，high 更适合复杂创作。</p>
   </details>
-  <ProjectProgress project={p}/>
-  {p.livePreview?.contentHash&&(generating||p.status==='FAILED'||!p.revisions?.production&&p.status!=='COMPLETED')&&<LivePreviewPanel project={p} live={p.livePreview} inline={true}/>}
-  {scriptFirst&&<><nav className="creation-nodes" aria-label="创作节点">{[['脚本讨论',p.checkpoints?.plan],['画面确认',p.checkpoints?.keyframes],['制作与审片',p.checkpoints?.delivery]].map(([label,checkpoint]:any)=><span key={label} className={checkpoint?.status==='approved'?'approved':''}>{label}{checkpoint?.status==='approved'?' ✓':''}</span>)}</nav><div className="workspace-tabs"><button aria-pressed={workspaceTab==='conversation'} onClick={()=>setWorkspaceTab('conversation')}>对话</button><button aria-pressed={workspaceTab==='work'} onClick={()=>setWorkspaceTab('work')}>当前作品</button></div></>}
-  <div className={scriptFirst?'creation-workspace':'project-workspace'} data-tab={workspaceTab}>
-  <aside className="creation-conversation"><AgentConversation project={p}/></aside>
-  <div className="creation-work">
+  {scriptFirst?<details className="project-task-details"><summary>任务状态与用量</summary><ProjectProgress project={p}/></details>:<ProjectProgress project={p}/>}
+  {!scriptFirst&&p.livePreview?.contentHash&&(generating||p.status==='FAILED'||!p.revisions?.production&&p.status!=='COMPLETED')&&<LivePreviewPanel project={p} live={p.livePreview} inline={true}/>}
+  {scriptFirst&&<div className="conversation-toolbar"><nav className="creation-nodes" aria-label="创作节点">{[['脚本讨论',p.checkpoints?.plan],['画面确认',p.checkpoints?.keyframes],['制作与审片',p.checkpoints?.delivery]].map(([label,checkpoint]:any)=><span key={label} className={checkpoint?.status==='approved'?'approved':''}>{label}{checkpoint?.status==='approved'?' ✓':''}</span>)}</nav><button type="button" className="secondary" aria-expanded={workOpen} aria-controls="current-work" onClick={()=>setWorkOpen(open=>!open)}>{workOpen?'收起作品':'查看脚本与作品'}</button></div>}
+  <div className={scriptFirst?'creation-workspace':'project-workspace'} data-work-open={workOpen}>
+  <div className="creation-conversation"><AgentConversation project={p} onCancel={()=>action('cancel')}/></div>
+  {(!scriptFirst||workOpen)&&<aside className="creation-work" id="current-work">
+  {scriptFirst&&<div className="work-panel-heading"><h3>当前作品</h3><button type="button" className="secondary" onClick={()=>setWorkOpen(false)}>返回对话</button></div>}
+  {scriptFirst&&p.livePreview?.contentHash&&!p.revisions?.production&&<LivePreviewPanel project={p} live={p.livePreview} inline={true}/>}
   {showProduction&&<ProductionReview p={p} action={action}/>}
   {planApproved&&(p.script||p.revisions?.plan?.plan?.script)&&<CreativeScript projectId={p.id} script={p.script||p.revisions?.plan?.plan?.script||null} title={scriptFirst?"导演脚本":"创作脚本"} hint="若 Skill 产出脚本或逐段文档，会显示在这里；有段落时可对单段提出修改，或在创作对话中告诉 Agent。"/>}
   {(!planApproved||planPending||p.status==='PLANNING'||p.status==='ANALYZING'||p.status==='CREATED')&&<CreativeAnalysis project={p} action={action} capabilities={capabilities}/>}
   {scriptFirst&&p.scriptHistory?.length>0&&<details className="panel"><summary>脚本历史版本（{p.scriptHistory.length}）</summary>{p.scriptHistory.map((entry:any,index:number)=><details key={index}><summary>版本 {index+1} · {entry.updatedAt||'初始稿'}</summary><CreativeScript script={entry.script} title={'导演脚本 · 版本 '+(index+1)}/></details>)}</details>}
-  </div></div>
+  </aside>}</div>
   <details className="panel project-media-collapsed"><summary>项目与素材（{p.assets?.length||0} 个用户素材）</summary><Assets project={p}/></details>
   <details className="panel"><summary>素材清单与分析结果</summary><pre>{JSON.stringify(p.assetManifest||p.analysis,null,2)}</pre></details>
  </>;

@@ -15,9 +15,13 @@ const emptyAnswers=(item:any)=>{
  return out;
 };
 
-export function AgentConversation({project}:{project:any}){
+export function AgentConversation({project,onCancel}:{project:any;onCancel:()=>Promise<boolean>}){
  const [data,setData]=useState<any>({messages:[],interactions:[]});
  const [text,setText]=useState('');const [answers,setAnswers]=useState<Record<string,any>>({});const [error,setError]=useState('');const [busy,setBusy]=useState(false);
+ const [cancelling,setCancelling]=useState(false);
+ const cancellable=(project.jobs||[]).some((job:any)=>['running','queued','waiting'].includes(job.status));
+ const cancelPending=cancelling||(project.jobs||[]).some((job:any)=>job.cancelRequested&&['running','queued'].includes(job.status));
+ const cancel=async()=>{if(cancelPending)return;setCancelling(true);setError('');try{await onCancel()}catch(e:any){setError(e.message)}finally{setCancelling(false)}};
  const [dismissed,setDismissed]=useState<string[]>([]);
  const [feedback,setFeedback]=useState('');
  const modalRef=useRef<HTMLDivElement>(null);
@@ -97,7 +101,7 @@ export function AgentConversation({project}:{project:any}){
  </>;
  const pendingSummary=(item:any)=>interactionQuestions(item)?.map(q=>q.question).filter(Boolean).join('；')||item.question||'请确认';
  return <>
-  <div className={`collaboration-bar ${pending.length?'has-pending':''}`}><span className="collaboration-icon" aria-hidden="true">✦</span><div className="collaboration-detail"><strong>{pending.length?'需要你的决定':linkedPending.length?'请审核当前作品':'创作协作'}</strong><p role="status">{pending.length?pendingSummary(pending[0]):linkedPending.length?'该请求已与当前作品版本的人工审批合并，请使用审核页的批准或返修按钮。':feedback||'与 Agent 讨论创作、补充要求、查看进展'}</p></div>{pending.length>0&&<button className="collaboration-answer" type="button" onClick={()=>setDismissed(current=>current.filter(id=>id!==pending[0].interactionId))}>回答问题 <span>{pending.length}</span></button>}</div>
+  {(pending.length>0||linkedPending.length>0)&&<div className={`collaboration-bar ${pending.length?'has-pending':''}`}><span className="collaboration-icon" aria-hidden="true">✦</span><div className="collaboration-detail"><strong>{pending.length?'需要你的决定':linkedPending.length?'请审核当前作品':'创作协作'}</strong><p role="status">{pending.length?pendingSummary(pending[0]):linkedPending.length?'该请求已与当前作品版本的人工审批合并，请使用审核页的批准或返修按钮。':feedback||'与 Agent 讨论创作、补充要求、查看进展'}</p></div>{pending.length>0&&<button className="collaboration-answer" type="button" onClick={()=>setDismissed(current=>current.filter(id=>id!==pending[0].interactionId))}>回答问题 <span>{pending.length}</span></button>}</div>}
   {activeModal&&createPortal(<div className="interaction-modal-backdrop studio-overlay" onMouseDown={e=>{if(e.target===e.currentTarget)dismiss(activeModal)}}>
    <div ref={modalRef} className="interaction-modal" role="dialog" aria-modal="true" aria-labelledby="interaction-modal-title">
     <div className="interaction-modal-head">
@@ -109,11 +113,12 @@ export function AgentConversation({project}:{project:any}){
      {activeModal.question&&activeModal.question!==interactionQuestions(activeModal)?.[0]?.question&&<p className="interaction-intro">{activeModal.question}</p>}
      {interactionBody(activeModal)}
     </div>
+    {cancellable&&<button type="button" disabled={cancelPending} onClick={()=>void cancel()}>{cancelPending?"正在取消…":"取消任务"}</button>}
     {error&&<p className="error" role="alert">{error}</p>}
    </div>
   </div>,document.body)}
   <section className="agent-conversation conversation-panel" aria-label="创作对话">
-   <h3>创作对话</h3>
+   <h3 className="sr-only">创作对话</h3>
    {pending.length>0&&<div className="conversation-alert" role="alert"><strong>等待你的回答</strong><span>{pending.map((item:any)=>`${stageNames[item.stage]||item.stage}：${pendingSummary(item)}`).join('；')}</span><button className="secondary" onClick={()=>setDismissed(current=>current.filter(id=>!pending.some((item:any)=>item.interactionId===id)))}>回答并继续 →</button></div>}
    <div ref={historyRef} aria-live="polite" className="conversation-history" onScroll={e=>{const el=e.currentTarget;following.current=el.scrollHeight-el.scrollTop-el.clientHeight<80}}>
     {!(data.messages||[]).length&&<div className="conversation-empty"><h3>一起创作</h3><p>讨论脚本、画面或具体修改，执行过程会显示在这里。</p></div>}
@@ -127,7 +132,7 @@ export function AgentConversation({project}:{project:any}){
      return active?<div key={entry.id} className="conversation-execution" role="status"><strong>{job.status==='queued'?'已排队':job.status==='waiting'?'等待你的决定':'正在处理'} · {stageNames[job.stage]||job.stage}</strong>{trace}</div>:<details key={entry.id} className="conversation-execution"><summary>{stageNames[job.stage]||job.stage} · {job.status==='failed'?'失败':job.status==='cancelled'?'已取消':'执行记录'}</summary>{trace}</details>;
     })}
    </div>
-   <div className="studio-drawer-compose"><div className="conversation-compose"><textarea value={text} onChange={e=>setText(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();void send()}}} placeholder="描述你希望如何修改…" aria-label="与你的 Agent 对话"/><button aria-label="发送消息" disabled={busy||!text.trim()} onClick={send}>{busy?'…':'↑'}</button></div><small>Enter 发送 · Shift + Enter 换行</small>{feedback&&<p className="drawer-feedback" role="status">{feedback}</p>}{error&&<p className="error" role="alert">{error}</p>}</div>
+   <div className="studio-drawer-compose"><div className="conversation-compose"><textarea value={text} onChange={e=>setText(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();void send()}}} placeholder="描述你希望如何修改…" aria-label="与你的 Agent 对话"/>{cancellable&&<button type="button" className="conversation-stop" aria-label="取消任务" disabled={cancelPending} onClick={()=>void cancel()}>{cancelPending?"正在取消…":"停止任务"}</button>}<button type="button" aria-label="发送消息" disabled={busy||!text.trim()} onClick={send}>{busy?'…':'↑'}</button></div><small>Enter 发送 · Shift + Enter 换行</small>{feedback&&<p className="drawer-feedback" role="status">{feedback}</p>}{error&&<p className="error" role="alert">{error}</p>}</div>
   </section>
  </>;
 }
