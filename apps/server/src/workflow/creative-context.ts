@@ -92,7 +92,6 @@ export async function prepareCreativeContext({ctx,project,job,cwd,onLog=()=>{}}:
  // a Skill expects project-relative paths; we keep tiny copies for compatibility.
  for(const file of [assetFinderPath,pageCapturePath])try{await writeChanged(contextPath(cwd,path.basename(file)),await readFile(file))}catch{}
  await writeChanged(contextPath(cwd,'asset-finder.json'),JSON.stringify({prefix:project.sourceFolder||''},null,2)).catch(()=>{});
- if(config.renderTarget==='nmt')try{const {materialCheckScript}=await import('../material/check-script.ts');await writeChanged(contextPath(cwd,'check-material-draft.mjs'),materialCheckScript)}catch{}
  const skillManifest:any[]=[];let hasSfxSource=false;
  for(const id of skillIds){
   const adapter=ctx.skills[id],manifest=typeof adapter.describe==='function'?await adapter.describe():null;
@@ -166,7 +165,6 @@ function contextResources(project:any,cwd:string,prepared:any){
   ...(project.revisions?.plan?.plan?['approved-plan.json']:[]),
   ...(project.revisions?.storyboard?.artifact||project.revisions?.keyframes?.artifact?['approved-storyboard.json']:[]),
   ...(project.assetSupplies?.length?['content-facts.json']:[]),
-  ...(prepared.config?.renderTarget==='nmt'?['check-material-draft.mjs']:[]),
   ...(prepared.hasSfxSource?['sfx-source.py']:[]),
   ...(project.template?.style&&prepared.styleContext?['style']:[]),
   ...(project.referenceSource&&prepared.reference?['reference']:[]),

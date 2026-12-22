@@ -19,10 +19,6 @@ export function aspectWarning(aspect:string|undefined,artifact:any):string|null{
  if(Math.abs(actual-expected)<=.01)return null;
  return `产物画幅 ${artifact.width}×${artifact.height} 与项目画面比例 ${aspect} 不一致（按 Skill 实际产物继续，仅提示）`;
 }
-// Kept for callers that only want a non-blocking check.
-export function assertAspect(aspect:string|undefined,artifact:any){
- return aspectWarning(aspect,artifact);
-}
 // CLI transcripts are incomplete, so missing read events cannot prove a Skill
 // file was not opened. Keep the existence check and report read evidence without
 // turning a best-effort observation into a workflow failure.
@@ -243,19 +239,6 @@ export function validateCreativePlan(plan){
  if(plan.script!==undefined&&(!plan.script||typeof plan.script!=='object'||Array.isArray(plan.script)))delete plan.script;
  if(plan.script!==undefined)validateScript(plan.script);
  return plan;
-}
-// What the plan promised versus what actually exists on disk. This runs when
-// planning finishes so PLAN_REVIEW never shows invented files as finished work.
-export function checkPlanAssetReality(plan,{assetIds,dirs=[]}:{assetIds:string[];dirs:string[]}){
- const existing=new Set(assetIds),problems:string[]=[];
- for(const scene of plan.scenes){
-  for(const asset of scene.assets||[]){
-   const onDisk=dirs.some(dir=>existsSync(path.join(dir,asset)));
-   if(!existing.has(asset)&&!onDisk)problems.push(`${scene.id} 引用的素材既不在素材清单也不在工作目录：${asset}`);
-   if(onDisk&&!existing.has(asset))problems.push(`${scene.id} 引用了工作目录中未经分析的素材：${asset}`);
-  }
- }
- return problems;
 }
 // The platform-facing storyboard. Only what renderers and review actually
 // need is enforced: valid canvas size, stable scene ids and a continuous

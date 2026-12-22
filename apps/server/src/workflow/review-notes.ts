@@ -7,8 +7,9 @@ import {resolveReviewMotionCard} from './motion-cards.ts';
 import {setState} from './transitions.ts';
 import {buildTimelineProject} from '../artifacts/timeline.ts';
 import {ensureNativePublicAssets} from './native-public.ts';
+import {injectedContextFiles} from '../artifacts/collector.ts';
 import {reviewAgentLabel,isRegisteredAgent,defaultReviewAgent} from './agent-view.ts';
-import {sourceDigestOf,revisionHashV2,CURRENT_HASH_VERSION} from './revision-hash.ts';
+import {sourceDigestOf,revisionHashV2,revisionHashInput,CURRENT_HASH_VERSION} from './revision-hash.ts';
 import {randomUUID} from 'node:crypto';
 
 // Review desk: annotations, version history, rollback, single-scene preview
@@ -287,7 +288,7 @@ export function rollbackReviewVersion(ctx:any, id:string,sceneId:string,versionI
 
 export function reviewMutableFiles(_ctx:any, cwd:string){
   const skip=new Set(['node_modules','.git','public','previews','output','workspace','player','.studio','.studio-render','review','.runtime','.studio-tmp','.studio-home']);
-  const injected=new Set(['asset-manifest.json','agent-transcript.log','approved-plan.json','approved-storyboard.json','creative-plan.json','creative-script.json','plan.json','motion-registry.json','asset-finder.mjs','.asset-finder.json','found-assets.json','page-capture.mjs','sfx-source.py','manifest.json','render-manifest.json']);
+  const injected=injectedContextFiles;
   const exts=new Set(['.ts','.tsx','.js','.jsx','.cjs','.mjs','.json','.md','.css','.html','.txt']);
   const files=new Map<string,string>();
   const walk=(relative:string)=>{
@@ -437,7 +438,7 @@ export async function setReviewVersion(ctx:any, id:string,sceneId:string,version
   const aspectNote=aspectWarning(project.aspect,artifact);
   if(aspectNote)artifact.reviewWarnings=[...new Set([...(artifact.reviewWarnings||[]),aspectNote])];
   assert(await collector.verify(manifest),'切换版本的源文件无法核验');
-  const hashInput={planDecision:project.revisions?.plan?.plan||null,script:project.script||null,sourceDigest:sourceDigestOf(manifest),previewDigest:null,skillIds:project.config?.creation?.skillIds||[],brief:project.brief||'',referenceHash:project.referenceBreakdown?.snapshotHash||null,mediaConfig:{fps:artifact.fps,width:artifact.width,height:artifact.height}};
+  const hashInput=revisionHashInput({project,planDecision:project.revisions?.plan?.plan||null,sourceDigest:sourceDigestOf(manifest),previewDigest:null,mediaConfig:{fps:artifact.fps,width:artifact.width,height:artifact.height}});
   const newRevision={...revision,artifactManifest:manifest,artifactAdapterId:config.artifact,artifact,jobId:randomUUID(),hashVersion:CURRENT_HASH_VERSION,hashInput,hash:revisionHashV2(hashInput),sourceDigest:hashInput.sourceDigest,previewDigest:null,livePreview:null,reviewVerified:false,previewStale:true,draft:{...(revision.draft||{}),preview:null,playerUrl:null,livePreview:null},reviewRepair:{...(revision.reviewRepair||{}),sceneId,selectedVersionId:versionId,selectedAt:new Date().toISOString()}};
   project.revisionHistory||=[];project.revisionHistory.push({stage,revision});
   project.revisions[stage]=newRevision;

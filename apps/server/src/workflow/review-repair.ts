@@ -9,7 +9,7 @@ import {assert,hash,aspectWarning} from '../../../../packages/shared/src/contrac
 import {setState} from './transitions.ts';
 import {sameOtherScenes} from './guards.ts';
 import {reviewAgentLabel,isRegisteredAgent,defaultReviewAgent} from './agent-view.ts';
-import {sourceDigestOf,previewDigestOf,revisionHashV2,CURRENT_HASH_VERSION} from './revision-hash.ts';
+import {sourceDigestOf,previewDigestOf,revisionHashV2,revisionHashInput,CURRENT_HASH_VERSION} from './revision-hash.ts';
 
 // Review repair: an Agent fixes one review note (per-scene or global), the
 // changed artifact is re-collected, integrity-checked against the approved
@@ -221,7 +221,7 @@ ${priorArtifact.nmt?'现有作品是 NMT：保留真实入口索引，按本轮�
   if(ctx.abort.signal.aborted)throw new Error('用户取消');
   const newJobId=job.id;
   const live=job.livePreview?.snapshotJobId===job.id&&previewMatchesManifest(job.livePreview,manifest)?job.livePreview:null;
-  const hashInput={planDecision:project.revisions?.plan?.plan||null,script:project.script||null,sourceDigest:sourceDigestOf(manifest),previewDigest:previewDigestOf(live),skillIds:project.config?.creation?.skillIds||[],brief:project.brief||'',referenceHash:project.referenceBreakdown?.snapshotHash||null,mediaConfig:{fps:artifact.fps,width:artifact.width,height:artifact.height}};
+  const hashInput=revisionHashInput({project,planDecision:project.revisions?.plan?.plan||null,sourceDigest:sourceDigestOf(manifest),previewDigest:previewDigestOf(live),mediaConfig:{fps:artifact.fps,width:artifact.width,height:artifact.height}});
   const newRevision={...revision,artifactManifest:manifest,artifactAdapterId:manifest.adapterId,artifact,cwd,quality,jobId:newJobId,hash:revisionHashV2(hashInput),hashVersion:CURRENT_HASH_VERSION,hashInput,sourceDigest:hashInput.sourceDigest,previewDigest:hashInput.previewDigest,createdAt:new Date().toISOString(),livePreview:live,reviewVerified:Boolean(live),previewStale:!live,reviewRepair:{noteId:note.id,sceneId:scene.id,versionId,clipFile:clipAvailable?clipRelative:null,affectedScenes,at:new Date().toISOString()}};
   // No copy of the previous film under the new version ID. Preserve its
   // historical revision; the current one must be verified before approval.

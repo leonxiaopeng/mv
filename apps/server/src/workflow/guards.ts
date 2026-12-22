@@ -1,5 +1,4 @@
 import {assert,hash} from '../../../../packages/shared/src/contracts.ts';
-export function isApproved(project:any,stage:string){const revision=project.revisions[stage];return Boolean(revision&&project.approvals.some(a=>a.stage===stage&&a.hash===revision.hash))}
 // A per-scene repair must not silently rewrite the other approved scenes. This
 // is an integrity guarantee for the approval itself, so it stays a hard check.
 export function sameOtherScenes(next:any,previous:any,targetId:string){assert(next.scenes.length===previous.scenes.length&&next.scenes.some((s:any)=>s.id===targetId),'逐镜返修不得新增或删除镜头；请返修方案');for(let i=0;i<next.scenes.length;i++){const before=previous.scenes[i],after=next.scenes[i];assert(before.id===after.id,'逐镜返修不得重排镜头；请返修方案');if(before.id!==targetId){const {startFrame:oldStart,...oldRest}=before,{startFrame:newStart,...newRest}=after;assert(hash(oldRest)===hash(newRest),'逐镜返修意外修改了其他镜头：'+before.id)}}}

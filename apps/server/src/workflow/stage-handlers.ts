@@ -4,7 +4,7 @@ import {fileHash} from '../artifacts/collector.ts';
 import {run} from '../agents/process.ts';
 import {assert,hash} from '../../../../packages/shared/src/contracts.ts';
 import {setState} from './transitions.ts';
-import {sourceDigestOf,previewDigestOf,revisionHashV2,CURRENT_HASH_VERSION} from './revision-hash.ts';
+import {sourceDigestOf,previewDigestOf,revisionHashV2,revisionHashInput,CURRENT_HASH_VERSION} from './revision-hash.ts';
 import {verifyCurrentReviewVideo,collectArtifact,ensureReviewable,saveWorkRevision} from './creative-stage.ts';
 import {publishFinalPreview} from '../artifacts/live-preview.ts';
 import {assertProductionGate} from './production.ts';
@@ -21,7 +21,7 @@ export async function runPreviewRefreshStage(ctx:any, project:any, job:any, proj
     if(job.soundChanged){
      manifest=await collector.collect(cwd,stage);manifest.adapterId=revision.artifactAdapterId;
      artifact={...revision.artifact,...manifest.storyboard,nmt:manifest.nmt??revision.artifact.nmt};
-     const {syncProjectSound}=await import('./material-ops.ts');await syncProjectSound({cwd,artifact});
+     const {syncMaterialSound}=await import('../material/sfx.ts');await syncMaterialSound({cwd,artifact}).catch(()=>{});
      manifest=await collector.collect(cwd,stage);manifest.adapterId=revision.artifactAdapterId;
     }
     assert(await collector.verify(manifest),'当前工程已变化，请重新收集作品并审核');
@@ -32,7 +32,7 @@ export async function runPreviewRefreshStage(ctx:any, project:any, job:any, proj
     if(ctx.abort.signal.aborted)throw new Error('用户取消');
     const video=await verifyCurrentReviewVideo(projectDir,job,ctx.abort.signal);
     if(stage==='production')await (await import('../artifacts/audio-mix.ts')).assertNmtReviewAudio(cwd,artifact,rendered,video);
-    const hashInput={planDecision:project.revisions?.plan?.plan||null,script:project.script||null,sourceDigest:sourceDigestOf(manifest),previewDigest:previewDigestOf(video),skillIds:project.config?.creation?.skillIds||[],brief:project.brief||'',referenceHash:project.referenceBreakdown?.snapshotHash||null,mediaConfig:{fps:artifact.fps,width:artifact.width,height:artifact.height}};
+    const hashInput=revisionHashInput({project,planDecision:project.revisions?.plan?.plan||null,sourceDigest:sourceDigestOf(manifest),previewDigest:previewDigestOf(video),mediaConfig:{fps:artifact.fps,width:artifact.width,height:artifact.height}});
     project.revisionHistory||=[];project.revisionHistory.push({stage,revision});
     project.revisions[stage]={...revision,artifactManifest:manifest,artifact,jobId:job.id,hashVersion:CURRENT_HASH_VERSION,hashInput,hash:revisionHashV2(hashInput),sourceDigest:hashInput.sourceDigest,previewDigest:hashInput.previewDigest,quality:{...(revision.quality||{}),currentReviewVideo:video},livePreview:null,reviewVerified:true,previewStale:false,previewRefreshedAt:new Date().toISOString(),draft:{...(revision.draft||{}),preview:video.path,livePreview:null,playerUrl:null}};
     if(stage==='plan'){
@@ -87,7 +87,7 @@ export async function runEditorPreviewStage(ctx:any, project:any, job:any, proje
     project.revisionHistory||=[];project.revisionHistory.push({stage:'production',revision:base});
     if(ctx.abort.signal.aborted)throw new Error('用户取消');
     const currentReviewVideo=await verifyCurrentReviewVideo(projectDir,job,ctx.abort.signal);
-    const hashInput={planDecision:project.revisions?.plan?.plan||null,script:project.script||null,sourceDigest:hash({editor:draft.snapshotHash,video:videoHash}),previewDigest:previewDigestOf(currentReviewVideo),skillIds:project.config?.creation?.skillIds||[],brief:project.brief||'',referenceHash:project.referenceBreakdown?.snapshotHash||null,mediaConfig:{fps:num/den,width:stream.width,height:stream.height,durationSeconds:currentReviewVideo.durationSeconds}};
+    const hashInput=revisionHashInput({project,planDecision:project.revisions?.plan?.plan||null,sourceDigest:hash({editor:draft.snapshotHash,video:videoHash}),previewDigest:previewDigestOf(currentReviewVideo),mediaConfig:{fps:num/den,width:stream.width,height:stream.height,durationSeconds:currentReviewVideo.durationSeconds}});
     project.revisions.production={...base,jobId:job.id,hashVersion:CURRENT_HASH_VERSION,hashInput,hash:revisionHashV2(hashInput),sourceDigest:hashInput.sourceDigest,previewDigest:hashInput.previewDigest,reviewVerified:true,previewStale:false,livePreview:null,quality:{...(base.quality||{}),currentReviewVideo},draft:{...(base.draft||{}),preview:currentReviewVideo.path,livePreview:null,playerUrl:null},editorPreview:true,editorFile,editorJsonHash:draft.snapshotHash,editorVideoHash:videoHash,createdAt:new Date().toISOString()};
     if(workbenchWarnings.length)project.revisions.production.artifact={...base.artifact,reviewWarnings:[...new Set([...(base.artifact.reviewWarnings||[]),...workbenchWarnings])]};
     delete project.editorDraft;

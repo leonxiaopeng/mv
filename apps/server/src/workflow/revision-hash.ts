@@ -36,6 +36,14 @@ export function previewDigestOf(preview:any){
  return hash({hashVersion:CURRENT_HASH_VERSION,kind:preview.kind||null,contentHash:preview.contentHash||null,durationSeconds:preview.durationSeconds??null,...(preview.snapshotDigest?{snapshotDigest:preview.snapshotDigest}:{})});
 }
 
+export function revisionHashInput({project,planDecision,sourceDigest,previewDigest=null,skillIds,mediaConfig=null}:any){
+ return {
+  planDecision:planDecision??null,script:project.script||null,sourceDigest:sourceDigest??null,previewDigest:previewDigest??null,
+  skillIds:skillIds??project.config?.creation?.skillIds??[],brief:project.brief||'',
+  referenceHash:project.referenceBreakdown?.snapshotHash||null,mediaConfig:mediaConfig??null,
+ };
+}
+
 export function revisionHashV2({planDecision,script,sourceDigest,previewDigest,skillIds,brief,referenceHash,mediaConfig}:any){
  return hash({hashVersion:CURRENT_HASH_VERSION,planDecision:planDecision??null,script:script??null,sourceDigest:sourceDigest??null,previewDigest:previewDigest??null,skillIds:skillIds||[],brief:brief??null,referenceHash:referenceHash??null,mediaConfig:mediaConfig??null});
 }

@@ -8,6 +8,7 @@ const excluded=new Set(['node_modules','.git','player','.studio-render','.studio
 // Paths the platform writes into every task directory; they are not the agent's
 // output and must not enter the artifact hash.
 const injected=new Set(['motion-registry.json','asset-manifest.json','keyframes','isolation.sb','agent-transcript.log','approved-plan.json','creative-plan.json','plan.json','approved-storyboard.json','creative-script.json','asset-finder.mjs','.asset-finder.json','found-assets.json','manifest.json','render-manifest.json','sound-tools.json','sound-library.json','library-index.json','check-material-draft.mjs','task.json','asset-finder.json','page-capture.mjs','sfx-source.py']);
+export const injectedContextFiles=injected;
 export async function fileHash(filename:string){const sum=createHash('sha256');for await(const chunk of createReadStream(filename))sum.update(chunk);return sum.digest('hex')}
 export async function safeFile(root:string,relative:string){assert(typeof relative==='string'&&relative.length&&!path.isAbsolute(relative),'产物路径必须为相对路径');const file=path.resolve(root,relative);assert(file.startsWith(path.resolve(root)+path.sep),'产物路径越界');const resolved=await realpath(file);assert(resolved.startsWith(await realpath(root)+path.sep),'产物符号链接越界');assert((await lstat(file)).isFile(),'产物必须是普通文件');return file}
 

@@ -68,11 +68,3 @@ export async function composeManifest({id,name,root,capabilities,resources,phase
   sourceUpdatedAt:newest?new Date(newest).toISOString():undefined,
  } as SkillManifest;
 }
-
-// Skill upgrades change behaviour; the platform records the manifest version
-// used for each project and asks for re-validation when the fingerprint moves.
-export function compareManifests(previous:SkillManifest|undefined,next:SkillManifest){
- if(!previous)return next;
- if(previous.fingerprint!==next.fingerprint){return {...next,upgradedFrom:previous.version,requiresRevalidation:true}}
- return {...next,requiresRevalidation:Boolean(previous.requiresRevalidation)}
-}

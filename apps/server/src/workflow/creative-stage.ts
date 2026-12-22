@@ -14,7 +14,7 @@ import {flowFor} from './flow.ts';
 import {assertProductionGate} from './production.ts';
 import {prepareCreativeContext,writeTaskContext,buildCreativePrompt,resolveAgent,effectiveCreationConfig} from './creative-context.ts';
 import {publishFinalPreview,watchCreativePreview,previewMatchesManifest} from '../artifacts/live-preview.ts';
-import {sourceDigestOf,previewDigestOf,revisionHashV2,CURRENT_HASH_VERSION,hashPlanRevision,approvalPlanDecision} from './revision-hash.ts';
+import {sourceDigestOf,previewDigestOf,revisionHashV2,revisionHashInput,CURRENT_HASH_VERSION,hashPlanRevision,approvalPlanDecision} from './revision-hash.ts';
 import {setState} from './transitions.ts';
 import {sceneContentHashes,changedMaterialScenes} from '../artifacts/nmt-cache.ts';
 
@@ -404,7 +404,7 @@ async function finalizeUnifiedAudioReview({ctx,project,cwd,projectDir,job,prepar
  if(!existsSync(previewOutput)||currentOutput!==previewOutput)await cp(currentOutput,previewOutput).catch(()=>{});
  if(!existsSync(previewOutput))throw new Error('当前成片预览文件不存在，无法记录音频校准版本');
  const qa=await runMaterialQa({cwd,artifact,previewFile:existsSync(previewOutput)?previewOutput:currentOutput});
- const hashInput={planDecision:project.revisions?.plan?.plan?planDecision(project.revisions.plan.plan):null,script:project.script||null,sourceDigest:sourceDigestOf(manifest),skillIds:prepared.skillIds||[],brief:project.brief||'',referenceHash:project.referenceBreakdown?.snapshotHash||null,mediaConfig:{audioReviewJob:job.id,mixSha256:currentMix?.sha256||null}};
+ const hashInput=revisionHashInput({project,planDecision:project.revisions?.plan?.plan?planDecision(project.revisions.plan.plan):null,sourceDigest:sourceDigestOf(manifest),previewDigest:null,skillIds:prepared.skillIds||[],mediaConfig:{audioReviewJob:job.id,mixSha256:currentMix?.sha256||null}});
  const prior=project.revisions.production;
  project.revisionHistory||=[];project.revisionHistory.push({stage:'production',revision:prior});
  const soundIndex=await readSfxIndex(cwd);
@@ -552,7 +552,7 @@ export async function saveWorkRevision({ctx,project,cwd,projectDir,job,stage,art
   else throw new Error('网页演示尚未通过当前实际工程的同源指纹核验');
  }
  const previewDigest=previewDigestOf(quality.currentReviewVideo||live);
- const hashInput={planDecision:project.revisions?.plan?.plan?planDecision(project.revisions.plan.plan):null,script:project.script||null,sourceDigest,previewDigest,skillIds:prepared.skillIds||[],brief:project.brief||'',referenceHash:project.referenceBreakdown?.snapshotHash||null,mediaConfig:md};
+ const hashInput=revisionHashInput({project,planDecision:project.revisions?.plan?.plan?planDecision(project.revisions.plan.plan):null,sourceDigest,previewDigest,skillIds:prepared.skillIds||[],mediaConfig:md});
  const revision:any={
   artifactManifest:manifest,artifactAdapterId:prepared.config.artifact,artifact,cwd,jobId:job.id,
   hash:revisionHashV2(hashInput),hashVersion:CURRENT_HASH_VERSION,hashInput,
@@ -881,7 +881,7 @@ export async function ensureReviewable({ctx,cwd,projectDir,job,stage,artifactInf
 
 async function saveLegacyKeyframesRevision({ctx,project,cwd,projectDir,job,artifactInfo,prepared,onLog}:any){
  const {manifest,artifact}=artifactInfo;
- const hashInput={planDecision:project.revisions?.plan?.plan?planDecision(project.revisions.plan.plan):null,script:project.script||null,sourceDigest:sourceDigestOf(manifest),skillIds:prepared.skillIds||[],brief:project.brief||'',referenceHash:project.referenceBreakdown?.snapshotHash||null};
+ const hashInput=revisionHashInput({project,planDecision:project.revisions?.plan?.plan?planDecision(project.revisions.plan.plan):null,sourceDigest:sourceDigestOf(manifest),skillIds:prepared.skillIds||[]});
  const prior=project.revisions?.keyframes;
  if(prior){project.revisionHistory||=[];project.revisionHistory.push({stage:'keyframes',revision:prior})}
  project.revisions.keyframes={artifactManifest:manifest,artifactAdapterId:prepared.config.artifact,artifact,cwd,jobId:job.id,hash:revisionHashV2({...hashInput,mediaConfig:null}),hashVersion:CURRENT_HASH_VERSION,hashInput,sourceDigest:hashInput.sourceDigest,provenance:{agentId:prepared.config.agent,skillId:prepared.skillIds[0]||'platform'},createdAt:new Date().toISOString()};

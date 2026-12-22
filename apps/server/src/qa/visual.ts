@@ -1,4 +1,4 @@
-import {mkdir, rm} from 'node:fs/promises';
+import {mkdir} from 'node:fs/promises';
 import path from 'node:path';
 import {run} from '../agents/process.ts';
 
@@ -35,4 +35,3 @@ export async function runVisualQa(file:string,artifact:any,outputDir:string):Pro
  for(let index=1;index<hashes.length;index++)if(hashes[index]&&hashes[index]===hashes[index-1]){duplicateSceneCount++;warnings.push(`镜头 ${scenes[index-1]?.id} 与 ${scenes[index]?.id} 抽样画面完全相同`)}
  return {ok:warnings.length===0,warnings:[...new Set(warnings)],frames,blackFrameCount,frozenSceneCount,duplicateSceneCount,durationSeconds,hasAudio,meanVolumeDb,aspectRatio};
 }
-export async function cleanupVisualQa(outputDir:string){await rm(outputDir,{recursive:true,force:true})}

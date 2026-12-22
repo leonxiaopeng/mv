@@ -41,10 +41,3 @@ export async function extractMix(cwd:string,sourceOutput:string){
  await writeFile(path.join(cwd,'audio','mix-manifest.json'),JSON.stringify(mixManifest,null,2));
  return mixManifest;
 }
-
-/** Shared sound helper used by audio calibration and save paths. */
-export async function syncProjectSound({cwd,artifact,changedSceneIds}:{cwd:string;artifact:any;changedSceneIds?:string[]}){
- const {syncMaterialSound}=await import('../material/sfx.ts');
- try{return await syncMaterialSound({cwd,artifact,changedSceneIds})}
- catch(error:any){return {events:[],warnings:[`声音同步失败：${error.message}`]}}
-}
