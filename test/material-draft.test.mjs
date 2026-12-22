@@ -170,10 +170,12 @@ test('素材创作可选整片风格库：风格快照写入项目，STYLE.md �
  const x=store.get(p.id);
  assert.equal(x.status,'PLAN_REVIEW',x.error);
  const planCall=calls.find(call=>call.task.stage==='plan');
- assert.match(planCall.prompt,/整片风格参考 · 风格库/);
- assert.match(planCall.prompt,/纸片立体书 · Paper Pop-up Book/);
- assert.match(planCall.prompt,/skills_producer\/context\/style\/STYLE\.md/);
- assert.match(planCall.prompt,/skills_producer\/context\/style\/poster\.jpg/);
+ const context=JSON.parse(await readFile(path.join(planCall.cwd,'skills_producer/context/task.json'),'utf8'));
+ assert.match(context.styleGuidance,/整片风格参考 · 风格库/);
+ assert.match(context.styleGuidance,/纸片立体书 · Paper Pop-up Book/);
+ assert.match(context.styleGuidance,/skills_producer\/context\/style\/STYLE\.md/);
+ assert.match(context.styleGuidance,/skills_producer\/context\/style\/poster\.jpg/);
+ assert.doesNotMatch(planCall.prompt,/纸片立体书/);
  assert.equal(await readFile(path.join(planCall.cwd,'skills_producer','context','style','STYLE.md'),'utf8'),'# Paper Pop-up Book\n风格规则正文');
  assert.equal(await readFile(path.join(planCall.cwd,'skills_producer','context','style','poster.jpg'),'utf8'),'jpg');
  assert.equal(x.template.styleLibrary,'lemo-opuscar');

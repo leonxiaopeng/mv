@@ -115,8 +115,8 @@ test('拆片复刻：创建时冻结参考，规划阶段注入只读参考与�
  assert.ok(calls.length,`规划任务未执行：${diag.status} ${diag.error} ${JSON.stringify(store.jobs(p.id).map(job=>[job.stage,job.status,job.error]))}`);
  const planCall=calls.find(call=>call.task.stage==='plan');
  assert.equal(planCall.task.referenceBreakdown.title,'多 agent 协作（video-001）');
- assert.match(planCall.prompt,/拆片复刻 · 只读参考/);
- assert.match(planCall.prompt,/拆片逐镜摘要/);
+ assert.match(planCall.task.referencePolicy,/拆片复刻 · 只读参考/);
+ assert.match(planCall.task.referencePolicy,/拆片逐镜摘要/);
  const contextScenes=JSON.parse(await readFile(path.join(cwd,'skills_producer/context/reference-breakdown/镜头表.json'),'utf8'));
  assert.equal(contextScenes.length,4);
  const x=store.get(p.id);
@@ -219,7 +219,8 @@ test('素材创作：无拆片也能进入方案审核，并准备声音工具',
  assert.equal(current.referenceBreakdown,null);
  assert.match(calls[0].prompt,/没有参考材料/);
  assert.match(calls[0].prompt,/creative-script\.json/);
- assert.match(calls[0].prompt,/sound-tools\.json/);
+ const task=JSON.parse(await readFile(path.join(calls[0].cwd,'skills_producer/context/task.json'),'utf8'));
+ assert.ok(task.resourcePaths.some(file=>file.endsWith('sound-tools.json')));
  assert.doesNotMatch(calls[0].prompt,/【拆片复刻 · 只读参考】/);
  const resources=JSON.parse(await readFile(path.join(calls[0].cwd,'skills_producer/context/sound-tools.json'),'utf8'));
  assert.deepEqual(resources.tools.map(tool=>tool.role),['physical','motion','review']);

@@ -30,7 +30,8 @@ test('素材创作不需要任何 Skill：能力检查只看平台工具，任�
  const generic=await build({stage:'production',intent:'production',renderTarget:null});
  assert.doesNotMatch(generic,/渲染目标为 NMT HTML/);
  const update=await build({stage:'conversation',intent:'revision',sceneId:'s2',feedback:[{sceneId:'s2',text:'第二镜换个颜色'}]});
- assert.match(update,/第二镜换个颜色/);
+ assert.match(update,/本次重点镜头：s2/);
+ assert.doesNotMatch(update,/第二镜换个颜色/);
  assert.match(await build({stage:'conversation',intent:'revision'},true),/继续当前项目会话/);
 });
 

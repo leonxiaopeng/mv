@@ -76,7 +76,7 @@ test('方案阶段脚本段落修改：统一执行只改受影响镜头，实�
  const updateCall=calls.find(call=>['revision','conversation'].includes(call.task.intent));
  assert.ok(updateCall,'统一创作 Agent 未执行');
  assert.equal(updateCall.task.scriptParagraph.sceneId,'s1');
- assert.match(updateCall.prompt,/第一镜换个绿色/);
+ assert.match(updateCall.task.targetInstruction,/第一镜换个绿色/);
  assert.match(updateCall.prompt,/单段修改任务/);
  assert.equal(renderCalls.length,0,'探索性网页候选不需要生成 MP4');
  assert.deepEqual(sceneChanges(before,x),['s1']);
@@ -105,7 +105,7 @@ test('审核意见与已批准后的方案修改：统一执行保留未修改�
  assert.equal(x.approvals.some(entry=>entry.stage==='plan'&&entry.hash===x.revisions.plan.hash),false);
  assert.deepEqual(sceneChanges(before,x),['s2']);
  const updateCall=calls.find(call=>['revision','conversation'].includes(call.task.intent));
- assert.match(updateCall.prompt,/第二镜换成紫色/);
+ assert.match(updateCall.task.feedback[0].text,/第二镜换成紫色/);
  assert.equal(x.revisions.plan.plan.style.direction,'冷色调');
  assert.ok(x.feedback.find(item=>item.text.includes('冷色调'))?.appliedAt);
  // revise 在方案审稿阶段也路由到 draft-update，而不是整片重跑

@@ -1,7 +1,7 @@
 import {writePreviewVideo} from './fixtures/real-preview.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,mkdir,writeFile,rm} from 'node:fs/promises';
+import {mkdtemp,mkdir,writeFile,readFile,rm} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {Store} from '../apps/server/src/database/store.ts';
@@ -144,4 +144,26 @@ test('普通续作按任务边界接续，与历史 token 数无关',async t=>{
  assert.equal(next.sessionId,undefined);
  assert.match(next.prompt,/Skill 入口/);
  assert.equal(store.get(p.id).revisions.plan.hash,x.revisions.plan.hash);
+});
+
+test('模型任务文件只提供一份本轮要求，完整用户消息不被摘要截断',async t=>{
+ const {writeTaskContext,buildCreativePrompt}=await import('../apps/server/src/workflow/creative-context.ts');
+ const {w,store,p}=await setup(t);
+ const cwd=w.projectDirFor(p);
+ await mkdir(path.join(cwd,'skills_producer/context'),{recursive:true});
+ const instruction='本轮只改第二镜。'+'保留完整要求。'.repeat(120);
+ store.message({id:'context-user',projectId:p.id,role:'user',text:instruction,createdAt:new Date().toISOString()});
+ const prepared={config:{agent:'replacement',artifact:'indexed'},skillIds:[],skillManifest:[]};
+ const job={id:'context-job',stage:'conversation'};
+ const {task,contextFile}=await writeTaskContext({ctx:w,project:store.get(p.id),job,cwd,prepared,intent:'conversation'});
+ const persisted=JSON.parse(await readFile(path.join(cwd,contextFile),'utf8'));
+ assert.equal(persisted.latestUserMessage,instruction);
+ assert.equal(persisted.conversation,undefined);
+ assert.equal(persisted.answeredInteractions,undefined);
+ assert.equal(persisted.assetManifest,undefined);
+ assert.equal(persisted.assets,undefined);
+ assert.ok(persisted.assetManifestFile.endsWith('asset-manifest.json'));
+ const prompt=await buildCreativePrompt({ctx:w,project:p,job,cwd,prepared,task,contextFile});
+ assert.match(prompt,/任务上下文/);
+ assert.equal(prompt.includes(instruction),false);
 });

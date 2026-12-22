@@ -61,15 +61,8 @@ export async function runWorkbenchApply(ctx:any, project:any,job:any,projectDir:
   if(!project.revisions.storyboard&&!project.revisions.keyframes)await writeFile(contextPath(cwd,'approved-storyboard.json'),JSON.stringify(base.artifact,null,2));
   const agentLabel=reviewAgentLabel(agentId);
   onLog(`\n[工作台修改] 交给 ${agentLabel} 把动效工作台的修改应用到工程源码…\n`);
-  const prompt=`你在把动效工作台里的手动修改应用回工程源码。工作目录 skills_producer/context/workbench-changes.json 是本轮修改的摘要（changes：用户相对成片清单改了哪些 clip 的时间/时长/属性/增删），同文件的 project 是工作台保存的完整时间线工程；skills_producer/context/approved-storyboard.json 是已批准的整片结构。
-## 要求
-1. 只按 workbench-changes.json 里的修改改动原生 Remotion 工程源码（组件 props 默认值/文案、Main 或镜头表里的时间与时长、顺序、增删的镜头/叠加层、主题配色、音效/BGM 的钉帧与音量等）。没有变化的镜头与内容保持原样；不要重新设计或调整镜头结构。
-2. 如果修改涉及项目里由组件默认值或常量驱动的参数，改对应源码里的那个值（或传入的 props），不要只改 workbench.ts 清单。
-3. 工作台里被删除/隐藏的 clip 要从成片里移除或设为不可见；新增的 clip 按工作台的卡片 id 与 props 用工程已有组件实现。
-4. 保留 storyboard.json 的镜头 id、时间轴与已批准结构（时长变化时同步更新对应镜头的 durationFrames/startFrame）；输出仍是可渲染的整片工程与 studio-artifacts.json。
-5. 禁止修改平台控制代码、数据库、审批记录；禁止写工作目录之外的文件；不要运行最终导出，平台会统一收集产物并渲染预览交给用户重新审核。
-画面事件或声音时序变化后，重新生成 cue 并运行已注册声音检查，未运行或失败如实报告。
-最后只回复一两句中文：改了什么（文件与数值），哪些修改做不到以及原因。`;
+  const prompt='按 skills_producer/context/workbench-changes.json 中的差异，把工作台修改应用回工程源码。该文件同时提供工作台时间线；已批准结构见 approved-storyboard.json。'
+   +'只修改用户调整的片段、参数、时序和增删项，同步作品清单与音效 cue。保持其他内容，交付可渲染工程供平台重新预览。说明实际修改和未完成项。';
   const outcome=await executeCreativeRevision({ctx,project,job,cwd,projectDir,onLog,workbench:{editorId:draft.editorId,sourceHash:draft.sourceHash,changes},extraPrompt:prompt});
   if(ctx.abort.signal.aborted)throw new Error('用户取消');
   if(outcome?.interaction){ctx.pauseForInteraction(project,job,outcome.interaction,outcome.sessionId);return}

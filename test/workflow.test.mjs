@@ -282,7 +282,7 @@ test('重试沿用失败任务的工作目录和阶段',async t=>{
   attempts++;
   if(attempts===1){await writeFile(path.join(ctx.cwd,'draft.txt'),'已完成的草稿');throw Error('规划中断')}
   assert.equal(await readFile(path.join(ctx.cwd,'draft.txt'),'utf8'),'已完成的草稿');
-  assert.match(ctx.prompt,/规划中断/);
+  assert.match(task.resumeError,/规划中断/);
   await writeFile(path.join(ctx.cwd,'creative-plan.json'),JSON.stringify(plan()));
   return {workDir:ctx.cwd};
  };
@@ -352,7 +352,7 @@ test('运行中用户消息排队并在当前任务结束后交给 Agent',async 
  let chatSeen=false;
  agent.execute=async(task,ctx)=>{
   if(task.stage==='plan'){await writeFile(path.join(ctx.cwd,'creative-plan.json'),JSON.stringify(plan()));entered();await gate;return {workDir:ctx.cwd}}
-  if(task.stage==='conversation'){chatSeen=ctx.prompt.includes('改成蓝色');return {workDir:ctx.cwd,summary:'已记录风格要求'}}
+  if(task.stage==='conversation'){chatSeen=task.latestUserMessage.includes('改成蓝色');return {workDir:ctx.cwd,summary:'已记录风格要求'}}
   return {workDir:ctx.cwd};
  };
  w.start(p.id);const running=w.tick();await started;

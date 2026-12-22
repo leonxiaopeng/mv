@@ -34,9 +34,8 @@ test('规划前澄清与方案生成同一轮：有问题先暂停弹窗，多�
    assert.ok(task.conversation.some(message=>message.role==='user'&&message.text==='图文混排'));
    assert.equal(task.answeredInteractions[0].question,'请选择画面路线');
    assert.deepEqual(task.answeredInteractions[0].answerLabels,['图文混排']);
-   assert.match(prompt,/已由用户回答的问题/);
-   assert.match(prompt,/按用户授权结合当前素材与 Skill 规则自行推进/);
-   assert.match(prompt,/图文混排/);
+   assert.match(prompt,/任务上下文/);
+   assert.doesNotMatch(prompt,/图文混排/);
    if(round===2){
     assert.equal(task.answeredInteractions.length,1);
     return {workDir:cwd,interaction:{type:'question',interactionId:'route',question:'有没有指定主色？'}};

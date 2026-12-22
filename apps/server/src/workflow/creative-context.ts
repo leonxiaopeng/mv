@@ -126,12 +126,14 @@ export async function writeTaskContext({ctx,project,job,cwd,prepared,extra={},in
  const skillManifest=prepared.skillManifest||[];
  const board=project.revisions?.storyboard?.artifact||project.revisions?.keyframes?.artifact||null;
  const resumable=Boolean(job.sessionId);
- const messages=resumable?[]:compactMessages(ctx.store.messages(project.id),4,600);
+ const history=ctx.store.messages(project.id);
+ const messages=resumable?[]:compactMessages(history,4,600);
  const answered=ctx.store.interactions(project.id).filter((item:any)=>item.status==='answered'&&(!resumable||item.interactionId===job.interactionAnswer?.interactionId)).map((item:any)=>({stage:item.stage,type:item.type,question:item.question,options:item.options||[],questions:item.questions||null,answer:item.answer,answerLabels:interactionAnswerLabels(item,item.answer)})).slice(-8);
  const completionFeedback=job.feedbackItem?[job.feedbackItem]:Array.isArray(job.feedback)&&job.feedback.length?job.feedback:[];
  const task:any={
   id:job.id,stage:extra.stage||job.stage,intent,projectId:project.id,projectTitle:project.title,
-  currentWork:{stage:project.agentSession?.stage||null,summary:resumable?undefined:compactMessages(ctx.store.messages(project.id).filter((message:any)=>message.role==='assistant'),1,1600),entry:project.revisions?.production?.artifactManifest?.entry||project.revisions?.plan?.artifactManifest?.entry||null},
+  currentWork:{stage:project.agentSession?.stage||null,summary:resumable?undefined:compactMessages(history.filter((message:any)=>['agent','assistant'].includes(message.role)),1,1600),entry:project.revisions?.production?.artifactManifest?.entry||project.revisions?.plan?.artifactManifest?.entry||null},
+  latestUserMessage:intent==='conversation'?history.filter((message:any)=>message.role==='user').at(-1)?.text:null,
   brief:project.brief,aspect:project.aspect,preset:project.preset||null,creationMode:project.creationMode||null,
   model:config.model,effort:config.effort||null,agent:config.agent,
   skillIds,skillManifest,
@@ -141,6 +143,8 @@ export async function writeTaskContext({ctx,project,job,cwd,prepared,extra={},in
   template:project.template||null,renderTarget:config.renderTarget||project.template?.renderTarget||null,
   sourceFolder:project.sourceFolder||null,
   referenceSource:project.referenceSource||null,
+  referencePolicy:hasReferenceBreakdown(project.referenceBreakdown)?referenceBreakdownNote(project.referenceBreakdown):project.referenceSource?materialReferenceNote(project):'没有参考材料',
+  styleGuidance:styleLibraryNote(project.template?.style?{...project.template.style,..._stylePromptMeta(project.template.style,prepared.styleContext)}:null),
   referenceBreakdown:hasReferenceBreakdown(project.referenceBreakdown)?project.referenceBreakdown.meta:null,
   approvedPlan:project.revisions?.plan?.plan||null,
   script:project.script||null,
@@ -155,16 +159,16 @@ export async function writeTaskContext({ctx,project,job,cwd,prepared,extra={},in
   targetSceneId:job.targetSceneId||null,
   interactionAnswer:job.interactionAnswer||extra.interactionAnswer||null,
   sessionId:job.sessionId||null,
+  resumeError:job.resumeError||null,
   libraryRoot:ctx.library?.root||null,
   mixManifest:job.mixManifest||null,
   reviewNote:extra.note||null, note:extra.note||null,
   workbench:extra.workbench||null,
  };
  const contextFile='skills_producer/context/task.json';
- await writeFile(contextPath(cwd,'task.json'),JSON.stringify({...task,assets:resumable||job.sceneId?undefined:task.assets,assetManifest:undefined,assetManifestFile:'skills_producer/context/asset-manifest.json',resourcePaths:contextResources(project,cwd,prepared),approvedStoryboard:undefined,script:undefined,approvedPlan:project.revisions?.plan?.plan?contextRelPlan():null,approvedStoryboardFile:board?'skills_producer/context/approved-storyboard.json':null,scriptFile:project.script?'creative-script.json':null,contextFile},null,2));
+ await writeFile(contextPath(cwd,'task.json'),JSON.stringify({...task,assets:undefined,conversation:undefined,answeredInteractions:undefined,note:undefined,assetManifest:undefined,assetManifestFile:'skills_producer/context/asset-manifest.json',resourcePaths:contextResources(project,cwd,prepared),approvedStoryboard:undefined,script:undefined,approvedPlan:project.revisions?.plan?.plan?'skills_producer/context/approved-plan.json':null,approvedStoryboardFile:board?'skills_producer/context/approved-storyboard.json':null,scriptFile:project.script?'creative-script.json':null,contextFile},null,2));
  return {task,contextFile};
 }
-const contextRelPlan=()=> 'skills_producer/context/approved-plan.json';
 
 function contextResources(project:any,cwd:string,prepared:any){
  const files=['user-decisions.json','asset-manifest.json','motion-registry.json','sound-tools.json','asset-finder.mjs','page-capture.mjs',
@@ -178,87 +182,45 @@ function contextResources(project:any,cwd:string,prepared:any){
  return ['public/assets/',...files.filter(name=>existsSync(contextPath(cwd,name))).map(name=>'skills_producer/context/'+name),...(prepared.libraryIndex?[prepared.libraryIndex]:[])];
 }
 
-export async function buildCreativePrompt({ctx,project,job,cwd,prepared,task,contextFile,resumable=false}:{ctx:any;project:any;job:any;cwd:string;prepared:any;task:any;contextFile:string;resumable?:boolean;extra?:any}){
- const {primarySkill,styleContext,secondarySkills}=prepared;
- const skillManifest=task.skillManifest?.[0];
- let skillRoot=skillManifest?.root||null;
- if(!skillRoot&&primarySkill){
-  if(typeof primarySkill.locate==='function'){try{skillRoot=await primarySkill.locate()}catch{}}
-  else if(typeof primarySkill.root==='string')skillRoot=primarySkill.root;
-  if(!skillRoot&&typeof primarySkill.readDirs==='function'){try{skillRoot=(await primarySkill.readDirs())[0]||null}catch{}}
- }
- const skillEntry=primarySkill&&skillRoot?path.join(skillRoot,'SKILL.md'):null;
- const hasSkill=Boolean(primarySkill);
- const target=task.renderTarget||null;
- const available=contextResources(project,cwd,prepared);
- if(prepared.caseReferences?.length)available.push('task.json 的 selectedCases（仅用户选定的已核验参考案例）');
- if(project.script)available.push('creative-script.json（现有脚本）');
- let referenceNote='没有参考材料；直接使用用户素材与需求创作。';
- if(project.referenceSource||project.referenceBreakdown){
-  referenceNote=(hasReferenceBreakdown(project.referenceBreakdown)?referenceBreakdownNote(project.referenceBreakdown):materialReferenceNote(project)).trim()||'参考材料只供研究，原片画面、文字与声音不进入成片。';
- }
- const styleMeta=project.template?.style?{...project.template.style,..._stylePromptMeta(project.template.style,styleContext)}:null;
- const styleNote=styleLibraryNote(styleMeta);
- const feedback=Array.isArray(task.feedback)&&task.feedback.length?`\n本轮修改请求：\n${task.feedback.map((entry:any)=>`- ${entry.sceneId?`镜头 ${entry.sceneId}：`:''}${entry.text||''}${entry.visualNotes?`（${entry.visualNotes}）`:entry.notes?`（${entry.notes}）`:''}`).join('\n')}`:'';
+export async function buildCreativePrompt({project,job,prepared,task,contextFile,resumable=false}:{ctx:any;project:any;job:any;cwd:string;prepared:any;task:any;contextFile:string;resumable?:boolean;extra?:any}){
  const intent=task.intent||(task.sceneId||task.repairOnly?'revision':['draft-update','plan-update','review-repair','editor-apply'].includes(task.stage)?'revision':task.stage==='keyframes'?'production':task.stage||'create');
- const latestUserMessage=(ctx.store?.messages?.(project.id)||[]).filter((message:any)=>message.role==='user').at(-1)?.text||'';
- const latestUserNote=intent==='conversation'&&latestUserMessage?`\n最新用户消息：${latestUserMessage}`:'';
- const answered=Array.isArray(task.answeredInteractions)&&task.answeredInteractions.length?`\n已由用户回答的问题：${JSON.stringify(task.answeredInteractions.map(({question,answer,answerLabels}:any)=>({question,answer,answerLabels})))}。按用户授权结合当前素材与 Skill 规则自行推进。`:'';
- const recordedNote=project.script&&hasRecordedNarration(project,project.script)?'\n已有录音或字幕的真实口播内容及时间来自原素材，由平台锁定保留。':'';
- const scopeLine=intent==='plan'||intent==='create'
-  ? '当前授权：理解素材与需求，提交可审核的创作方案，说明内容、预计时长和待确认决定。仅当用户要求或实际确认需要时制作短样片，并标明它覆盖的片段与整片尚待完成的内容。完整视频制作在方案获批后进行。'
-  : intent==='production'
-   ? task.stage==='keyframes'?'当前授权：按已批准范围完成当前历史关键帧确认，不进入后续未授权制作。':'当前授权：从现有工程继续，按已批准方案补齐尚未完成的内容；已有完整作品时仅核验并复用，交付可播放的完整预览供用户审核成片；未获成片批准前不执行高清导出。'
-   : intent==='storyboard'?'当前授权：按已批准范围完成分镜或首镜样片供审核，不进入未获授权的整片制作。'
-   : intent==='revision'
-    ? '当前授权：只处理本轮用户反馈涉及的修改；保存并保持其他已确认内容不变，完成后交付新的可播放版本供用户复核。'
-    : intent==='conversation'
-     ? '当前授权：按用户最新消息协作修改当前作品或讨论；普通对话不要求重新制作，涉及作品修改时交付新版本供复核。'
-     : intent==='audio-review'
-      ? '当前授权：成片后的可选音频校准。平台已从当前成片抽出实际混音（task.json 的 mixManifest）；使用可用声音工具检查并修正，必要时更新声音或画面，平台会重新合成并再次提供混音。'
-      : '当前授权：按用户要求继续创作。';
- const sceneNote=task.sceneId?`本次重点镜头：${task.sceneId}。${task.reviewNote?.scope==='global'?'按用户授权处理同类问题。':'保持其他镜头不变。'}\n`:'';
- const tp=task.targetParagraph||task.scriptParagraph;
- const scriptEdit=tp?`\n【单段修改任务】用户要求只修改创作脚本 ${tp.label||('段落 '+(Number(tp.index)+1))}：${task.targetInstruction||tp.instruction||''}。平台只会采纳 paragraphs[${Number(tp.index)}] 这一段的改动；真实口播原文及时间来自原素材。\n`:'';
- const workbenchNote=task.workbench?`工作台修改摘要：skills_producer/context/workbench-changes.json；按用户手动修改应用回工程源码，不重新设计结构。\n`:'';
- const reviewNote=task.reviewNote?`审片意见 ${task.reviewNote.id}（镜头 ${task.reviewNote.sceneId}）：${task.reviewNote.text||'用户圈注'}。${task.reviewNote.scope==='global'?'其他镜头同类问题一并修改，保持镜头数量、顺序与时长。':'只改该镜头，其他镜头保持原样。'} 附图：${(task.reviewNote.images||[]).join('、')||'无'}。\n`:'';
- const targetLines:string[]=[];
- targetLines.push('可用资源（按真实路径引用）：\n- '+available.filter(Boolean).join('\n- '));
- targetLines.push('作品登记方式（可选，能自动识别时无需额外文件）：如平台需要明确入口或引擎参数，可写 studio-artifacts.json 指向真实入口；没有分镜/脚本/计划等辅助文件也可以交付可播放作品。');
- if(target==='nmt')targetLines.push('当前渲染目标为 NMT HTML：提供确定性的 HTML 入口（window.ready Promise、window.renderAt(t 秒)，依赖在入口/依赖链中真实存在且使用工程内相对路径）；普通实时 HTML 可直接浏览器播放。渲染器每帧截图一次，不依赖外部链接。');
- if(target==='native')targetLines.push('当前渲染目标为原生 Remotion 工程：提供真实 composition 入口与可构建工程；预览可复用已有 MP4。');
- if(target==='timeline')targetLines.push('当前渲染目标为时间线工程：登记真实时间线及实际媒体依赖。');
- if(target==='comp')targetLines.push('当前渲染目标为单文件 HTML 合成：提供 comp 入口（window.__seek 或原生 render.py 协议）与音轨；原生脚本断言与采样由平台按需执行。');
- targetLines.push('平台阶段边界：只在当前项目工作目录写入；平台控制代码、数据库、审批记录和工具安装目录只读。平台登记实际可播放作品，审批由用户完成；不强制固定产物格式。');
- const toolsNote='验证当前视频的画面、声音、时长和播放效果；平台仓库的构建、测试和开发排障不属于视频制作任务。共享运行时通过 STUDIO_RUNTIME_MODULES / NODE_PATH 提供，浏览器通过 CHROME_PATH 提供。未执行的检查如实记录为未检查。';
- const resumeErrorNote=job.resumeFromJobId&&job.resumeError?`上次任务错误：${job.resumeError}。已有文件保留，请从当前文件和进度继续。`:'';
- const baseParts=[
-  scopeLine,latestUserNote,resumeErrorNote,answered,recordedNote,
-  `用户需求：${project.brief}`,
-  `参考材料：${referenceNote}`,
-  styleNote,
-  sceneNote+scriptEdit+workbenchNote+reviewNote+feedback,
-  targetLines.join('\n'),
-  toolsNote,
+ const scopes:Record<string,string>={
+  plan:'提交可审核的创作方案，说明内容、预计时长和待确认决定。仅当用户要求或确认需要时制作短样片，标明覆盖片段和待完成内容。完整视频制作在方案获批后进行。',
+  create:'提交可审核的创作方案，完整视频制作在方案获批后进行。',
+  production:'从现有工程继续，按已批准方案补齐尚未完成的内容；已有完整作品时核验并复用，交付完整预览供审核。未获成片批准前不执行高清导出。',
+  keyframes:'按已批准范围完成历史关键帧确认，不进入后续制作。',
+  storyboard:'按已批准范围完成分镜或首镜样片供审核。',
+  revision:'只处理本轮修改要求，保持其他已确认内容不变，交付新版本供复核。',
+  conversation:'按最新用户消息协作；普通对话不要求重新制作，涉及作品修改时交付新版本供复核。',
+  'audio-review':'音频校准：检查任务中的实际混音，按需修正声音或画面，由平台重新合成供审核。',
+ };
+ const targets:Record<string,string>={
+  nmt:'NMT HTML 使用 window.ready Promise 和 window.renderAt(t 秒)，入口及依赖使用工程内相对路径。',
+  native:'原生 Remotion 工程提供可构建的真实 composition 入口。',
+  timeline:'时间线工程登记实际时间线和媒体依赖。',
+  comp:'HTML 合成提供 comp 入口（window.__seek 或原生 render.py）及音轨。',
+ };
+ const skills=task.skillManifest||prepared.skillManifest||[];
+ const skillEntries=skills.filter((skill:any)=>skill.root).map((skill:any)=>path.join(skill.root,'SKILL.md'));
+ const paragraph=task.targetParagraph||task.scriptParagraph;
+ const intro=resumable
+  ? '继续当前项目会话，沿用已读规范和已确认决定，只处理本轮新增要求。'
+  : skillEntries.length
+   ? 'Skill 入口：'+skillEntries.join('、')+'。按所选 Skill 的原生方法、工具、目录与验收规则推进。'
+   : '按用户需求自主选择创作方法。';
+ return [
+  intro,
+  '当前授权：'+(scopes[task.stage==='keyframes'?'keyframes':intent]||'按用户要求继续当前工作。'),
+  '任务上下文：'+contextFile+'。先读取本轮要求和资源路径，其他资料按需读取；局部修改只读取相关镜头及直接依赖。',
+  task.sceneId?'本次重点镜头：'+task.sceneId+'。'+(task.reviewNote?.scope==='global'?'处理用户授权的同类问题。':'保持其他镜头不变。'):'',
+  paragraph?'单段修改任务：只修改创作脚本 '+(paragraph.label||'段落 '+(Number(paragraph.index)+1))+'；平台只会采纳 paragraphs['+Number(paragraph.index)+'] 的改动。具体要求见任务文件。':'',
+  targets[task.renderTarget||''],
+  !project.referenceSource&&!project.referenceBreakdown?'没有参考材料，素材在 public/assets/。':'',
+  !resumable?'方案、分镜与脚本为可选 script，使用时保留 Skill 原生字段，可写 creative-plan.json 或 creative-script.json。作品登记方式（可选）：无法自动识别时用 studio-artifacts.json 登记真实入口。':'',
+  project.script&&hasRecordedNarration(project,project.script)?'已有录音或字幕的真实口播内容及时间来自原素材，保持原文。':'',
+  '平台阶段边界：只写当前项目工作目录；平台控制代码、数据库、审批记录和工具安装目录只读，审批由用户完成。',
+  '验证视频的画面、声音、时长和播放效果。共享运行时通过 STUDIO_RUNTIME_MODULES / NODE_PATH 提供，浏览器使用 CHROME_PATH。',
   interactionProtocol,
   sourceDiscipline,
-  `任务上下文：${contextFile}（包含已确认决定、素材清单与可用资源${project.template?.style?`，整片风格参考 ${project.template.style.styleId}`:''}）。`,
- ].filter(Boolean);
- const freshIntro=hasSkill?[
-  `Skill 入口：${skillEntry||'（由所选 Skill 适配器定位）'}。请先阅读 SKILL.md，按 Skill 的原生方法、工具、目录与验收规则推进；其他 Skill 只作参考。`,
-  secondarySkills.length?`其他可选参考 Skill：${(task.skillManifest||[]).slice(1).map((item:any)=>item.root?path.join(item.root,'SKILL.md'):item.id).join('、')}`:'',
-  project.creationMode?`用户选择的创作模式：${project.creationMode}${project.creationModeNotice?`（${project.creationModeNotice}）`:''}`:'',
- ].filter(Boolean).join('\n'):'平台只提供工作目录、素材、可用资源和执行环境；按用户需求自主选择创作方法。';
- const prompt=(resumable?[
-  '继续当前项目会话，沿用已读规范、工程文件与已确认决定，只补充本轮新增信息。局部修改优先读取目标镜头及其直接依赖，其他资料按需读取。',
-  scopeLine,toolsNote,targetLines.find(line=>line.startsWith('当前渲染目标')),latestUserNote,resumeErrorNote,answered,recordedNote,sceneNote+scriptEdit+workbenchNote+reviewNote+feedback,
-  job.interactionAnswer?'本轮用户回答：'+JSON.stringify(job.interactionAnswer):'',
-  `已确认事实及本轮资源：${contextFile}`,sourceDiscipline,
-  '平台阶段边界：只写当前项目工作目录；平台控制代码、数据库、审批记录和工具安装目录只读。',
-  interactionProtocol,
- ]:[
-  freshIntro,'方案、分镜与脚本为可选 script（不是必交付物），如需维护可用 creative-plan.json 或 creative-script.json，并保留 Skill 原生字段。',
-  ...baseParts,
- ]).filter(Boolean).join('\n');
- return prompt;
+ ].filter(Boolean).join('\n');
 }

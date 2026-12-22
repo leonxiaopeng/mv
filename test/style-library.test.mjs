@@ -77,10 +77,11 @@ test('风格库：项目创建接受整片风格并写入 task.template.style，
  w.start(p.id);await w.tick();await w.tick();
  const x=store.get(p.id);
  assert.equal(x.status,'PLAN_REVIEW',x.error);
- assert.match(prompts[0],/整片风格参考 · 风格库/);
- assert.match(prompts[0],/水彩笔刷 · Watercolor Brush/);
- // STYLE.md 已注入工作目录并且提示要求读取；样片海报也送进了工作目录（该风格无海报时不写）。
- assert.match(prompts[0],/skills_producer\/context\/style\/STYLE\.md/);
+ const context=JSON.parse(await readFile(path.join(w.projectDirFor(x),'skills_producer/context/task.json'),'utf8'));
+ assert.match(context.styleGuidance,/整片风格参考 · 风格库/);
+ assert.match(context.styleGuidance,/水彩笔刷 · Watercolor Brush/);
+ assert.match(context.styleGuidance,/skills_producer\/context\/style\/STYLE\.md/);
+ assert.doesNotMatch(prompts[0],/水彩笔刷/);
  const styleDir=path.join(w.projectDirFor(store.get(p.id)),'skills_producer','context','style');
  assert.match(await readFile(path.join(styleDir,'STYLE.md'),'utf8'),/秘密文档正文/);
  await assert.rejects(()=>access(path.join(styleDir,'poster.jpg')));

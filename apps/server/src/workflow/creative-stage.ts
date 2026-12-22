@@ -322,17 +322,9 @@ async function htmlExportCapability(cwd:string,artifact:any,manifest:any){
 
 async function prepareAudioReview({ctx,project,cwd,projectDir,job,prepared,onLog}:any){
  const {extractMix}=await import('./material-ops.ts');
- const {autoNarrationTrack}=await import('../workflow/material-ops.ts');
  const revision=project.revisions?.production;
  if(!revision?.artifact)throw new Error('当前项目还没有成片，无法做音频校准');
- const config=prepared.config;
- const collector=ctx.artifacts[config.artifact];
- await ensureNativePublicAssets(cwd);
- const manifest=await collector.collect(cwd,'production',{preview:revision.livePreview})
- manifest.adapterId=config.artifact;
- const artifact=manifest.storyboard;
- if(!artifact.narrationAsset&&project.revisions.plan?.plan?.understanding?.narrationAsset)artifact.narrationAsset=project.revisions.plan.plan.understanding.narrationAsset;
- if(manifest.engine==='nmt'){artifact.renderEngine='nmt';artifact.nmt=manifest.nmt;autoNarrationTrack(cwd,artifact)}
+ const {manifest,artifact}=await collectArtifact({ctx,project,cwd,job,prepared});
  const previewSource=path.join(projectDir,'previews',revision.jobId+'.mp4');
  let sourceOutput=existsSync(previewSource)?previewSource:null;
  if(!sourceOutput){const actual=path.join(cwd,'.studio-render','audio-review-input.mp4');await mkdir(path.dirname(actual),{recursive:true});await ctx.renderer.render(cwd,artifact,actual,'preview',{manifest,signal:ctx.abort.signal,onLog});sourceOutput=actual}
@@ -345,7 +337,7 @@ async function prepareAudioReview({ctx,project,cwd,projectDir,job,prepared,onLog
  const {syncMaterialSound}=await import('../material/sfx.ts');
  job.audioReviewBeforeCues=hash((await syncMaterialSound({cwd,artifact})).events);
  onLog(`\n[音频校准] 平台已从当前成片抽出实际混音 ${mix.file}（sha256 ${String(mix.sha256||'').slice(0,12)}）\n`);
- return {manifest,artifact,sourceOutput,mix,collector};
+ return {manifest,artifact,sourceOutput,mix};
 }
 
 async function finalizeUnifiedAudioReview({ctx,project,cwd,projectDir,job,prepared,onLog,runAgentRound}:any){
@@ -353,22 +345,10 @@ async function finalizeUnifiedAudioReview({ctx,project,cwd,projectDir,job,prepar
  const {syncMaterialSound,readSfxIndex}=await import('../material/sfx.ts');
  const {extractMix}=await import('./material-ops.ts');
  const {sceneContentHashes,changedMaterialScenes}=await import('../artifacts/nmt-cache.ts');
- const {autoNarrationTrack}=await import('../workflow/material-ops.ts');
  const revision=project.revisions?.production;
  if(!revision?.artifact)throw new Error('当前项目还没有成片，无法做音频校准');
  const config=prepared.config;
- const collector=ctx.artifacts[config.artifact];
- const collectArtifact=async()=>{
-  await ensureNativePublicAssets(cwd);
-  const manifest=await collector.collect(cwd,'production',{preview:job.livePreview});
-  manifest.adapterId=config.artifact;
-  const artifact=manifest.storyboard;
-  if(!artifact.narrationAsset&&project.revisions.plan?.plan?.understanding?.narrationAsset)artifact.narrationAsset=project.revisions.plan.plan.understanding.narrationAsset;
-  if(manifest.engine==='nmt'){artifact.renderEngine='nmt';artifact.nmt=manifest.nmt;autoNarrationTrack(cwd,artifact)}
-  else if(manifest.engine)artifact.renderEngine=manifest.engine;
-  return {manifest,artifact};
- };
- let current=await collectArtifact();
+ let current=await collectArtifact({ctx,project,cwd,job,prepared});
  let artifact=current.artifact,manifest=current.manifest;
  const previewOutput=path.join(projectDir,'previews',job.id+'.mp4');
  await mkdir(path.dirname(previewOutput),{recursive:true});
@@ -402,7 +382,7 @@ async function finalizeUnifiedAudioReview({ctx,project,cwd,projectDir,job,prepar
   job._task=refreshed.task;
   try{await runAgentRound(reviewPrompt,ctx)}
   finally{delete job._task}
-  current=await collectArtifact();artifact=current.artifact;manifest=current.manifest;
+  current=await collectArtifact({ctx,project,cwd,job,prepared});artifact=current.artifact;manifest=current.manifest;
   synced=await syncMaterialSound({cwd,artifact});
   const finalSnapshots=await sceneContentHashes(cwd,artifact);const finalCuesHash=hash(synced.events);
   assert(!changedMaterialScenes(lastSnapshots,finalSnapshots).length&&finalCuesHash===lastCuesHash,'音频复核又修改了作品，当前混音已不是对应版本；请重新核验，保留最近有效预览');

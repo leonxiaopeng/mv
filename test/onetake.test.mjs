@@ -42,7 +42,7 @@ test('统一提示按实际 OneTake Skill 入口和用户所选 comp 目标提�
  assert.match(prod,/作品登记方式（可选/);
  assert.doesNotMatch(prod,/window\.__motion|Remotion/);
  const repair=await build({stage:'production',intent:'revision',renderTarget:'comp',feedback:[{text:'把第三拍提前'}]});
- assert.match(repair,/其他已确认内容不变/);assert.match(repair,/把第三拍提前/);
+ assert.match(repair,/其他已确认内容不变/);assert.match(repair,/任务上下文/);
  assert.match(repair,/comp 入口/);
 });
 test('onetake 注册到适配器配置',async()=>{
