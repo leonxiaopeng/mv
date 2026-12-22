@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtemp, mkdir, writeFile, access, rm, lstat, readlink} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import {cleanupJobTempDirs, dirSize} from '../apps/server/src/workflow/cleanup.ts';
+import {cleanupJobTempDirs, cleanupProjectPreviews, dirSize} from '../apps/server/src/workflow/cleanup.ts';
 import {auditWorkspace} from '../apps/server/src/workflow/hygiene.ts';
 import {ensureNativePublicAssets} from '../apps/server/src/workflow/native-public.ts';
 
@@ -103,4 +103,18 @@ test('旧项目常见 Skill 原生目录与元数据不再被误报为散落文�
  assert.deepEqual(unexpected, []);
  await writeFile(path.join(cwd, 'plates.py'), 'stray');
  assert.deepEqual((await auditWorkspace(cwd)).unexpected, ['plates.py']);
+});
+
+test('生命周期保留全部批准历史与最新候选，仅回收无引用预览和临时凭据副本',async t=>{
+ const cwd=await mkdtemp(path.join(os.tmpdir(),'mv-cleanup-protected-'));t.after(()=>rm(cwd,{recursive:true,force:true}));
+ for(const relative of ['previews/approved.mp4','previews/old.mp4','previews/latest.mp4','.studio/live-previews/approved/player/index.html','.studio/live-previews/old/player/index.html','.studio/live-previews/latest/player/index.html','ai_runtime/codex-state/auth.json','ai_runtime/codex-state/config.toml','ai_runtime/codex-state/sessions/keep.jsonl']){
+  const file=path.join(cwd,relative);await mkdir(path.dirname(file),{recursive:true});await writeFile(file,'synthetic fixture');await new Promise(r=>setTimeout(r,10));
+ }
+ assert.deepEqual(await cleanupProjectPreviews(cwd,{keep:0}),[],'未知引用清单不得删除');
+ await cleanupProjectPreviews(cwd,{keep:1,protectedJobIds:['approved']});
+ await access(path.join(cwd,'previews/approved.mp4'));await access(path.join(cwd,'.studio/live-previews/approved/player/index.html'));
+ await access(path.join(cwd,'previews/latest.mp4'));await assert.rejects(access(path.join(cwd,'previews/old.mp4')));
+ await cleanupJobTempDirs(cwd,{credentials:true});
+ await assert.rejects(access(path.join(cwd,'ai_runtime/codex-state/auth.json')));await assert.rejects(access(path.join(cwd,'ai_runtime/codex-state/config.toml')));
+ await access(path.join(cwd,'ai_runtime/codex-state/sessions/keep.jsonl'));
 });

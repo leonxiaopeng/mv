@@ -1,3 +1,4 @@
+import {writePreviewVideo} from './fixtures/real-preview.mjs';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,mkdir,readFile,writeFile,rm,access} from 'node:fs/promises';
@@ -35,7 +36,7 @@ async function setup(t){
  }};
  const skillRoot=path.join(root,'fixture-skill');await mkdir(skillRoot,{recursive:true});await writeFile(path.join(skillRoot,'SKILL.md'),'# skill');
  const skill={id:'alternative',check:async()=>{},prepareTask:async()=>'',validateOutput:validateArtifact,validatePlan,readDirs:async()=>[skillRoot]};
- const renderer={check:async()=>{checks++},render:async(cwd,a,output,quality)=>{renders++;await mkdir(path.dirname(output),{recursive:true});await writeFile(output,`video-${quality}`)}};
+ const renderer={check:async()=>{checks++},render:async(cwd,a,output,quality)=>{renders++;await writePreviewVideo(cwd,a,output,quality)}};
  const w=new Workflow({store,root,uploadsRoot:path.join(root,'uploads'),agents:{replacement:agent},skills:{alternative:skill},artifacts:{indexed:new IndexedArtifactAdapter()},renderer});
  const config=Object.fromEntries(['plan','keyframes','storyboard','production'].map(s=>[s,{agent:'replacement',skill:'alternative',artifact:'indexed'}]));
  const p=w.create({aspect:'9:16',title:'test',brief:'test',config});

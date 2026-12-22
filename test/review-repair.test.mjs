@@ -1,3 +1,4 @@
+import {writePreviewVideo} from './fixtures/real-preview.mjs';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,mkdir,readFile,writeFile,rm,access} from 'node:fs/promises';
@@ -36,7 +37,6 @@ async function setup(t,{codexBehavior,claudeBehavior,withCodex=true,withClaude=f
    next.scenes.find(scene=>scene.id==='s2').design='新版第二镜';
    await writeFile(file+'.bak-'+task.note.id,await readFile(file));
    await writeFile(file,JSON.stringify(next));
-   await writeFile(path.join(ctx.cwd,'src/index.tsx'),'animated updated');
   }
   return {summary:'已修改第二镜的实现'};
  }};
@@ -62,8 +62,8 @@ async function setup(t,{codexBehavior,claudeBehavior,withCodex=true,withClaude=f
   return {summary:'Claude 已修改第二镜'};
  }};
  const renderer={check:async()=>{},
-  render:async(cwd,a,output,quality)=>{renderCalls.push({quality,scenes:a.scenes.map(s=>s.id)});await mkdir(path.dirname(output),{recursive:true});await writeFile(output,'full-preview')},
-  renderScene:async(cwd,a,output,{sceneId})=>{sceneRenderCalls.push({sceneId,scenes:a.scenes.map(s=>s.id)});await mkdir(path.dirname(output),{recursive:true});await writeFile(output,'scene-clip:'+sceneId)},
+  render:async(cwd,a,output,quality)=>{renderCalls.push({quality,scenes:a.scenes.map(s=>s.id)});await writePreviewVideo(cwd,a,output,quality)},
+  renderScene:async(cwd,a,output,{sceneId})=>{sceneRenderCalls.push({sceneId,scenes:a.scenes.map(s=>s.id)});await writePreviewVideo(cwd,a,output,{frames:a.scenes.find(scene=>scene.id===sceneId)?.durationFrames||a.scenes[0]?.durationFrames})},
  };
  const agents={replacement:agent,...(withCodex?{codex}:{}),...(withClaude?{claude}:{})};
  const w=new Workflow({store,root:path.join(dir,'projects'),uploadsRoot:path.join(dir,'uploads'),agents,skills:{alternative:skill},artifacts:{indexed:new IndexedArtifactAdapter()},renderer});
@@ -135,7 +135,7 @@ test('审片台：新建带圈注的意见并交给本机 Codex，只重渲该�
  assert.equal(codexCalls[0].task.images[0],savedImage);
  assert.equal(codexCalls[0].task.note.text,'把第二镜改成 SHIFT');
  assert.match(codexCalls[0].ctx.prompt,/只修改镜头 s2/);
- assert.match(codexCalls[0].ctx.prompt,/禁止修改平台控制代码、数据库、审批记录/);
+ assert.match(codexCalls[0].ctx.prompt,/平台控制代码、数据库、审批记录[^。]*只读/);
  const review=project.review;
  const savedNote=review.notes.find(item=>item.id==='N001');
  assert.equal(savedNote.status,'待看');
@@ -146,7 +146,7 @@ test('审片台：新建带圈注的意见并交给本机 Codex，只重渲该�
  assert.equal(versions.length,1);
  assert.equal(versions[0].id,'V001');
  assert.equal(versions[0].status,'待看');
- assert.equal(await readFile(path.join(dir,'projects',p.id,versions[0].file),'utf8'),'scene-clip:s2');
+ assert.equal((await readFile(path.join(dir,'projects',p.id,versions[0].file))).subarray(4,8).toString(),'ftyp');
  const revision=project.revisions.production;
  assert.notEqual(revision.hash,oldHash);
  assert.equal(revision.previewStale,true);
@@ -155,10 +155,11 @@ test('审片台：新建带圈注的意见并交给本机 Codex，只重渲该�
  assert.ok(revision.artifact.source,'返修后的产物必须保留可重渲的工程源码入口');
  assert.equal(project.checkpoints.delivery.status,'pending');
  assert.equal(project.approvals.some(entry=>entry.stage==='production'),false);
- // Previous full revision is kept in history; old full preview is copied under the new revision id.
+ // Previous full revision and preview stay in history, not presented as a new full review.
  assert.ok(project.revisionHistory.some(entry=>entry.stage==='production'&&entry.revision.jobId===productionJobId&&entry.revision.hash===oldHash));
  assert.notEqual(revision.jobId,productionJobId);
- assert.equal(await readFile(path.join(dir,'projects',p.id,'previews',revision.jobId+'.mp4'),'utf8'),'full-preview');
+ await assert.rejects(access(path.join(dir,'projects',p.id,'previews',revision.jobId+'.mp4')),{code:'ENOENT'});
+ assert.equal((await readFile(path.join(dir,'projects',p.id,'previews',productionJobId+'.mp4'))).subarray(4,8).toString(),'ftyp');
 });
 
 test('审片台：人工通过只确认意见与版本，不代替用户批准成片；再改后保留旧版本',async t=>{
@@ -331,7 +332,7 @@ test('审片台：所选素材必须真实存在，交给 Codex 时要求在当�
  assert.equal(codexCalls.length,1);
  assert.equal(codexCalls[0].task.note.assets[0].relativePath,assetPath);
  assert.match(codexCalls[0].ctx.prompt,/指定使用素材/);
- assert.match(codexCalls[0].ctx.prompt,/必须在本镜实际画面中引用\/展示这些素材/);
+ assert.match(codexCalls[0].ctx.prompt,/本镜实际画面须引用\/展示这些素材/);
  assert.match(codexCalls[0].ctx.prompt,/cover\.png/);
  assert.match(codexCalls[0].ctx.prompt,/assets\/images\/cover\.png/);
 });
@@ -363,7 +364,7 @@ test('审片台：返修产物未使用所选动效卡或素材时保留版本�
  assert.ok(project.review.versions.s2);
 });
 
-test('审片台：单镜返修后可直接批准成片，整片预览可再刷新',async t=>{
+test('审片台：单镜返修后需要核验整片预览才可批准成片',async t=>{
  const {w,store,p,renderCalls}=await setup(t);
  await complete(w,store,p);
  const note=await w.createReviewNote(p.id,{stage:'production',sceneId:'s2',text:'调整第二镜'});
@@ -372,6 +373,7 @@ test('审片台：单镜返修后可直接批准成片，整片预览可再刷�
  let project=store.get(p.id);
  let revision=project.revisions.production;
  assert.equal(revision.previewStale,true);
+ assert.throws(()=>w.approve(p.id,'production',revision.hash),/核验|预览/);
  const rendersBefore=renderCalls.length;
  w.refreshPreview(p.id,{stage:'production'});
  await w.tick();
@@ -480,7 +482,7 @@ test('审片台：任意镜头版本可设为当前版本并来回切换（NMT �
  project=store.get(p.id);
  assert.deepEqual(project.review.versions.s2.map(version=>version.id),['V001','V002']);
  assert.equal(project.review.currentVersions.s2,'V001');
- assert.equal(await readFile(path.join(dir,'projects',p.id,project.review.versions.s2[0].file),'utf8'),'scene-clip:s2');
+ assert.equal((await readFile(path.join(dir,'projects',p.id,project.review.versions.s2[0].file))).subarray(4,8).toString(),'ftyp');
 });
 
 
@@ -519,7 +521,7 @@ test('审片台：保存未圈注原图，可交给 Claude 改代码并生成新
  assert.equal(saved.replies.at(-1).from,'claude');
  assert.ok(saved.claimedAt&&saved.doneAt);
  assert.equal(saved.eta,null);
- assert.match(saved.progressStage,/已只重渲该镜 V001/);
+ assert.match(saved.progressStage,/已更新 1 个受影响镜头 V001/);
  const version=project.review.versions.s2[0];
  assert.equal(version.agent,'claude');
  assert.equal(version.assignee,'claude');
@@ -586,7 +588,7 @@ test('审片台：按盘上产物推导每镜状态、片段缺失和源码变�
  await rm(clipFile,{force:true});
  next=w.reviewPipeline(store.get(p.id));
  assert.equal(next.shots.find(shot=>shot.id==='s2').missing,true);
- assert.equal(next.counts.missing,1);
+ assert.equal(next.counts.missing,pipeline.counts.missing+1,'缺失真实的当前镜头片段后必须新增一个缺失');
 });
 
 test('审片返修中 Codex 请求用户确认时暂停等待，不抛错拦截',async t=>{

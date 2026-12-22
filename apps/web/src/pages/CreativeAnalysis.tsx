@@ -94,7 +94,7 @@ export function CreativeAnalysis({project,action,capabilities}:{project:any;acti
  if(!data){
   const statusMessage=project.status==='ANALYZING'?'正在提取素材信息（FFprobe、字幕、关键帧）…':project.status==='PLANNING'?'Skill 正在按自身流程生成创作方案、素材安排与镜头草案；静态预览帧优先采用 Skill 设计产物，未定义时由平台兜底…':project.status==='WAITING_INPUT'?'Skill / Agent 正在等待你的补充回答，请在弹窗中回答，或在上方“创作对话”中回复。':project.status==='FAILED'?project.error||'规划失败':'等待分析结果';
   const latestJob=[...(project.jobs||[])].reverse().find((job:any)=>['running','queued','waiting','failed'].includes(job.status))||(project.jobs||[]).at(-1);
-  return <div className="creative-analysis"><div className="panel plan-waiting"><span className="eyebrow">AI PREPRODUCTION</span><h3>AI 素材整理与创作预演</h3><p className="muted">{statusMessage}</p>{latestJob&&<AgentActivity job={latestJob} limit={6}/>}</div></div>;
+  return <div className="creative-analysis"><div className="panel plan-waiting"><span className="eyebrow">AI PREPRODUCTION</span><h3>AI 素材整理与创作预演</h3><p className="muted">{statusMessage}</p>{latestJob&&<AgentActivity job={latestJob}/>}</div></div>;
  }
  const approve=async()=>{setBusy(true);try{await action('plan/approve',{hash:plan?.revision?.hash||project.revisions.plan.hash,styleConfirmed:true,confirmOpenNeeds:gapsConfirmed,confirmRenderIssues:renderIssuesConfirmed})}finally{setBusy(false)}};
  const submitDraftFeedback=async()=>{if(!draftFeedback.trim()||draftBusy)return;setDraftBusy(true);try{if(await action('draft/feedback',{text:draftFeedback.trim(),sceneId:draftScene||undefined}))setDraftFeedback('')}finally{setDraftBusy(false)}};
@@ -171,9 +171,9 @@ export function CreativeAnalysis({project,action,capabilities}:{project:any;acti
      </section>:null}
      {materialDraft&&project.revisions?.plan?.draft&&<>
       <section className="panel material-draft-preview">
-       <div className="style-review-header"><div><span className="eyebrow">DRAFT PREVIEW · 初稿预览</span><h3>完整初稿（AI 一次生成，可在这里集中审稿）</h3></div><span className="badge">{project.revisions.plan.draft.failedScenes?.length?`${project.revisions.plan.draft.failedScenes.length} 个镜头渲染失败`:'可播放'}</span></div>
-       {project.revisions.plan.draft.preview?<video controls preload="metadata" src={`/media/${project.id}/${project.revisions.plan.jobId}?v=${encodeURIComponent(project.revisions.plan.draft.renderedAt||'')}`}/>:<p className="muted">暂无预览视频（工程未产出或渲染失败），可从问题清单查看原因并提交修改。</p>}
-       <p className="muted">浏览器实时预览（按镜头播放、拖动时间检查画面）：{project.revisions.plan.draft.playerUrl?<a href={project.revisions.plan.draft.playerUrl} target="_blank" rel="noreferrer">打开 HTML 实时预览 ↗</a>:'暂无'}</p>
+       <div className="style-review-header"><div><span className="eyebrow">DRAFT REVIEW · 初稿审核</span><h3>脚本、分镜、素材与视频初稿</h3></div><span className="badge">{project.revisions.plan.draft.preview?'已有视频预览':'尚无视频预览'}</span></div>
+       {project.revisions.plan.draft.preview?<video controls preload="metadata" src={`/media/${project.id}/${project.revisions.plan.jobId}?v=${encodeURIComponent(project.revisions.plan.draft.renderedAt||'')}`}/>:<><p className="muted">当前只有方案文件，可沿用已有脚本和时间轴继续制作初稿；问题清单中的来源与配音缺口会保留供你审核。</p><button className="secondary" disabled={busy} onClick={async()=>{setBusy(true);try{await action('draft/feedback',{text:'沿用已核对的方案、口播与字幕原文和时间，继续制作可审核的 HTML、声音与视频初稿。来源冲突、未核实说法和配音未覆盖处标为待核实，先完成可以制作的镜头，不要停在问题清单。'})}finally{setBusy(false)}}}>{busy?'正在提交…':'继续制作可审初稿'}</button></>}
+       {project.revisions.plan.draft.playerUrl&&<p className="muted"><a href={`/player/${encodeURIComponent(project.id)}/${encodeURIComponent(project.revisions.plan.jobId)}/index.html${project.revisions.plan.livePreview?.contentHash?'?hash='+encodeURIComponent(project.revisions.plan.livePreview.contentHash):''}`} target="_blank" rel="noreferrer">打开 HTML 实时预览 ↗</a></p>}
        {project.revisions.plan.draft.failedScenes?.length>0&&<div className="review-warnings" role="alert"><strong>以下镜头未成功渲染，预览中缺失：</strong>{project.revisions.plan.draft.failedScenes.join('、')}</div>}
       </section>
       <section className="panel material-draft-issues">
@@ -181,8 +181,8 @@ export function CreativeAnalysis({project,action,capabilities}:{project:any;acti
        {project.revisions.plan.draft.issues?.length?<ul>{project.revisions.plan.draft.issues.map((issue:any,index:number)=><li key={index}><span className={'chip issue-'+issue.kind}>{issue.kind}</span>{issue.sceneId?<strong> {issue.sceneId} </strong>:null}{issue.message}</li>)}</ul>:<p className="muted">没有问题记录。</p>}
       </section>
       <section className="panel material-draft-feedback">
-       <span className="eyebrow">REVISE · 提修改</span><h3>审稿意见（AI 只修改受影响镜头）</h3>
-       <p className="muted">修改脚本段落可在「脚本与笔记」里对单段提出；这里可提交整体或指定镜头的意见。修改后只重渲变化镜头，其余镜头与音效保留。</p>
+       <span className="eyebrow">REVISE · 提修改</span><h3>初稿修改意见</h3>
+       <p className="muted">可对脚本或指定镜头提出意见；AI 会继续修改初稿，完成后重新审核。</p>
        <div className="draft-feedback-row">
         <select aria-label="作用镜头" value={draftScene} onChange={e=>setDraftScene(e.target.value)}><option value="">整体意见</option>{(data.scenes||[]).map((scene:any)=><option key={scene.id} value={scene.id}>镜头 {scene.id}</option>)}</select>
         <textarea rows={2} value={draftFeedback} onChange={e=>setDraftFeedback(e.target.value)} placeholder="例如：第二镜换成暖色、字幕更大、结尾补一句总结"/>
@@ -242,7 +242,7 @@ export function CreativeAnalysis({project,action,capabilities}:{project:any;acti
       {styleFrames.length>0&&!styleConfirmed&&<p className="muted">请先查看并确认静态预览帧后再继续。</p>}
       {openNeeds.length>0&&<div className="panel need-gap-warning" role="alert"><strong>方案还有 {openNeeds.length} 项未满足的素材需求</strong><ul>{openNeeds.slice(0,6).map((need:any)=><li key={need.id}>{need.id} · {need.status==='to_generate'?'待生成':need.status==='to_retrieve'?'待检索':'未满足'} · {need.description}</li>)}</ul><p className="muted">这些缺口不会自动补齐：未配音时镜头时长只是估时，待检索的素材在制作前需要补充。请先在「素材需求」里补充，或确认接受这些缺口继续。</p><label className="style-confirm"><input type="checkbox" checked={gapsConfirmed} onChange={e=>setGapsConfirmed(e.target.checked)}/> 我已知悉以上素材缺口，按现有素材继续</label></div>}
       {materialDraft&&(project.revisions?.plan?.draft?.failedScenes?.length||0)>0&&<div className="panel need-gap-warning" role="alert"><strong>{project.revisions.plan.draft.failedScenes.length} 个镜头未成功渲染（{project.revisions.plan.draft.failedScenes.join('、')}）</strong><p className="muted">可以先提交修改让 AI 修复，或确认已知悉后继续。</p><label className="style-confirm"><input type="checkbox" checked={renderIssuesConfirmed} onChange={e=>setRenderIssuesConfirmed(e.target.checked)}/> 我已知悉未成功渲染的镜头，继续批准</label></div>}
-      <button disabled={busy||(styleFrames.length>0&&!styleConfirmed)||(openNeeds.length>0&&!gapsConfirmed)||((project.revisions?.plan?.draft?.failedScenes?.length||0)>0&&!renderIssuesConfirmed)} onClick={approve}>{busy?'正在提交…':(materialDraft?'批准方案与初稿，开始正式渲染':`确认预演，进入${nextGateLabel}`)}</button>
+      <button disabled={busy||(styleFrames.length>0&&!styleConfirmed)||(openNeeds.length>0&&!gapsConfirmed)||((project.revisions?.plan?.draft?.failedScenes?.length||0)>0&&!renderIssuesConfirmed)} onClick={approve}>{busy?'正在提交…':(materialDraft?'批准初稿，进入成片制作':`确认预演，进入${nextGateLabel}`)}</button>
       {materialDraft?<><label className="field-label">提交修改（只更新受影响镜头）<textarea value={feedback} onChange={e=>setFeedback(e.target.value)} placeholder="例如：第二镜换个颜色、开头加一个标题"/></label>
       <button className="secondary" disabled={busy||!feedback.trim()} onClick={async()=>{if(!feedback.trim())return;setBusy(true);try{if(await action('draft/feedback',{text:feedback.trim()}))setFeedback('')}finally{setBusy(false)}}}>提交修改</button></>:<><label className="field-label">让 AI 重新规划<textarea value={feedback} onChange={e=>setFeedback(e.target.value)} placeholder="说明方向调整、素材取舍或风格变化；重新规划会使本方案与后续产物失效"/></label>
       <button className="secondary" disabled={busy||!feedback.trim()} onClick={replan}>重新规划</button></>}

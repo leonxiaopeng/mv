@@ -8,6 +8,8 @@ import {setState} from './transitions.ts';
 import {buildTimelineProject} from '../artifacts/timeline.ts';
 import {ensureNativePublicAssets} from './native-public.ts';
 import {reviewAgentLabel,isRegisteredAgent,defaultReviewAgent} from './agent-view.ts';
+import {sourceDigestOf,revisionHashV2,CURRENT_HASH_VERSION} from './revision-hash.ts';
+import {randomUUID} from 'node:crypto';
 
 // Review desk: annotations, version history, rollback, single-scene preview
 // versions, code-file discovery and review pipeline status.
@@ -251,7 +253,7 @@ export function rollbackReviewVersion(ctx:any, id:string,sceneId:string,versionI
    const version=versions.find((item:any)=>item.id===versionId);
    assert(version,'镜头版本不存在');
    assert(versions.filter((item:any)=>item.status!=='已回退').at(-1)?.id===versionId,'只能回退当前最新的镜头版本');
-   assert(version.revisionJobId===revision.jobId,'当前工程已变化，只能回退当前最新版本对应的镜头版本');
+   assert(version.revisionJobId===revision.jobId||revision.reviewRepair?.versionId===versionId&&revision.reviewRepair?.sceneId===sceneId,'当前工程已变化，只能回退当前最新版本对应的镜头版本');
    assert(Array.isArray(version.backups)&&version.backups.length,'该版本没有可用的源码备份，无法自动回退');
    const base=path.resolve(ctx.projectDirFor(project));
    for(const item of version.backups){
@@ -260,14 +262,14 @@ export function rollbackReviewVersion(ctx:any, id:string,sceneId:string,versionI
     assert(existsSync(backupFile),'回退备份文件不存在：'+item.backup);
     mkdirSync(path.dirname(targetFile),{recursive:true});
     writeFileSync(targetFile,readFileSync(backupFile));
-    rmSync(backupFile,{force:true});
    }
    const history=project.revisionHistory||[];
    let index=-1;
    for(let i=history.length-1;i>=0;i--)if(history[i].stage===stage&&history[i].revision?.jobId===version.previousJobId){index=i;break}
    assert(index>=0,'找不到返修前的整片版本');
-   project.revisions[stage]=history[index].revision;
-   history.splice(index,1);
+   const restored=history[index].revision;
+   project.revisionHistory.push({stage,revision});
+   project.revisions[stage]=restored;
    const now=new Date().toISOString();
    version.status='已回退';version.rolledBackAt=now;
    const note=review.notes.find((item:any)=>item.id===version.noteId);
@@ -434,7 +436,10 @@ export async function setReviewVersion(ctx:any, id:string,sceneId:string,version
   if(typeof skill?.validateOutput==='function')skill.validateOutput(artifact,stage);
   const aspectNote=aspectWarning(project.aspect,artifact);
   if(aspectNote)artifact.reviewWarnings=[...new Set([...(artifact.reviewWarnings||[]),aspectNote])];
-  const newRevision={...revision,artifactManifest:manifest,artifact,hash:await ctx.fingerprint(cwd,artifact,manifest),previewStale:true,reviewRepair:{...(revision.reviewRepair||{}),sceneId,selectedVersionId:versionId,selectedAt:new Date().toISOString()}};
+  assert(await collector.verify(manifest),'切换版本的源文件无法核验');
+  const hashInput={planDecision:project.revisions?.plan?.plan||null,script:project.script||null,sourceDigest:sourceDigestOf(manifest),previewDigest:null,skillIds:project.config?.creation?.skillIds||[],brief:project.brief||'',referenceHash:project.referenceBreakdown?.snapshotHash||null,mediaConfig:{fps:artifact.fps,width:artifact.width,height:artifact.height}};
+  const newRevision={...revision,artifactManifest:manifest,artifactAdapterId:config.artifact,artifact,jobId:randomUUID(),hashVersion:CURRENT_HASH_VERSION,hashInput,hash:revisionHashV2(hashInput),sourceDigest:hashInput.sourceDigest,previewDigest:null,livePreview:null,reviewVerified:false,previewStale:true,draft:{...(revision.draft||{}),preview:null,playerUrl:null,livePreview:null},reviewRepair:{...(revision.reviewRepair||{}),sceneId,selectedVersionId:versionId,selectedAt:new Date().toISOString()}};
+  project.revisionHistory||=[];project.revisionHistory.push({stage,revision});
   project.revisions[stage]=newRevision;
   review.currentVersions[sceneId]=versionId;
   project.review=review;

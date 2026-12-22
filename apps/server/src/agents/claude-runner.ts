@@ -48,10 +48,8 @@ async function linkClaudeResources(source:string,target:string){
 }
 
 /** Seed the isolated Claude config dir from the user's settings.
- *  includeResources=false (built-in presets such as 素材创作, which never read any
- *  external Skill) skips linking skills/commands/plugins and clears
- *  enabledPlugins, so the CLI neither loads nor advertises them — lower
- *  per-turn context and no temptation to read unrelated Skill docs. */
+ *  includeResources=false is available to callers that explicitly request a
+ *  reduced resource set; material creation keeps the user's installed tools. */
 export async function prepareClaudeConfig({source,configDir,agentsSkills,includeResources=true}:{source:string;configDir:string;agentsSkills?:string|null;includeResources?:boolean}){
  await mkdir(configDir,{recursive:true});
  for(const name of ['settings.json','settings.local.json']){

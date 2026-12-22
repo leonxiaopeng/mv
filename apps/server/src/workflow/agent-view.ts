@@ -1,7 +1,6 @@
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {assert} from '../../../../packages/shared/src/contracts.ts';
-import {assertPreset} from '../skills/presets.ts';
 
 // Agents and their display names come from the adapter registry; nothing in
 // the workflow hardcodes a specific agent id.
@@ -33,7 +32,6 @@ export const compactAgentManifest=(manifest:any)=>{
 export const compactMessages=(messages:any[],limit=8,maxChars=1200)=>{
  return (messages||[]).slice(-limit).map((message:any)=>({...message,text:typeof message?.text==='string'&&message.text.length>maxChars?message.text.slice(0,maxChars)+'…':message?.text}));
 };
-export const qaHelperPath=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../../../../scripts/qa-image-thumb.mjs');
 export const assetFinderPath=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../../../../scripts/asset-finder.mjs');
 export const pageCapturePath=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../../../../scripts/page-capture.mjs');
 export const sfxSourcePath=(skillRoot:string)=>path.join(skillRoot,'assets/scripts/sfx-source.py');
@@ -68,16 +66,6 @@ export const normalizeInteractionQuestions=(input:any)=>{
  }):legacy;
  return questions;
 };
-export const isInteractionAnswered=(item:any,answer:any)=>{
- if(!Array.isArray(item?.questions)||!item.questions.length)return false;
- if(!answer||typeof answer!=='object'||Array.isArray(answer))return false;
- return item.questions.every((q:any)=>{
-  const value=answer[q.id||q.question];
-  if(q.kind==='multi')return Array.isArray(value)&&value.length>0;
-  if(q.kind==='choice')return typeof value==='string'&&value.length>0;
-  return typeof value==='string'&&value.trim().length>0;
- });
-};
 export const findParagraphIndex=(script:any,target:any)=>{
  const paragraphs=Array.isArray(script?.paragraphs)?script.paragraphs:[];
  let index=Number(target?.index);
@@ -102,8 +90,6 @@ export const scopeScriptParagraph=(previous:any,incoming:any,target:any)=>{
  scoped.paragraphs[index]={...before,...after};
  return scoped;
 };
-export const presetNeedsMotion=(presetId:string)=>{try{return Boolean(assertPreset(presetId).motionSkillId)}catch{return false}};
-export const customReport=(skill:any)=>({presetId:'custom',skillId:skill?.id||'custom',available:true,checks:[{id:'custom-config',ok:true,detail:'项目使用自定义 Skill 配置，不套用内置制作预设'}],generatedAt:new Date().toISOString()});
 // Style prompt metadata: only tell the agent about the rule doc / poster when
 // the files were actually written into this workspace.
 export const _stylePromptMeta=(style:any,context:{rules?:boolean;poster?:boolean}|null)=>({...style,_hasStyleDoc:Boolean(context?.rules),_hasPoster:Boolean(context?.poster)});

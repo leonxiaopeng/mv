@@ -33,6 +33,7 @@ import {OpenverseAssetProvider,WebAssetProvider,WebpageCaptureProvider} from './
 import {UploadAssetProvider} from './assets/providers/upload.ts';
 import {projectUploadDir} from './assets/location.ts';
 import {readBody as body,receiveToFile} from './http/request.ts';
+import {startPreviewServer,previewPlayerUrl} from './artifacts/preview-server.ts';
 
 const base=path.resolve(fileURLToPath(new URL('../../..',import.meta.url))),root=path.join(base,'projects');await mkdir(root,{recursive:true});
 const store=new Store(path.join(base,'data'));
@@ -54,6 +55,22 @@ const providers=new AssetProviderRegistry([
 const library=new LibraryManager({store,root:path.join(base,'data/library')});
 const breakdown=new BreakdownService({root:path.join(base,'data/breakdowns'),skillRoot:path.join(base,'skills/chaipian'),agents,defaultAgent:process.env.BREAKDOWN_AGENT||null});
 const workflow=new Workflow({store,root,agents,skills,editors,artifacts,renderer,defaults,providers,uploadsRoot,library,breakdown,prepareWorkspace:(cwd:string)=>prepareTaskWorkspace(cwd,runtimeModules)});await workflow.migrateProjectDirectories().catch(error=>console.error('项目目录迁移失败：',error.message));
+const previewServer=await startPreviewServer({resolveSnapshot:async(projectId:string,jobId:string,contentHash?:string)=>{
+ try{
+  const project=store.get(projectId),job=store.jobs(projectId).find((entry:any)=>entry.id===jobId);
+  const revisions=[...Object.values(project.revisions||{}),...(project.revisionHistory||[]).map((entry:any)=>entry.revision)] as any[];
+  if(!job?.livePreview&&!revisions.some(revision=>revision?.jobId===jobId&&revision?.livePreview))return null;
+  const projectRoot=await realpath(workflow.projectDirFor(project)),base=path.join(projectRoot,'.studio','live-previews');
+  const currentHash=job?.livePreview?.contentHash;
+  const archived=contentHash&&contentHash!==currentHash;
+  const meta=archived?revisions.find(revision=>revision?.jobId===jobId&&revision?.livePreview?.contentHash===contentHash)?.livePreview:job?.livePreview;
+  if(!meta?.snapshotFiles||!meta.snapshotDigest)return null;
+  const target=archived?path.join(base,'.versions',jobId,contentHash):path.join(base,jobId);
+  const checked=await realpath(target);
+  return checked.startsWith(projectRoot+path.sep)&&checked.startsWith(base+path.sep)?{root:checked,snapshotFiles:meta.snapshotFiles,snapshotDigest:meta.snapshotDigest}:null;
+ }catch{return null}
+}});
+workflow.previewServer=previewServer;
 const projectDirFor=(project:any)=>typeof workflow.projectDirFor==='function'?workflow.projectDirFor(project):path.join(root,project.id);
 const port=Number(process.env.PORT||5173),origin=`http://127.0.0.1:${port}`,token=randomBytes(32).toString('hex');
 const json=(res,status,data)=>{if(res.headersSent||res.writableEnded||res.destroyed)return;res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(data))};
@@ -71,6 +88,7 @@ const capabilities=async()=>({adapters:await adapterCapabilities(),presets:await
 const server=http.createServer(async(req,res)=>{try{
  if(!['127.0.0.1:'+port,'localhost:'+port].includes(String(req.headers.host)))throw new Error('无效 Host');
  const url=new URL(req.url,origin),parts=url.pathname.split('/').filter(Boolean).map(decodeURIComponent);
+ if(req.method==='GET'&&url.pathname==='/'&&String(req.headers.host)===`localhost:${port}`){res.writeHead(302,{Location:origin+'/'});res.end();return}
  if(req.method==='GET'&&url.pathname==='/'){await sendFile(res,path.join(base,'apps/web/dist/index.html'),{'Content-Type':'text/html; charset=utf-8','Set-Cookie':`studio=${token}; HttpOnly; SameSite=Strict; Path=/`});return}
  if(req.method!=='GET'){if(req.headers.origin&&![origin,`http://localhost:${port}`].includes(String(req.headers.origin)))throw new Error('来源不允许');if(!req.headers.cookie?.split('; ').includes(`studio=${token}`))throw new Error('请先在浏览器打开工作台')}
  if(url.pathname==='/api/capabilities'){json(res,200,await capabilities());return}
@@ -118,7 +136,7 @@ const server=http.createServer(async(req,res)=>{try{
   json(res,201,workflow.create(input));return;
  }
  if(await projectMaterialSfxRoutes({req,res,url,parts,store,workflow,library,json,body,base}))return;
- if(await projectRoutes({req,res,url,parts,store,workflow,json,body,base,skills,editors,providers,skillRegistry}))return;
+ if(await projectRoutes({req,res,url,parts,store,workflow,json,body,base,skills,editors,providers,skillRegistry,previewServer}))return;
  if(await breakdownRoutes({req,res,url,parts,breakdown,json,body,sendFile,media}))return;
  if(await providerRoutes({req,res,url,parts,store,workflow,json,body,base,providers,uploadsRoot}))return;
  if(await libraryRoutes({req,res,url,parts,library,json,body,store,workflow,uploadsRoot}))return;
@@ -184,7 +202,28 @@ const server=http.createServer(async(req,res)=>{try{
   await sendFile(res,file,{'Content-Type':mime,'Cache-Control':'private, max-age=600'});return;
  }
  if(parts[0]==='media'&&parts.length===3){const project=store.get(parts[1]);let file;if(parts[2]==='final'&&project.outputJob)file=path.join(projectDirFor(project),'output/final.mp4');else{const revision=project.revisions[parts[2]]||findRevision(project,parts[2]);if(revision)file=path.join(projectDirFor(project),'previews',revision.jobId+'.mp4')}if(!file)throw new Error('预览尚未生成');await media(req,res,file);return}
- if(parts[0]==='player'&&parts.length>=4){const project=store.get(parts[1]);const revision=findRevision(project,parts[2]);if(!revision)throw new Error('预览版本不存在');const relative=parts.slice(3).join('/');const htmlProject=Boolean(revision.artifact.nmt)&&relative.startsWith('project/');const directory=htmlProject?path.resolve(revision.cwd):relative.startsWith('public/')?path.resolve(revision.cwd,revision.artifact.source?.root||'.'):path.join(revision.cwd,'player');const file=path.resolve(directory,htmlProject?relative.slice('project/'.length):relative);if(!file.startsWith(directory+path.sep))throw new Error('无效路径');if(htmlProject)await (await import('./artifacts/collector.ts')).safeFile(revision.cwd,relative.slice('project/'.length));const ext=path.extname(file);await sendFile(res,file,{'Content-Type':ext==='.html'?'text/html; charset=utf-8':ext==='.js'?'application/javascript':ext==='.png'?'image/png':ext==='.svg'?'image/svg+xml':ext==='.jpg'?'image/jpeg':mimeForFile(file)});return}
+ if(parts[0]==='player'&&parts.length>=4){
+  const project=store.get(parts[1]),jobId=parts[2],revision=findRevision(project,jobId),job=store.jobs(project.id).find((entry:any)=>entry.id===jobId);
+  const requested=url.searchParams.get('hash');
+  const snapshotHash=requested||revision?.livePreview?.contentHash||job?.livePreview?.contentHash;
+  const snapshot=revision?.livePreview||job?.livePreview;
+  if(snapshot&&snapshotHash){
+   const destination=previewPlayerUrl(previewServer,project.id,jobId,snapshotHash)!;
+   const relative=parts.slice(3).map(encodeURIComponent).join('/');
+   const target=new URL(relative,destination);
+   // The workbench never runs Agent-authored scripts on its own origin.
+   res.writeHead(302,{Location:target.href});res.end();return;
+  }
+  // Historical projects without a frozen source snapshot retain their real
+  // reviewed media if it still exists. Never serve today's mutable HTML as a
+  // different historical revision.
+  if(revision&&parts.slice(3).join('/')==='index.html'){
+   const relative=path.posix.join('previews',revision.jobId+'.mp4');
+   try{await safeFile(projectDirFor(project),relative);res.writeHead(302,{Location:`/media/${encodeURIComponent(project.id)}/${encodeURIComponent(revision.jobId)}`});res.end();return}catch{}
+  }
+  throw new Error('此历史版本没有可恢复的独立实时预览或审核视频，请回到当前作品重新预览');
+ }
+
  if(parts[0]==='assets'&&req.method==='GET'){const dir=path.join(base,'apps/web/dist');const file=path.resolve(dir,parts.join('/'));if(!file.startsWith(dir+path.sep))throw new Error('无效路径');await sendFile(res,file,{'Content-Type':file.endsWith('.css')?'text/css':'application/javascript'});return}
  res.writeHead(404);res.end('Not found');
  }catch(e){
@@ -199,7 +238,7 @@ const shutdown=()=>{
  shuttingDown=true;
  console.log('[工作台] 等待当前任务和 Agent 进程结束后关闭服务。');
  void drainWorker(stopWorker,()=>workflow.busy||breakdown.running.size>0).then(()=>{
-  server.close(()=>{store.db.close();process.exit(0)});
+  server.close(()=>{void previewServer.close().finally(()=>{store.db.close();process.exit(0)})});
   server.closeAllConnections();
  }).catch(error=>{console.error(error);process.exit(1)});
 };

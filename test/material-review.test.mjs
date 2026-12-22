@@ -21,7 +21,7 @@ const html=(mark='A')=>`<!doctype html><meta charset="utf-8"><style>html,body{ma
 const nmt=()=>({entry:'s1.html',scenes:{s1:{entry:'s1.html'},s2:{entry:'s2.html'}},audioTracks:[]});
 function tinyMp4(file){mkdirSync(path.dirname(file),{recursive:true});execFileSync('ffmpeg',['-y','-v','error','-f','lavfi','-i','color=c=blue:s=320x180:r=12:d=2','-f','lavfi','-i','sine=frequency=440:duration=2','-shortest','-c:v','libx264','-pix_fmt','yuv420p','-c:a','aac',file])}
 
-test('素材创作成片审核：审片意见走单镜 review-repair，保留方案批准与单镜 final 渲染，不退回方案审核',async t=>{
+test('素材创作成片审核：审片意见走单镜 review-repair，保留方案批准与单镜预览渲染，不退回方案审核',async t=>{
  const dir=await mkdtemp(path.join(os.tmpdir(),'studio-material-review-'));t.after(()=>rm(dir,{recursive:true,force:true}));
  const store=new Store(dir);t.after(()=>store.db.close());
  const calls=[];const sceneRenders=[];const renderCalls=[];
@@ -75,10 +75,9 @@ test('素材创作成片审核：审片意见走单镜 review-repair，保留方
  assert.match(repairCall.task.note.text.includes('第二镜换个标题')?'第二镜换个标题':'',/第二镜/);
  const lastSceneRender=sceneRenders.at(-1);
  assert.equal(lastSceneRender.sceneId,'s2');
- assert.equal(lastSceneRender.quality,'final');
- assert.equal(lastSceneRender.forceSingleSample,true);
+ assert.equal(lastSceneRender.quality,'preview');
  assert.equal(renderCalls.at(0).quality,'preview');
  assert.equal(renderCalls.at(0).forceSingleSample,true);
  // 脚本段落级审片（未走 review-repair）
- assert.ok(x.revisions.production?.draft?.qa);
+ assert.equal(x.revisions.production.reviewVerified,false,'只有单镜修订时不能将旧完整预览当作新版本核验');
 });

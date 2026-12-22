@@ -1,17 +1,18 @@
 import path from 'node:path';
+import os from 'node:os';
 import {createServer} from 'node:http';
 import {createReadStream} from 'node:fs';
 import {mkdir,readFile,writeFile,rename,rm,cp,stat} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import {browserPath} from './engine.ts';
-import {safeFile,fileHash} from '../../server/src/artifacts/collector.ts';
+import {safeFile,safePreviewFile,fileHash} from '../../server/src/artifacts/collector.ts';
 import {run} from '../../server/src/agents/process.ts';
 import {mimeForFile} from '../../../packages/shared/src/assets.ts';
 import type {NmtProject} from '../../../packages/shared/src/sound.ts';
 import {muxAudio} from '../../server/src/artifacts/audio-mix.ts';
 import {prepareSoundEvents} from '../../server/src/skills/sound-events.ts';
 
-export const NMT_RENDER_VERSION=1;
+export const NMT_RENDER_VERSION=2;
 export async function installHtmlClock(page:any){
  await page.evaluateOnNewDocument(()=>{
   const w=window as any;const NativeDate=Date;let state=1;w.__mvTime=0;
@@ -29,7 +30,8 @@ export async function serveHtmlProject(cwd:string){
  const server=createServer(async(req,res)=>{
   try{
    const relative=decodeURIComponent(new URL(req.url!,'http://localhost').pathname.slice(1));
-   const file=await safeFile(cwd,relative);const size=(await stat(file)).size;
+   const safe=await safePreviewFile(cwd,relative);if(!safe)throw new Error('资源不属于作品依赖');
+   const file=safe.file,size=(await stat(file)).size;
    const range=/^bytes=(\d+)-(\d*)$/.exec(String(req.headers.range||''));
    const headers={'Content-Type':mimeForFile(file),'Cache-Control':'no-store','Accept-Ranges':'bytes'};
    if(range){
@@ -79,10 +81,10 @@ export async function seekHtmlPage(page:any,time:number){
  },time);
 }
 
-export async function buildHtmlPlayer(cwd:string,a:any){
+export async function buildHtmlPlayer(cwd:string,a:any,{audioSrc='audio.m4a' as string|null}={}){
  await mkdir(path.join(cwd,'player'),{recursive:true});
  const spec=JSON.stringify({nmt:a.nmt,fps:a.fps,width:a.width,height:a.height,scenes:a.scenes}).replace(/</g,'\\u003c');
- await writeFile(path.join(cwd,'player/index.html'),`<!doctype html><meta charset="utf-8"><style>body{margin:0;background:#151820;color:white;font:14px sans-serif}#view{position:relative;overflow:hidden;width:100%;aspect-ratio:${a.width}/${a.height}}iframe{border:0;transform-origin:0 0;position:absolute}nav{display:flex;gap:8px;padding:8px}input{flex:1}</style><div id="view"><iframe id="picture" sandbox="allow-scripts allow-same-origin"></iframe></div><audio id="audio" src="audio.m4a" preload="metadata"></audio><nav><button id="play">播放</button><select id="scene"><option value="">整片</option></select><input id="seek" type="range" min="0" step="1"><output id="time"></output></nav><script>
+ await writeFile(path.join(cwd,'player/index.html'),`<!doctype html><meta charset="utf-8"><style>body{margin:0;background:#151820;color:white;font:14px sans-serif}#view{position:relative;overflow:hidden;width:100%;aspect-ratio:${a.width}/${a.height}}iframe{border:0;transform-origin:0 0;position:absolute}nav{display:flex;gap:8px;padding:8px}input{flex:1}</style><div id="view"><iframe id="picture" sandbox="allow-scripts allow-same-origin"></iframe></div><audio id="audio"${audioSrc?` src="${audioSrc}"`:''} preload="metadata"></audio><nav><button id="play">播放</button><select id="scene"><option value="">整片</option></select><input id="seek" type="range" min="0" step="1"><output id="time"></output></nav><script>
 const spec=${spec};const picture=document.querySelector('#picture'),slider=document.querySelector('#seek'),select=document.querySelector('#scene');
 const audio=document.querySelector('#audio');function stop(){playing=false;audio.pause()}
 const total=spec.scenes.reduce((n,s)=>Math.max(n,s.startFrame+s.durationFrames),0);slider.max=total-1;let frame=0,playing=false,last=0,loaded='',pending=Promise.resolve();
@@ -100,23 +102,25 @@ window.addEventListener('message',e=>{if(e.source===parent&&e.data?.type==='seek
 }
 
 async function inputHashes(cwd:string,files:string[]){
- return Promise.all([...new Set(files)].sort().map(async file=>({file,sha256:await fileHash(await safeFile(cwd,file))})));
+ return Promise.all([...new Set(files)].sort().map(async file=>{const safe=await safePreviewFile(cwd,file);if(!safe)throw new Error('渲染依赖越界或属于运行时目录：'+file);return {file:safe.relative,sha256:await fileHash(safe.file)}}));
 }
 
 export async function renderHtml({cwd,artifact:a,output,quality='preview',sceneId,signal,onLog=()=>{},partial=false,forceSingleSample=false,onlyScenes}:{cwd:string;artifact:any;output:string;quality?:string;sceneId?:string;signal?:AbortSignal;onLog?:(s:string)=>void;partial?:boolean;forceSingleSample?:boolean;onlyScenes?:string[]}){
  const spec:NmtProject=a.nmt;if(!spec?.entry)throw new Error('NMT 产物缺少 HTML 入口');
  // 素材创作固定每帧只截图一次：忽略产物里的运动模糊多采样声明。
- const samples=forceSingleSample?1:(spec.motionBlurSamples??1);
+ const samples=forceSingleSample||quality!=='final'?1:(spec.motionBlurSamples??1);
+ const scale=quality==='final'?1:.5;
  if(!Number.isInteger(samples)||samples<1||samples>8)throw new Error('motionBlurSamples 必须为 1–8，默认 1');
  const only=Array.isArray(onlyScenes)?new Set(onlyScenes):null;
  const scenes=(sceneId?a.scenes.filter((s:any)=>s.id===sceneId):quality==='pilot'?a.scenes.slice(0,1):a.scenes).filter((s:any)=>!only||only.has(s.id));
  if(!scenes.length)throw new Error('没有可渲染片段');
  const root=path.join(cwd,'.runtime/nmt');await mkdir(root,{recursive:true});await mkdir(path.dirname(output),{recursive:true});
- await buildHtmlPlayer(cwd,a);
  const server=await serveHtmlProject(cwd);
  const {default:puppeteer}=await import('puppeteer-core');let browser:any;
  const clips:string[]=[],actual:any[]=[],renderedScenes:string[]=[],reusedScenes:string[]=[],failed:Array<{sceneId:string;error:string}>=[],renderedSceneIds:string[]=[];let captures=0;
- const started=Date.now();
+ const started=Date.now(),renderInputs=new Map<string,string>();
+ const remember=(inputs:{file:string;sha256:string}[])=>{for(const item of inputs)renderInputs.set(item.file,item.sha256)};
+ const abort=()=>{if(browser)void browser.close().catch(()=>{})};signal?.addEventListener('abort',abort,{once:true});
  try{
   for(const scene of scenes){
    if(signal?.aborted)throw new Error('用户取消');
@@ -128,49 +132,73 @@ export async function renderHtml({cwd,artifact:a,output,quality='preview',sceneI
      // Required declarations cover dependencies that aren't requested by the
      // browser (e.g. data in workers); requested local assets are also tracked.
      const files=[entry,...(spec.dependencies||[]),...(segment?.dependencies||[]),...(prior?.dependencies||[])];
-     const settings={version:NMT_RENDER_VERSION,entry,local,offset:local?0:scene.startFrame,frames:scene.durationFrames,fps:a.fps,width:a.width,height:a.height,quality,samples};
-     let key=digest({settings,files:await inputHashes(cwd,files)});
+     const settings={version:NMT_RENDER_VERSION,entry,local,offset:local?0:scene.startFrame,frames:scene.durationFrames,fps:a.fps,width:a.width,height:a.height,quality,samples,scale};
+     const knownInputs=await inputHashes(cwd,files);
+     let key=digest({settings,files:knownInputs});
      let clip=path.join(root,key+'.mp4');
      if(prior?.key===key&&prior.clipSha===await fileHash(clip).catch(()=>null)){
-      clips.push(clip);actual.push(...(prior.events||[]).map((e:any)=>({...e,sceneId:scene.id,frame:scene.startFrame+e.localFrame})));reusedScenes.push(scene.id);renderedSceneIds.push(scene.id);onLog(`[NMT 缓存] ${scene.id}\n`);continue;
+      remember(knownInputs);clips.push(clip);actual.push(...(prior.events||[]).map((e:any)=>({...e,sceneId:scene.id,frame:scene.startFrame+e.localFrame})));reusedScenes.push(scene.id);renderedSceneIds.push(scene.id);onLog(`[NMT 缓存] ${scene.id}\n`);continue;
      }
      if(!browser)browser=await puppeteer.launch({executablePath:browserPath(),headless:true,pipe:true,args:['--force-color-profile=srgb','--hide-scrollbars','--disable-background-timer-throttling']});
-     const dependencies=new Set(files);const page=await browser.newPage();await installHtmlClock(page);
-     await page.setViewport({width:a.width,height:a.height,deviceScaleFactor:1});
-     const errors:string[]=[];page.on('pageerror',(e:any)=>errors.push(e.message));
-     await page.setRequestInterception(true);
-     page.on('request',(request:any)=>{
-      const url=new URL(request.url());
-      if(url.origin===server.url){dependencies.add(decodeURIComponent(url.pathname.slice(1)));void request.continue()}
-      else if(['data:','blob:','about:'].includes(url.protocol))void request.continue();
-      else{errors.push('导出禁止未固定的外部资源：'+url.origin);void request.abort()}
-     });
-     await page.goto(server.url+'/'+entry.split('/').map(encodeURIComponent).join('/')+'?render=1',{waitUntil:'networkidle0'});
-     await page.evaluate(async()=>{const w=window as any;if(!w.ready||typeof w.renderAt!=='function')throw new Error('HTML 必须提供 ready 和 renderAt(t)');await w.ready;await document.fonts.ready;await Promise.all(Array.from(document.images).map(img=>img.decode()))});
-     const events=await page.evaluate(()=>Array.isArray((window as any).CUES)?(window as any).CUES:[]);
-     const normalized=events.map((e:any)=>({...e,sceneId:scene.id,localFrame:Number.isInteger(e.localFrame)?e.localFrame:Math.round(Number(e.t??e.time)*a.fps)-(local?0:scene.startFrame)})).filter((e:any)=>e.localFrame>=0&&e.localFrame<scene.durationFrames);
-     actual.push(...normalized.map((e:any)=>({...e,frame:scene.startFrame+e.localFrame})));
+     const dependencies=new Set(files),pages:any[]=[],errors:string[]=[];
      const frames=path.join(root,'frames-'+digest(scene.id));await rm(frames,{recursive:true,force:true});await mkdir(frames);
      try{
-      const count=scene.durationFrames*samples;
-      for(let index=0;index<count;index++){
+      const count=scene.durationFrames*samples,requested=Number(process.env.STUDIO_NMT_WORKERS||0);
+      const workers=Math.min(count,requested?Math.max(1,Math.min(6,Math.trunc(requested)||1)):count<120?1:Math.max(1,Math.min(6,(os.availableParallelism?.()||os.cpus().length)-2,Math.floor((os.totalmem()/2**30-6)/1.5))));
+      onLog(`[NMT] ${scene.id}: ${count} captures on ${workers} workers\n`);
+      const openPage=async()=>{
        if(signal?.aborted)throw new Error('用户取消');
-       const frame=Math.floor(index/samples),sub=index%samples;
-       const t=((local?0:scene.startFrame)+frame+(samples===1?0:(sub+.5)/samples))/a.fps;
-       await seekHtmlPage(page,t);
-       if(errors.length)throw new Error(errors.join('；'));
-       await page.screenshot({type:'png',path:path.join(frames,String(index).padStart(6,'0')+'.png')});captures++;
-       if(index%samples===samples-1)onLog(`[NMT] ${scene.id} ${frame+1}/${scene.durationFrames} 帧\n`);
-      }
-      // Include resources discovered lazily by seek/renderAt in the final key.
-      key=digest({settings,files:await inputHashes(cwd,[...dependencies])});clip=path.join(root,key+'.mp4');
+       const page=await browser.newPage();pages.push(page);await installHtmlClock(page);
+       await page.setViewport({width:a.width,height:a.height,deviceScaleFactor:scale});
+       page.on('pageerror',(error:any)=>errors.push(error.message));
+       page.on('response',(response:any)=>{if(response.status()>=400&&!response.url().endsWith('/favicon.ico'))errors.push('渲染依赖加载失败：'+response.status())});
+       await page.setRequestInterception(true);
+       page.on('request',(request:any)=>{
+        const url=new URL(request.url());
+        if(url.origin===server.url){const relative=decodeURIComponent(url.pathname.slice(1));if(relative!=='favicon.ico')dependencies.add(relative);void request.continue()}
+        else if(['data:','blob:','about:'].includes(url.protocol))void request.continue();
+        else{errors.push('导出禁止未固定的外部资源：'+url.origin);void request.abort()}
+       });
+       await page.goto(server.url+'/'+entry.split('/').map(encodeURIComponent).join('/')+'?render=1',{waitUntil:'networkidle0',timeout:30000});
+       await page.evaluate(async()=>{const w=window as any;if(!w.ready||typeof w.renderAt!=='function')throw new Error('HTML 必须提供 ready 和 renderAt(t)');await w.ready;await document.fonts.ready;await Promise.all(Array.from(document.images).map(img=>img.decode()))});
+       return page;
+      };
+      const opened=await Promise.allSettled(Array.from({length:workers},openPage));
+      const failedOpen=opened.find(item=>item.status==='rejected');if(failedOpen?.status==='rejected')throw failedOpen.reason;
+      const available=opened.map(item=>(item as PromiseFulfilledResult<any>).value);
+      const events=await available[0].evaluate(()=>Array.isArray((window as any).CUES)?(window as any).CUES:[]);
+      const normalized=events.map((e:any)=>({...e,sceneId:scene.id,localFrame:Number.isInteger(e.localFrame)?e.localFrame:Math.round(Number(e.t??e.time)*a.fps)-(local?0:scene.startFrame)})).filter((e:any)=>e.localFrame>=0&&e.localFrame<scene.durationFrames);
+      actual.push(...normalized.map((e:any)=>({...e,frame:scene.startFrame+e.localFrame})));
+      let next=0,finished=0,workerError:any=null;
+      await Promise.all(available.map(async page=>{
+       try{
+        for(;;){
+         if(signal?.aborted)throw new Error('用户取消');if(workerError)return;
+         const index=next++;if(index>=count)return;
+         const frame=Math.floor(index/samples),sub=index%samples;
+         const t=((local?0:scene.startFrame)+frame+(samples===1?0:(sub+.5)/samples))/a.fps;
+         await seekHtmlPage(page,t);
+         if(errors.length)throw new Error(errors.join('；'));
+         await page.screenshot({type:'png',path:path.join(frames,String(index).padStart(6,'0')+'.png')});captures++;finished++;
+         if(finished%samples===0)onLog(`[NMT] ${scene.id} ${Math.floor(finished/samples)}/${scene.durationFrames} 帧\n`);
+        }
+       }catch(error){workerError||=error}
+      }));
+      if(workerError)throw workerError;
+      // Include real resources discovered by any worker in the approval input
+      // list and cache key, not only those listed in the original manifest.
+      const inputs=await inputHashes(cwd,[...dependencies]);remember(inputs);
+      key=digest({settings,files:inputs});clip=path.join(root,key+'.mp4');
       const tmp=clip+'.partial.mp4';
       const args=['-y','-v','error','-framerate',String(a.fps*samples),'-i',path.join(frames,'%06d.png')];
-      if(samples>1)args.push('-vf',`tmix=frames=${samples},select=eq(mod(n\\,${samples})\\,${samples-1}),setpts=N/(${a.fps}*TB)`);
-      args.push('-r',String(a.fps),'-frames:v',String(scene.durationFrames),'-an','-c:v','libx264','-preset','fast','-crf',quality==='final'?'18':'25','-pix_fmt','yuv420p',tmp);
+      const filters:string[]=[];
+      if(samples>1)filters.push(`tmix=frames=${samples},select=eq(mod(n\\,${samples})\\,${samples-1}),setpts=N/(${a.fps}*TB)`);
+      if(scale!==1)filters.push(`scale=${a.width}:${a.height}`);
+      if(filters.length)args.push('-vf',filters.join(','));
+      args.push('-r',String(a.fps),'-frames:v',String(scene.durationFrames),'-an','-c:v','libx264','-preset',quality==='final'?'fast':'veryfast','-crf',quality==='final'?'18':'26','-pix_fmt','yuv420p',tmp);
       await run('ffmpeg',args,{cwd,signal,timeout:120000});await rename(tmp,clip);
       await writeFile(recordFile,JSON.stringify({key,clipSha:await fileHash(clip),dependencies:[...dependencies],events:normalized}));
-     }finally{await page.close();await rm(frames,{recursive:true,force:true})}
+     }finally{await Promise.allSettled(pages.map(page=>page.close()));await rm(frames,{recursive:true,force:true})}
 
    clips.push(clip);renderedScenes.push(scene.id);renderedSceneIds.push(scene.id);
    }catch(sceneError:any){
@@ -180,7 +208,7 @@ export async function renderHtml({cwd,artifact:a,output,quality='preview',sceneI
    }
   }
   if(!clips.length&&failed.length)throw Object.assign(new Error(`所有镜头渲染失败：${failed.map(f=>`${f.sceneId} ${f.error}`).join('；')}`),{failedScenes:failed.map(f=>f.sceneId),renderErrors:failed});
- }finally{if(browser)await browser.close();await server.close()}
+ }finally{signal?.removeEventListener('abort',abort);if(browser)await browser.close().catch(()=>{});await server.close()}
  const concat=path.join(root,'concat-'+digest(clips)+'.txt');await writeFile(concat,clips.map(clip=>'file '+quoted(clip)).join('\n'));
  const silent=path.join(root,'silent-'+digest(clips)+'.mp4');
  await run('ffmpeg',['-y','-v','error','-f','concat','-safe','0','-i',concat,'-c','copy',silent],{cwd,signal,timeout:120000});
@@ -188,10 +216,7 @@ export async function renderHtml({cwd,artifact:a,output,quality='preview',sceneI
  const tracks=[...(spec.audioTracks||[]),...sound.events.filter(e=>e.status==='resolved'&&e.file&&Number.isInteger(e.frame)).map(e=>({file:e.file!,startFrame:e.frame-(e.anchorOffsetFrames||0),durationFrames:e.durationFrames,gainDb:e.gainDb,sourceOffsetSeconds:e.sourceOffsetSeconds,kind:'sfx' as const}))];
  const renderedScenesList=scenes.filter((s:any)=>renderedSceneIds.includes(s.id));
  const mixed=await muxAudio(cwd,silent,output,tracks,{fps:a.fps,startFrame:renderedScenesList[0]?.startFrame||0,durationFrames:renderedScenesList.reduce((n:number,s:any)=>n+s.durationFrames,0),signal});
- if(!sceneId)await rm(path.join(cwd,'player/audio.m4a'),{force:true});
- if(!sceneId&&tracks.length){
-  await run('ffmpeg',['-y','-v','error','-i',output,'-vn','-c:a','copy',path.join(cwd,'player/audio.m4a')],{cwd,signal,timeout:30000}).catch(()=>{});
- }
- const result={engine:'nmt',soundEvents:sound.events,captures,renderedScenes,reusedScenes,durationMs:Date.now()-started,warnings:[...sound.warnings,...mixed.warnings],...(failed.length?{partial:true,failedScenes:failed.map(f=>f.sceneId),renderErrors:failed}:{})};
+ for(const relative of [...tracks.map(track=>track.file),'sound-plan.json','audio/sfx-index.json']){const safe=await safePreviewFile(cwd,relative);if(safe)renderInputs.set(safe.relative,await fileHash(safe.file))}
+ const result={engine:'nmt',renderInputs:[...renderInputs].sort(([a],[b])=>a.localeCompare(b)).map(([path,sha256])=>({path,sha256})),soundEvents:sound.events,captures,renderedScenes,reusedScenes,durationMs:Date.now()-started,warnings:[...sound.warnings,...mixed.warnings],...(failed.length?{partial:true,failedScenes:failed.map(f=>f.sceneId),renderErrors:failed}:{})};
  await writeFile(path.join(root,'last-render.json'),JSON.stringify(result,null,2));return result;
 }

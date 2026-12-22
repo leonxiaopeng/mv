@@ -17,12 +17,11 @@ export function phaseStatus(project:any,phase:any){
  }
  if(phase?.platform==='plan')return project.revisions?.plan?(project.checkpoints?.plan?.status==='approved'?'done':'active'):'pending';
  if(phase?.platform==='keyframes'){
-  if(!inFlow('keyframes'))return project.checkpoints?.plan?.status==='approved'?'done':'pending';
+  if(!inFlow('keyframes'))return 'pending';
   return project.revisions?.keyframes?(project.checkpoints?.keyframes?.status==='approved'?'done':'active'):'pending';
  }
  if(phase?.platform==='storyboard'){
-  if(project.revisions?.production)return 'done';
-  if(!inFlow('storyboard'))return project.checkpoints?.plan?.status==='approved'?'done':'pending';
+  if(!inFlow('storyboard'))return 'pending';
   if(project.revisions?.storyboard)return project.checkpoints?.storyboard?.status==='approved'?'done':'active';
   if(project.revisions?.keyframes)return 'active';
   return 'pending';
@@ -33,6 +32,6 @@ export function phaseStatus(project:any,phase:any){
   if(!inFlow('storyboard')&&project.checkpoints?.plan?.status==='approved')return 'active';
   return 'pending';
  }
- if(phase?.platform==='export')return project.status==='COMPLETED'?'done':(project.checkpoints?.delivery?.status==='approved'?'active':'pending');
- return project.revisions?.plan?'done':'pending';
+ if(phase?.platform==='export')return project.status==='COMPLETED'&&project.outputJob?'done':(project.checkpoints?.delivery?.status==='approved'&&project.deliveryMode!=='preview'?'active':'pending');
+ return 'pending';
 }

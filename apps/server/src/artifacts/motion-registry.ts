@@ -17,8 +17,6 @@ import {themeIds,themes} from '../../../../packages/themes/src/index.ts';
 //    projects. Their source lives in the Skill directory.
 //  * components — the platform's timeline engine components, used only when a
 //    project ships timeline.json and is rendered by apps/renderer.
-export const MOTION_REGISTRY_FILE=contextPath('', 'motion-registry.json').replace(/^\//,'');
-
 export interface MotionRegistryOptions {
  skillId?:string|null;
  cards?:any[];

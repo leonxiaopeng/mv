@@ -1,3 +1,4 @@
+import {writePreviewVideo} from './fixtures/real-preview.mjs';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,mkdir,readFile,writeFile,rm,access} from 'node:fs/promises';
@@ -8,7 +9,6 @@ import {Workflow} from '../apps/server/src/workflow/machine.ts';
 import {IndexedArtifactAdapter} from '../apps/server/src/artifacts/collector.ts';
 import {validateArtifact,validatePlan,validateCreativePlan,mergeLockedNarration} from '../packages/shared/src/contracts.ts';
 import {hasRecordedNarration} from '../apps/server/src/workflow/script.ts';
-import {NativeSkillAdapter} from '../apps/server/src/skills/native.ts';
 
 const creativeScript=(overrides={})=>({
  source:'audio/voice.wav',
@@ -50,8 +50,8 @@ async function setup(t,executeOverride){
   return {workDir:cwd,summary:'完成'}
  })};
  const skillRoot=path.join(root,'fixture-skill');await mkdir(skillRoot,{recursive:true});await writeFile(path.join(skillRoot,'SKILL.md'),'# fixture skill');
- const skill={id:'alternative',check:async()=>{},prepareTask:async(task)=>task.stage==='conversation'?'【Skill 对话任务】':'【Skill 任务】',validateOutput:validateArtifact,validatePlan,readDirs:async()=>[skillRoot]};
- const renderer={check:async()=>{},render:async(cwd,a,output)=>{await mkdir(path.dirname(output),{recursive:true});await writeFile(output,'test-only')}};
+ const skill={id:'alternative',check:async()=>{},validateOutput:validateArtifact,validatePlan,readDirs:async()=>[skillRoot]};
+ const renderer={check:async()=>{},render:async(cwd,a,output,quality)=>writePreviewVideo(cwd,a,output,quality)};
  const w=new Workflow({store,root,uploadsRoot:path.join(root,'uploads'),agents:{replacement:agent},skills:{alternative:skill},artifacts:{indexed:new IndexedArtifactAdapter()},renderer});
  const config=Object.fromEntries(['plan','keyframes','storyboard','production'].map(stage=>[stage,{agent:'replacement',skill:'alternative',artifact:'indexed'}]));
  const p=w.create({aspect:'9:16',title:'script',brief:'script',config});
@@ -137,7 +137,8 @@ test('对话阶段接入 Skill、素材清单和脚本文件；Agent 直接改�
  assert.ok(JSON.parse(await readFile(path.join(seen.cwd,'skills_producer/context/sound-tools.json'),'utf8')).tools.some(tool=>tool.role==='review'));
  assert.equal(seen.hasManifest,true);
  assert.match(seen.prompt,/creative-script\.json/);
- assert.match(seen.prompt,/Skill 对话任务/);
+ assert.match(seen.prompt,/普通对话不要求重新制作/);
+ assert.match(seen.prompt,/涉及作品修改时交付新版本供复核/);
  assert.match(seen.prompt,/已有录音或字幕的真实口播内容/);
  assert.equal(seen.current.paragraphs[0].narration,'大家好。今天我们讲三个重点。');
  const project=store.get(p.id);
@@ -223,20 +224,6 @@ test('后续关键帧/首镜阶段可持续修订脚本并传给下一阶段，�
  assert.equal(project.checkpoints.storyboard.status,'pending');
 });
 
-test('Skill 任务书在规划/对话/后续阶段明确动态脚本与对话协作要求',async t=>{
- const root=await mkdtemp(path.join(os.tmpdir(),'skill-script-'));t.after(()=>rm(root,{recursive:true,force:true}));
- await mkdir(path.join(root,'references'),{recursive:true});await writeFile(path.join(root,'SKILL.md'),'# skill');await writeFile(path.join(root,'references/rules.md'),'# rules');
- const adapter=new NativeSkillAdapter({id:'fixture-skill',env:'FIXTURE_SKILL_PATH',candidates:['/nonexistent'],required:['SKILL.md','references/rules.md'],intro:'测试 Skill'},{root});
- const planPrompt=await adapter.prepareTask({id:'j1',stage:'plan',brief:'说明',assets:[]});
- assert.match(planPrompt,/可选 script/);
- assert.match(planPrompt,/Skill 原生/);
- const conversationPrompt=await adapter.prepareTask({id:'j2',stage:'conversation',brief:'说明',assets:[],script:creativeScript()});
- assert.match(conversationPrompt,/创作对话协作阶段/);
- assert.match(conversationPrompt,/creative-script\.json/);
- assert.match(conversationPrompt,/保存到当前原生产物/);
- assert.match(conversationPrompt,/真实口播原文/);
-});
-
 test('单段 AI 修改只采纳目标段落，其他段落与全局脚本字段保持原样，真实口播继续锁定',async t=>{
  let seen=null;
  const scriptTwo={
@@ -285,7 +272,7 @@ test('单段 AI 修改只采纳目标段落，其他段落与全局脚本字段�
  assert.equal(seen.task.targetInstruction,'第一段关键词更具体，并说明素材用途');
  assert.match(seen.prompt,/单段修改任务/);
  assert.match(seen.prompt,/只修改创作脚本 段落 1/);
- assert.match(seen.prompt,/platform|平台只会采纳目标段落/);
+ assert.match(seen.prompt,/平台只会采纳 paragraphs\[0\]/);
  assert.equal(project.script.paragraphs[0].narration,'第一段口播。');
  assert.equal(project.script.paragraphs[0].startSeconds,0);
  assert.deepEqual(project.script.paragraphs[0].onScreen.keywords,['新词','具体画面']);

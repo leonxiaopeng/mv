@@ -28,8 +28,8 @@ function parseSubtitle(text:string){
  return {cues,duration:end||null,samples};
 }
 
-export async function probeMedia(file:string){
- const info=JSON.parse(await run('ffprobe',['-v','error','-show_entries','format=duration,format_name,size:stream=codec_type,codec_name,width,height,duration,sample_rate,channels','-of','json',file],{timeout:30000}));
+export async function probeMedia(file:string,{timeoutMs=30000}:{timeoutMs?:number}={}){
+ const info=JSON.parse(await run('ffprobe',['-v','error','-show_entries','format=duration,format_name,size:stream=codec_type,codec_name,width,height,duration,sample_rate,channels','-of','json',file],{timeout:timeoutMs}));
  const streams=info.streams||[];
  const video=streams.find((stream:any)=>stream.codec_type==='video');
  const audio=streams.find((stream:any)=>stream.codec_type==='audio');
@@ -56,7 +56,7 @@ async function extractKeyframes(file:string,duration:number,outputDir:string,ass
 
 export function assetIdFor(relativePath:string){return 'a_'+createHash('sha256').update(relativePath).digest('hex').slice(0,12)}
 
-export async function analyzeAsset(asset:any,{keyframeDir}:{keyframeDir?:string}={}):Promise<AssetRecord>{
+export async function analyzeAsset(asset:any,{keyframeDir,probeTimeoutMs}:{keyframeDir?:string;probeTimeoutMs?:number}={}):Promise<AssetRecord>{
  const relativePath=relativeAssetPath(asset),type=assetKind(relativePath) as any,file=asset.path;
  const info=await stat(file);
  const record:AssetRecord={
@@ -77,7 +77,7 @@ export async function analyzeAsset(asset:any,{keyframeDir}:{keyframeDir?:string}
  if(asset.needId)record.needId=asset.needId;
  if(isMediaKind(type)){
   try{
-   const probe=await probeMedia(file);
+   const probe=await probeMedia(file,{timeoutMs:probeTimeoutMs});
    Object.assign(record.metadata,probe);
    record.duration=probe.durationSeconds??null;
    record.analysisStatus='probed';

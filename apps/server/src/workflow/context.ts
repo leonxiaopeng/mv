@@ -12,9 +12,7 @@ export const RUNTIME_DIR = 'ai_runtime';
 
 export const contextPath = (cwd: string, file: string) => path.join(cwd, ...CONTEXT_DIR.split('/'), file);
 export const runtimePath = (cwd: string, file: string) => path.join(cwd, ...RUNTIME_DIR.split('/'), file);
-export const skillPath = (cwd: string, file: string) => path.join(cwd, ...SKILLS_PRODUCER_DIR.split('/'), file);
 export const contextRel = (file: string) => `${CONTEXT_DIR}/${file}`;
-export const runtimeRel = (file: string) => `${RUNTIME_DIR}/${file}`;
 
 export async function ensureContextDir(cwd: string) {
  await mkdir(contextPath(cwd, ''), {recursive: true});

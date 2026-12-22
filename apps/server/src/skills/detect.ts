@@ -1,6 +1,6 @@
 import {access,readFile,readdir,stat} from 'node:fs/promises';
 import path from 'node:path';
-import {emptyCapabilities,mergeCapabilities,SKILL_CAPABILITIES} from '../../../../packages/shared/src/skills.ts';
+import {emptyCapabilities,mergeCapabilities} from '../../../../packages/shared/src/skills.ts';
 import {skillFingerprint} from '../../../../packages/shared/src/contracts.ts';
 import type {SkillCapability,SkillManifest,SkillResource} from '../../../../packages/shared/src/types.ts';
 
@@ -76,5 +76,3 @@ export function compareManifests(previous:SkillManifest|undefined,next:SkillMani
  if(previous.fingerprint!==next.fingerprint){return {...next,upgradedFrom:previous.version,requiresRevalidation:true}}
  return {...next,requiresRevalidation:Boolean(previous.requiresRevalidation)}
 }
-
-export function checkedCapabilities(manifest:SkillManifest){return SKILL_CAPABILITIES.filter(key=>manifest.capabilities[key]?.available)}

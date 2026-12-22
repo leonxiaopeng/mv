@@ -36,7 +36,7 @@ function migrateProject(project:any){
 export class Store {
  db:DatabaseSync;
  private stmt=new Map<string,StatementSync>();
- constructor(root){mkdirSync(root,{recursive:true});this.db=new DatabaseSync(path.join(root,'studio.db'));this.db.exec(`PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY, body TEXT NOT NULL); CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, project TEXT NOT NULL, stage TEXT NOT NULL, status TEXT NOT NULL, body TEXT NOT NULL); CREATE TABLE IF NOT EXISTS interactions(id TEXT PRIMARY KEY, project TEXT NOT NULL, task TEXT NOT NULL, status TEXT NOT NULL, body TEXT NOT NULL); CREATE TABLE IF NOT EXISTS messages(id TEXT PRIMARY KEY, project TEXT NOT NULL, task TEXT, role TEXT NOT NULL, body TEXT NOT NULL); CREATE TABLE IF NOT EXISTS library_assets(id TEXT PRIMARY KEY, sha256 TEXT UNIQUE NOT NULL, kind TEXT NOT NULL, status TEXT NOT NULL, body TEXT NOT NULL);`);this.db.exec("UPDATE jobs SET status='queued' WHERE status='running'");this.migrate();}
+ constructor(root){mkdirSync(root,{recursive:true});this.db=new DatabaseSync(path.join(root,'studio.db'));this.db.exec(`PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY, body TEXT NOT NULL); CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, project TEXT NOT NULL, stage TEXT NOT NULL, status TEXT NOT NULL, body TEXT NOT NULL); CREATE TABLE IF NOT EXISTS interactions(id TEXT PRIMARY KEY, project TEXT NOT NULL, task TEXT NOT NULL, status TEXT NOT NULL, body TEXT NOT NULL); CREATE TABLE IF NOT EXISTS messages(id TEXT PRIMARY KEY, project TEXT NOT NULL, task TEXT, role TEXT NOT NULL, body TEXT NOT NULL); CREATE TABLE IF NOT EXISTS library_assets(id TEXT PRIMARY KEY, sha256 TEXT UNIQUE NOT NULL, kind TEXT NOT NULL, status TEXT NOT NULL, body TEXT NOT NULL);`);this.migrate();this.recoverJobs();}
  /** Cached prepared statement; sqlite keeps the compiled plan alive between calls. */
  sql(query:string):StatementSync{
   let statement=this.stmt.get(query);
@@ -52,11 +52,21 @@ export class Store {
    if(project.status!==before||project.history?.at(-1)?.migratedFrom)this.sql('INSERT OR REPLACE INTO projects VALUES(?,?)').run(row.id,JSON.stringify(project));
   }
  }
+ recoverJobs(){
+  for(const row of this.sql("SELECT body FROM jobs WHERE status='running' OR status='queued'").all()){
+   const job=JSON.parse(String(row.body));let project:any=null;try{project=this.get(job.project)}catch{}
+   const hasNewer=project&&this.jobs(job.project).some((other:any)=>other.id!==job.id&&other.createdAt>job.createdAt&&['queued','running','waiting'].includes(other.status));
+   const invalid=!project||hasNewer||job.cancelRequested||(['CREATED','COMPLETED'].includes(project.status)||project.status==='WAITING_INPUT'&&job.stage!=='conversation')||(job.expectedPlanHash&&project.revisions?.plan?.hash!==job.expectedPlanHash)||(job.expectedWorkHash&&project.revisions?.production?.hash!==job.expectedWorkHash);
+   if(invalid){job.status='cancelled';job.error=job.error||'任务已取消或授权版本失效';job.finishedAt=new Date().toISOString();if(project&&!hasNewer&&job.cancelRequested){project.status=['preview-refresh','workbench-preview','audio-review'].includes(job.stage)?job.previousStatus||project.status:'FAILED';project.failedStage=job.stage;project.error=job.error;this.save(project)}}
+   else job.status='queued';
+   this.job(job);
+  }
+ }
  transaction(fn){this.db.exec('BEGIN IMMEDIATE');try{const r=fn();this.db.exec('COMMIT');return r}catch(e){this.db.exec('ROLLBACK');throw e}}
  save(p){this.sql('INSERT OR REPLACE INTO projects VALUES(?,?)').run(p.id,JSON.stringify(p));return p}
  get(id){const r=this.sql('SELECT body FROM projects WHERE id=?').get(id);if(!r)throw new Error('项目不存在');return JSON.parse(String(r.body))}
  list(){return this.sql('SELECT body FROM projects ORDER BY rowid DESC').all().map(r=>JSON.parse(String(r.body)))}
- job(j){this.sql('INSERT OR REPLACE INTO jobs VALUES(?,?,?,?,?)').run(j.id,j.project,j.stage,j.status,JSON.stringify(j));return j}
+ job(j){const {_task,...body}=j;this.sql('INSERT OR REPLACE INTO jobs VALUES(?,?,?,?,?)').run(j.id,j.project,j.stage,j.status,JSON.stringify(body));return j}
  jobs(id){return this.sql('SELECT body,status FROM jobs WHERE project=? ORDER BY rowid').all(id).map(r=>({...JSON.parse(String(r.body)),status:r.status}))}
  next(){const r=this.sql("SELECT body FROM jobs WHERE status='queued' ORDER BY rowid LIMIT 1").get();return r&&JSON.parse(String(r.body))}
  interaction(value){this.sql('INSERT OR REPLACE INTO interactions VALUES(?,?,?,?,?)').run(value.interactionId,value.projectId,value.taskId,value.status,JSON.stringify(value));return value}

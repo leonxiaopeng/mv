@@ -224,18 +224,14 @@ export class BreakdownService{
   try{await adapter.check()}
   catch(error:any){return {skipped:true,reason:`本地 Agent 不可用（${error.message}），只完成了脚本拆片。`}}
   const dir=this.dirFor(record.id);
-  const prompt=`你是拆片执行器。应用目录：${dir}；Skill 目录：${this.skillRoot}；脚本目录：${this.skillRoot}/scripts。
-请先读取 ${this.skillRoot}/SKILL.md，按第 5-7 步完成工作：必须实际打开 frames/ 下每镜的 a/b 截帧（必要时用 python3 ${this.skillRoot}/scripts/look.py shots ${record.videoFile} --only <镜号> 生成连续帧）后再填写镜头表.json；不要把总览图或逐字稿猜测当成看过截帧。
-当前目录已有原片 ${record.videoFile}、逐字稿.json、切点.txt、切点-疑似.txt、frames/ 和 镜头表.json 骨架。
-要求：
-1. 只读写当前目录 ${dir} 内的文件；不要修改 ${this.skillRoot} 或其他目录。
-2. 在 镜头表.json 逐镜填完整字段（kind/role/point/relation/impact/carriers/ground/texts/motion/metaphor/note/frames），字段枚举和口径以 SKILL.md 与 templates/ 为准；随后运行：
-   python3 ${this.skillRoot}/scripts/validate.py --markdown 镜头表.md
-   python3 ${this.skillRoot}/scripts/stats.py 镜头表.json
-   校验不通过就修正后再运行。
-3. 按 templates/总结.example.md 的结构写出 总结.md（原片信息、比喻怎么画、新做法、候选配方、跨期对照）。
-4. 如果没有字幕且逐字稿为空，line 可以留空但不要编造口播；画面字段仍必须来自截帧。
-最终只回复两三句中文摘要：镜数、统计结果和未完成项。`;
+  const prompt=`拆片任务：应用目录 ${dir}；Skill 目录 ${this.skillRoot}；脚本目录 ${this.skillRoot}/scripts。
+当前目录已有原片 ${record.videoFile}、逐字稿.json、切点.txt、切点-疑似.txt、frames/ 和 镜头表.json 骨架。拆片文档与方法见 ${this.skillRoot}/SKILL.md。
+约定与产物：
+1. 工作目录：${dir}（只读写当前目录；${this.skillRoot} 只读）。
+2. 镜头表.json：逐镜字段 kind/role/point/relation/impact/carriers/ground/texts/motion/metaphor/note/frames，字段枚举与口径见 SKILL.md 与 templates/。每镜画面字段对应 frames/ 下该镜的 a/b 截帧（需要时可用 python3 ${this.skillRoot}/scripts/look.py shots ${record.videoFile} --only <镜号> 生成连续帧）；总览图与逐字稿不含截帧画面内容。无字幕且逐字稿为空时 line 留空，不编造口播。
+3. 校验脚本：python3 ${this.skillRoot}/scripts/validate.py --markdown 镜头表.md；python3 ${this.skillRoot}/scripts/stats.py 镜头表.json。
+4. 总结.md：结构见 templates/总结.example.md（原片信息、比喻怎么画、新做法、候选配方、跨期对照）。
+回复两到三句中文摘要：镜数、统计结果与待确认项。`;
   const task={id:record.id,stage:'breakdown',title:record.title,videoFile:record.videoFile,brief:`拆解参考视频 ${record.title}`};
   try{
    const result=await adapter.execute(task,{cwd:dir,prompt,onLog,readDirs:[this.skillRoot]});

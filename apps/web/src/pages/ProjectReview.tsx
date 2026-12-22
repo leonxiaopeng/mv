@@ -6,6 +6,7 @@ import {AgentConversation} from '../components/AgentConversation';
 import {CreativeScript} from '../components/CreativeScript';
 import {ProjectProgress} from '../components/ProjectProgress';
 import {ReviewWorkbench} from '../components/ReviewWorkbench';
+const livePlayerPath=(projectId:string,jobId:string,contentHash?:string)=>`/player/${encodeURIComponent(projectId)}/${encodeURIComponent(jobId)}/index.html${contentHash?'?hash='+encodeURIComponent(contentHash):''}`;
 const flowOf=(p:any)=>Array.isArray(p.flow)&&p.flow.length?p.flow:['plan','keyframes','storyboard','production'];
 
 const statusName:Record<string,string>={CREATED:'等待开始',ANALYZING:'正在分析素材',PLANNING:'正在生成创作方案',PLAN_REVIEW:'创作方案待审核',PRODUCTION:'制作中',DELIVERY_REVIEW:'成片待审核',COMPLETED:'已完成',REVISION_REQUIRED:'返修中',WAITING_INPUT:'等待你的回答',FAILED:'任务失败'};
@@ -15,6 +16,34 @@ const projectStatusLabel=(p:any)=>{if(p.status==='PRODUCTION'){const pending=Obj
 // capabilities, the plan and its asset gaps. Production review only appears
 // once the plan checkpoint is approved.
 function hasPlanApproval(project:any){return project.checkpoints?.plan?.status==='approved'}
+
+function LivePreviewPanel({project:p,live,heading='当前实时预览',inline=true}:any){
+ const jobId=live?.snapshotJobId||live?.jobId;
+ if(!live?.contentHash||!jobId)return null;
+ const url=livePlayerPath(p.id,jobId,live.contentHash);
+ const active=(p.jobs||[]).find((job:any)=>job.status==='running'||job.status==='queued');
+ const previous=Boolean(active&&active.id!==jobId);
+ const label=live.stale?'上一有效预览 · 新源码待核验':previous?'上一任务预览 · 当前任务仍在制作':live.verified?(live.verification==='browser-display'?'实际网页显示已核验':'实际播放/寻址抽验已通过'):'候选 · 尚未核验播放';
+ return <section className="panel live-preview-panel"><div className="style-review-header"><div><span className="eyebrow">LIVE PREVIEW</span><h3>{heading}</h3></div><span className={'badge '+(live.verified&&!live.stale?'ok':'')}>{label}</span></div>
+  <p className="muted">{live.kind||'作品'}{Number.isFinite(live.durationSeconds)&&live.durationSeconds>0?` · ${Number(live.durationSeconds).toFixed(1)}s`:''}{live.audioReady===false?' · 音轨待就绪':''} · {live.publishedAt?new Date(live.publishedAt).toLocaleTimeString():''}。预览本身不代表已批准的成片。</p>
+  <a href={url} target="_blank" rel="noreferrer">打开实时播放器 ↗</a>
+  {inline&&<iframe key={url} src={url} title={heading} sandbox="allow-scripts allow-same-origin" allow="autoplay; fullscreen" referrerPolicy="no-referrer" style={{border:0,width:'100%',height:420,marginTop:8,background:'#10131a'}}/>}
+ </section>;
+}
+
+function SourceReview({p,revision,stage,action,history,viewJobId,onSelectRevision,live,canReview,canApprove,approvalLabel,onApprove,locked,viewingOld}:any){
+ const [feedback,setFeedback]=useState(''),[sceneId,setSceneId]=useState(''),[seconds,setSeconds]=useState(''),[busy,setBusy]=useState(false);
+ const send=async()=>{if(busy||!feedback.trim())return;setBusy(true);try{const time=seconds.trim()? `时间点 ${seconds.trim()} 秒：`:'';if(await action('revise',{stage,feedback:time+feedback.trim(),sceneId:sceneId||null})){setFeedback('');setSeconds('')}}finally{setBusy(false)}};
+ return <section className="panel"><div className="style-review-header"><div><span className="eyebrow">SOURCE REVIEW</span><h3>实时作品审核</h3></div>{history?.length>0&&<select aria-label="查看历史版本" value={viewingOld?viewJobId:''} onChange={e=>onSelectRevision(e.target.value)}><option value="">当前版本</option>{history.map((entry:any,index:number)=><option key={entry.revision.jobId+':'+entry.revision.hash} value={entry.revision.jobId}>历史版本 {index+1}</option>)}</select>}</div>
+  {live?.contentHash?<LivePreviewPanel project={p} live={live} heading="审核该版真实作品"/>:<p className="muted">该版本没有可恢复的实时播放器或审核视频。</p>}
+  <div className="draft-feedback-row"><select aria-label="修改范围" value={sceneId} onChange={e=>setSceneId(e.target.value)}><option value="">整体意见</option>{(revision.artifact?.scenes||[]).map((scene:any)=><option key={scene.id} value={scene.id}>{scene.id}</option>)}</select>
+   <input aria-label="时间点（秒）" type="number" min="0" step=".1" placeholder="时间点（可选）" value={seconds} onChange={e=>setSeconds(e.target.value)}/><textarea aria-label="修改意见" placeholder="例如：2.5 秒标题过大、第二镜节奏放慢" value={feedback} onChange={e=>setFeedback(e.target.value)}/>
+   <button disabled={busy||locked||viewingOld||!feedback.trim()} onClick={()=>void send()}>提交修改意见</button></div>
+  <p className="muted">可先播放、定位并提交意见。需要逐帧圈注时，再按需生成审核视频，而不是等待整片预先编码。</p>
+  {revision.exportable!==false&&<button className="secondary" disabled={locked||viewingOld||busy} onClick={()=>void action('preview/refresh',{stage})}>按需生成审核视频（逐帧圈注）</button>}
+  <button disabled={!canReview||!canApprove||busy||viewingOld||locked} onClick={onApprove}>{approvalLabel}</button>
+ </section>;
+}
 
 function ProductionReview({p,action}:{p:any,action:(name:string,data?:any)=>Promise<boolean>}){
  const [viewJobId,setViewJobId]=useState('');
@@ -38,7 +67,7 @@ function ProductionReview({p,action}:{p:any,action:(name:string,data?:any)=>Prom
  const locked=['REVISION_REQUIRED','PLANNING','ANALYZING'].includes(p.status)||(p.jobs||[]).some((job:any)=>['queued','running'].includes(job.status));
  const canReview=Boolean(revision)&&!viewingOld&&checkpoint?.status==='pending'&&!locked;
  const generating=['ANALYZING','PLANNING','PRODUCTION','REVISION_REQUIRED'].includes(p.status)&&!canReview;
- if(!revision)return <div className="panel">{p.status==='FAILED'?<div className="error">{p.error}</div>:<p className="muted">{generating?'后台正在处理，可在下方查看实时日志。':'等待制作结果。'}</p>}</div>;
+ if(!revision)return <div className="panel">{p.status==='FAILED'?<div className="error">{p.error}</div>:<p className="muted">{generating?'后台正在处理，可在上方查看 AI 执行过程。':'等待制作结果。'}</p>}</div>;
  if(stage==='keyframes'){
   const keyframeJobId=revision.jobId;
   return <div className="panel keyframes-stage">
@@ -49,19 +78,29 @@ function ProductionReview({p,action}:{p:any,action:(name:string,data?:any)=>Prom
    {p.checkpoints?.keyframes?.status==='pending'&&<button disabled={!canReview} onClick={()=>action('keyframes/approve',{hash:currentRevision.hash})}>确认{p.checkpoints?.keyframes?.title||'关键帧与分镜'}</button>}
   </div>;
  }
+ const previewOnlyDelivery=stage==='production'&&(revision.exportable===false||revision.artifactManifest?.htmlOnly===true);
+ const live=revision.livePreview||revision.draft?.livePreview;
+ const matchingPreview=Boolean(live&&live.snapshotJobId===revision.jobId);
+ const currentLive=(p.jobs||[]).find((job:any)=>job.id===revision.jobId)?.livePreview;
+ const stalePreview=live?.stale===true||currentLive?.stale===true;
+ const verifiedPreview=matchingPreview&&live.verified===true&&!stalePreview;
+ const hasCurrentReviewVideo=revision.quality?.currentReviewVideo?.verified===true&&revision.quality.currentReviewVideo.jobId===revision.jobId;
+ const canApproveRevision=canReview&&(previewOnlyDelivery?verifiedPreview:!stalePreview||hasCurrentReviewVideo);
  const approveAction=stage==='storyboard'?'storyboard/approve':'final/approve';
- const approveLabel=stage==='storyboard'?(p.checkpoints?.storyboard?.title?`确认${p.checkpoints.storyboard.title} · 进入整片`:'确认这版 · 开始整片制作'):(p.checkpoints?.delivery?.title?`通过${p.checkpoints.delivery.title} · 高清导出`:'通过这版 · 高清导出');
+ const approveLabel=previewOnlyDelivery?'确认仅交付网页演示（不导出 MP4）':stage==='storyboard'?(p.checkpoints?.storyboard?.title?`确认${p.checkpoints.storyboard.title} · 进入整片`:'确认这版 · 开始整片制作'):(p.checkpoints?.delivery?.title?`通过${p.checkpoints.delivery.title} · 高清导出`:'通过这版 · 高清导出');
  const refreshPreview=async()=>{if(refreshingPreview)return;setRefreshingPreview(true);try{await action('preview/refresh',{stage})}finally{setRefreshingPreview(false)}};
- const canAudioReview=stage==='production'&&p.preset==='chaipian-remake'&&!viewingOld&&!locked;
+ const canAudioReview=stage==='production'&&!previewOnlyDelivery&&p.preset==='chaipian-remake'&&!viewingOld&&!locked;
  const runAudioReview=async()=>{if(!canAudioReview||audioReviewBusy)return;setAudioReviewBusy(true);try{await action('audio-review/run',{})}finally{setAudioReviewBusy(false)}};
  const isComp=revision.artifact?.renderEngine==='comp';
  return <div className="review-workbench-shell">
+  {matchingPreview&&<p className="history-notice"><a href={livePlayerPath(p.id,revision.jobId,live?.contentHash)} target="_blank" rel="noreferrer">打开实时预览 ↗</a>{stalePreview?' · 当前展示上一有效预览，新源码尚未通过核验':!verifiedPreview?' · 候选尚未通过实际播放核验':''}</p>}
+  {previewOnlyDelivery&&<p className="history-notice">{p.status==='COMPLETED'&&p.deliveryMode==='preview'?'已交付网页演示，不包含高清 MP4。':verifiedPreview?'当前只有已核验的网页演示，没有可验证的高清导出工程；可明确确认仅交付演示，或先要求补足可渲染工程。':'当前没有可验证的导出工程，网页演示也尚未核验成功；请先修正作品。'}</p>}
   {isComp&&<p className="history-notice">该成片是一镜到底的整段合成：审片意见会触发整片重新渲染，不支持只重渲单个节拍；请在备注里写清时间点或节拍。</p>}
   {revision.artifact?.renderEngine==='nmt'&&revision.draft?.qa&&<div className={`review-warnings visual-qa-${revision.draft.qa.ok?'ok':'warn'}`}><strong>最终质检：{revision.draft.qa.ok?'通过':'有提示'}</strong><span> · {revision.draft.qa.items.filter((item:any)=>item.status==='passed').length} 通过 / {revision.draft.qa.items.filter((item:any)=>item.status==='not_checked').length} 未检查</span><ul>{revision.draft.qa.items.map((item:any)=><li key={item.id}>{item.status==='passed'?'✔':item.status==='warning'?'⚠':'○'} {item.label||item.id}：{item.detail}{item.evidence?`（${item.evidence}）`:''}</li>)}</ul></div>}
   {revision.artifact.visualQa&&<div className={`review-warnings visual-qa-${revision.artifact.visualQa.ok?'ok':'warn'}`}><strong>独立视觉 QA：{revision.artifact.visualQa.ok?'通过':'有提示'}</strong><span> · 黑帧 {revision.artifact.visualQa.blackFrameCount||0} · 冻结镜头 {revision.artifact.visualQa.frozenSceneCount||0} · 重复镜头 {revision.artifact.visualQa.duplicateSceneCount||0}{revision.artifact.visualQa.hasAudio===false?' · 缺少音轨':''}</span>{revision.artifact.visualQa.warnings?.length>0&&<ul>{revision.artifact.visualQa.warnings.map((warning:string,index:number)=><li key={index}>{warning}</li>)}</ul>}</div>}
   {revision.previewStale&&<div className="review-stale-notice"><span>单镜返修后的整片预览尚未重新合成；当前显示的是返修前整片画面 + 该镜的新版本片段，审核和导出前需要重新合成整片预览。</span><button className="secondary" disabled={locked||viewingOld||refreshingPreview} onClick={()=>void refreshPreview()}>{refreshingPreview?'正在提交…':'重新合成整片预览'}</button></div>}
-  {stage==='production'&&p.preset==='chaipian-remake'&&!viewingOld&&<div className="review-stale-notice"><span>音频校准（可选）：让本机 Agent 用 earshot 针对当前成片的实际混音检查并修正声音 cue；完成后会生成新的成片版本，需要重新确认成片。</span><button className="secondary" disabled={!canAudioReview||audioReviewBusy} onClick={()=>void runAudioReview()}>{audioReviewBusy?'正在提交…':'音频校准（earshot）'}</button></div>}
-  <ReviewWorkbench project={p} revision={revision} stageLabel={checkpoint?.title} stage={stage==='production'?'production':'storyboard'} action={action} history={history} viewJobId={viewJobId} onSelectRevision={id=>setViewJobId(id)} viewingOld={viewingOld} approveLabel={approveLabel} canApprove={canReview} onApprove={()=>{void action(approveAction,{hash:currentRevision.hash})}} locked={locked} warnings={revision.artifact.reviewWarnings||[]}/>
+  {stage==='production'&&!previewOnlyDelivery&&p.preset==='chaipian-remake'&&!viewingOld&&<div className="review-stale-notice"><span>音频校准（可选）：让本机 Agent 用 earshot 针对当前成片的实际混音检查并修正声音 cue；完成后会生成新的成片版本，需要重新确认成片。</span><button className="secondary" disabled={!canAudioReview||audioReviewBusy} onClick={()=>void runAudioReview()}>{audioReviewBusy?'正在提交…':'音频校准（earshot）'}</button></div>}
+  {(!scenes.length||matchingPreview&&!revision.renderPreview&&!revision.draft?.preview&&!hasCurrentReviewVideo&&!revision.previewRefreshedAt)?<SourceReview p={p} revision={revision} stage={stage} action={action} history={history} viewJobId={viewJobId} onSelectRevision={setViewJobId} live={live} canReview={canReview} canApprove={canApproveRevision} approvalLabel={approveLabel} locked={locked} viewingOld={viewingOld} onApprove={()=>{if(canApproveRevision)void action(approveAction,{hash:currentRevision.hash,...(previewOnlyDelivery?{confirmPreviewOnly:true}:{})})}}/>:<ReviewWorkbench project={p} revision={revision} stageLabel={checkpoint?.title} stage={stage==='production'?'production':'storyboard'} action={action} history={history} viewJobId={viewJobId} onSelectRevision={id=>setViewJobId(id)} viewingOld={viewingOld} approveLabel={approveLabel} canApprove={canApproveRevision} onApprove={()=>{if(canApproveRevision)void action(approveAction,{hash:currentRevision.hash,...(previewOnlyDelivery?{confirmPreviewOnly:true}:{})})}} locked={locked} warnings={revision.artifact.reviewWarnings||[]}/>}
   {revision.artifact.placeholderScenes?.length>0&&<p className="history-notice">镜头 {revision.artifact.placeholderScenes.join('、')} 目前只有结构占位（按分镜素材排布，没有真实画面设计），请要求返修后再批准。</p>}
   {stage==='storyboard'&&!canReview&&p.checkpoints?.storyboard?.status==='approved'&&<p className="history-notice">{p.checkpoints.storyboard.title||'当前检查点'}已确认，正在进入后续制作；完成后会回到这个审片台复核。</p>}
   {viewingOld&&<p className="history-notice">正在查看历史版本；切回当前版本后可审核。</p>}
@@ -127,12 +166,12 @@ export function ProjectReview({project:p,action,onDelete,capabilities}:{project:
   {p.error&&<div className="error">{p.error}</div>}
   {workbenchError&&<div className="error" role="alert">{workbenchError}</div>}
   <ProjectProgress project={p}/>
+  {p.livePreview?.contentHash&&(generating||p.status==='FAILED'||!p.revisions?.production&&p.status!=='COMPLETED')&&<LivePreviewPanel project={p} live={p.livePreview} inline={true}/>}
   <AgentConversation project={p}/>
   {showProduction&&<ProductionReview p={p} action={action}/>}
   {planApproved&&(p.script||p.revisions?.plan?.plan?.script)&&<CreativeScript projectId={p.id} script={p.script||p.revisions?.plan?.plan?.script||null} title="创作脚本" hint="若 Skill 产出脚本或逐段文档，会显示在这里；有段落时可对单段提出修改，或在创作对话中告诉 Agent。"/>}
   {(!planApproved||planPending||p.status==='PLANNING'||p.status==='ANALYZING'||p.status==='CREATED')&&<CreativeAnalysis project={p} action={action} capabilities={capabilities}/>}
   <details className="panel project-media-collapsed"><summary>项目与素材（{p.assets?.length||0} 个用户素材）</summary><Assets project={p}/></details>
   <details className="panel"><summary>素材清单与分析结果</summary><pre>{JSON.stringify(p.assetManifest||p.analysis,null,2)}</pre></details>
-  <details className="panel logs-panel"><summary>实时任务日志</summary>{(p.jobs||[]).map((job:any)=><div key={job.id} className={`job-log ${job.status}`}><h3><span className={`job-pill ${job.status}`}>{job.status}</span> {job.stage}</h3>{job.status==='running'&&<div className="indeterminate-bar" aria-hidden="true"><span/></div>}<pre>{job.log}{job.error}</pre></div>)}</details>
  </>;
 }

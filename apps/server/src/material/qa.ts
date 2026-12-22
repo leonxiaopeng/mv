@@ -1,5 +1,4 @@
-import {createHash} from 'node:crypto';
-import {readFile,stat,writeFile} from 'node:fs/promises';
+import {readFile,stat} from 'node:fs/promises';
 import path from 'node:path';
 import {fileHash} from '../artifacts/collector.ts';
 import {runVisualQa} from '../qa/visual.ts';
@@ -83,10 +82,5 @@ export async function runMaterialQa({cwd,artifact,previewFile,qaOutputDir}:{cwd:
   }
  }
  const report:QaReport={generatedAt:new Date().toISOString(),ok:items.every(item=>item.status!=='warning'),items};
- return report;
-}
-
-export async function writeMaterialQaReport(projectDir:string,report:QaReport){
- await writeFile(path.join(projectDir,'qa-report.json'),JSON.stringify(report,null,2));
  return report;
 }

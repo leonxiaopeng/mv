@@ -7,15 +7,17 @@ import {relativeAssetPath} from '../../../../packages/shared/src/assets.ts';
 import {assert,hash,aspectRatio} from '../../../../packages/shared/src/contracts.ts';
 import {setState,statusForStage} from './transitions.ts';
 import {projectDirectoryName} from '../artifacts/workspace.ts';
-import {assertPreset,isMaterialPreset} from '../skills/presets.ts';
+import {assertPreset} from '../skills/presets.ts';
 import {hasReferenceBreakdown} from '../breakdown/reference.ts';
 import {referenceStyleFromImage} from '../artifacts/style-options.ts';
 import {invalidateApprovals,checkpointIdFor} from './domain.ts';
 import {validateUploadedMaterials} from './materials.ts';
-import {flowFor,nextStage} from './flow.ts';
+import {flowFor,flowForNewProject,nextStage} from './flow.ts';
 import {interactionAnswerLabels} from './agent-view.ts';
 import {isAllowedDownloadUrl} from '../assets/providers/shared.ts';
 import {isCompRenderInterruption} from '../artifacts/comp-resume.ts';
+import {previewDigestOf,sourceDigestOf,revisionHashV2} from './revision-hash.ts';
+import {previewMatchesManifest} from '../artifacts/live-preview.ts';
 
 // Project operations: creation, queueing, approvals, revisions, invalidation,
 // interactions and editor hand-off. Every function takes the Workflow instance
@@ -40,49 +42,25 @@ export async function migrateProjectDirectories(ctx:any){
 export async function prepareAgentAssets(_ctx:any, project:any,cwd:string){
   const assetsDir=path.join(cwd,'public','assets');
   await mkdir(assetsDir,{recursive:true});
-  for(const asset of project?.assets||[]){
+  for(const asset of [...(project?.assets||[]),...(project?.styleReferences||[])]){
    if(!asset?.path)continue;
-   const relative=relativeAssetPath(asset);
-   const target=path.join(assetsDir,...relative.split('/'));
+   const target=path.join(assetsDir,...relativeAssetPath(asset).split('/'));
    const source=path.resolve(asset.path);
    if(path.resolve(target)===source)continue;
-   // The runner prepares the same project directory before every stage and
-   // material/plan prepares it once more. Avoid copying large user videos and
-   // recordings when the destination is already the identical upload.
-   try{
-    const [sourceStat,targetStat]=await Promise.all([stat(source),stat(target)]);
-    if(sourceStat.isFile()&&targetStat.isFile()&&sourceStat.size===targetStat.size&&sourceStat.mtimeMs===targetStat.mtimeMs)continue;
-   }catch{}
+   try{const [a,b]=await Promise.all([stat(source),stat(target)]);if(a.isFile()&&b.isFile()&&a.size===b.size&&a.mtimeMs===b.mtimeMs)continue}catch{}
    await rm(target,{recursive:true,force:true});
    await mkdir(path.dirname(target),{recursive:true});
-   await cp(source,target);
+   await cp(source,target,{preserveTimestamps:true});
   }
-  for(const reference of project?.styleReferences||[]){
-   if(!reference?.path)continue;
-   const target=path.join(assetsDir,...reference.relativePath.split('/'));
-   const source=path.resolve(reference.path);
-   if(path.resolve(target)===source)continue;
-   await rm(target,{recursive:true,force:true});
-   await mkdir(path.dirname(target),{recursive:true});
-   await cp(source,target);
-  }
-}
-
-/** 素材创作的待处理审稿请求：统一进入 draft-update 队列。 */
-function enqueueMaterialDraftUpdate(ctx:any, project:any, extra:any={}){
-  assert(!ctx.store.jobs(project.id).some((job:any)=>['queued','running'].includes(job.status)),'已有任务正在执行');
-  project.status='PRODUCTION';
-  ctx.store.save(project);
-  return ctx.enqueue(project,'draft-update',extra);
 }
 
 /** 素材创作成片后的可选音频校准（earshot）：由用户在成片审核页选择触发。 */
 export function startAudioReview(ctx:any, id:string){
   return ctx.store.transaction(()=>{
    const project=ctx.store.get(id);
-   assert(isMaterialPreset(project.preset),'只有素材创作项目支持可选音频校准');
    assert(!ctx.store.jobs(id).some((job:any)=>['queued','running'].includes(job.status)),'已有任务正在执行，请等待完成后再做音频校准');
    assert(project.revisions?.production?.artifact,'当前项目还没有成片，无法做音频校准');
+   ctx.invalidate(project,'production');ctx.store.save(project);
    return ctx.enqueue(project,'audio-review',{previousStatus:project.status});
   });
 }
@@ -90,17 +68,18 @@ export function startAudioReview(ctx:any, id:string){
 export function submitDraftFeedback(ctx:any, id:string, input:any={}){
   return ctx.store.transaction(()=>{
    const project=ctx.store.get(id);
-   assert(isMaterialPreset(project.preset),'当前项目不是素材创作流程');
-   assert(project.revisions.plan,'还没有初稿可修改');
+   assert(project.revisions.plan||project.revisions.production||project.revisions.storyboard,'还没有可修改的作品');
    assert(!ctx.store.jobs(id).some((job:any)=>['queued','running'].includes(job.status)),'已有任务正在执行，请等待完成后再提交修改');
    const text=String(input.text||input.feedback||'').trim();
    assert(text,'请填写修改意见');
    const sceneId=input.sceneId?String(input.sceneId):null;
-   if(sceneId)assert(project.revisions.plan.artifact?.scenes?.some((scene:any)=>scene.id===sceneId),'所选镜头不存在');
-   const item:any={stage:'plan',text,sceneId,visualNotes:'',assets:[],draft:true,...(input.scriptEdited?{scriptEdited:true}:{}),...(input.scriptParagraph?{scriptParagraph:input.scriptParagraph}:{}),at:new Date().toISOString()};
-   project.feedback.push(item);
-   ctx.store.save(project);
-   const job=enqueueMaterialDraftUpdate(ctx,project,{feedbackItem:item,sceneId,...(input.scriptParagraph?{scriptParagraph:input.scriptParagraph}:{})});
+   const active=project.revisions.production?'production':project.revisions.storyboard?'storyboard':'plan';
+   const revision=project.revisions[active];
+   if(sceneId)assert((revision.artifact?.scenes||revision.plan?.scenes||[]).some((scene:any)=>scene.id===sceneId),'所选镜头不存在');
+   const item:any={stage:active,text,sceneId,visualNotes:'',assets:[],draft:active==='plan',...(input.scriptEdited?{scriptEdited:true}:{}),...(input.scriptParagraph?{scriptParagraph:input.scriptParagraph}:{}),at:new Date().toISOString()};
+   const previousStatus=project.status;
+   project.feedback.push(item);if(active!=='plan')ctx.invalidate(project,active);ctx.store.save(project);
+   const job=ctx.enqueue(project,active==='plan'?'plan-update':active,{intent:'revision',feedbackItem:item,sceneId,repairOnly:active!=='plan'&&Boolean(sceneId),previousStatus,...(input.scriptParagraph?{scriptParagraph:input.scriptParagraph}:{})});
    return job;
   });
 }
@@ -122,45 +101,59 @@ export function create(ctx:any, input){
    workspaceFolder=dirName;
    for(let version=2;used.has(workspaceFolder)||existsSync(path.join(ctx.root,workspaceFolder));version++)workspaceFolder=`${dirName}-${version}`;
   }
-  // An explicit per-stage config is the plugin path (tests, custom Skills).
-  // The UI always sends a preset, which is what enables the capability gate.
-  const presetId=input.preset||input.config?.preset||ctx.defaults?.preset||(input.config?'custom':null);
-  assert(presetId,'缺少制作预设');
+  // Presets are convenience combinations; a project may also run without a
+  // Skill at all. Explicit per-stage configs are kept as legacy overrides.
+  const presetId=input.preset||input.config?.preset||(input.config?'custom':ctx.defaults?.preset||'custom');
   const preset=presetId==='custom'?null:assertPreset(presetId);
   // 「拆片复刻」项目必须绑定一次已完成的拆片：快照在创建时冻结并存进项目，
   // 后续拆片记录被删除或修订也不会偷偷改变已批准的参考。
   const referenceBreakdown=input.referenceBreakdown&&typeof input.referenceBreakdown==='object'?input.referenceBreakdown:null;
   if(referenceBreakdown&&!hasReferenceBreakdown(referenceBreakdown))throw new Error('拆片参考快照无效：缺少镜头表');
-  if(preset?.requiresReference&&!referenceBreakdown)throw new Error('当前制作预设需要先选择一次已完成的拆片作为复刻参考');
+
   const rawReferenceSource=input.referenceSource&&typeof input.referenceSource==='object'&&!Array.isArray(input.referenceSource)?input.referenceSource:null;
   if(rawReferenceSource&&(typeof rawReferenceSource.videoFile!=='string'||!rawReferenceSource.videoFile))throw new Error('参考视频来源无效：缺少视频文件');
   const referenceSource=rawReferenceSource?{id:String(rawReferenceSource.id||''),title:String(rawReferenceSource.title||'参考视频'),videoFile:String(rawReferenceSource.videoFile),subtitleFile:rawReferenceSource.subtitleFile?String(rawReferenceSource.subtitleFile):null,videoInfo:rawReferenceSource.videoInfo&&typeof rawReferenceSource.videoInfo==='object'?rawReferenceSource.videoInfo:null}:null;
   const aspect=input.aspect||ctx.defaults?.aspect||'16:9';
   assert(aspectRatio(aspect),'无效画面比例：'+aspect);
-  const config=input.config||ctx.defaults||{};
-  const flow=flowFor({preset:presetId});
-  // Only stages the preset actually runs get config entries. A preset that
-  // skips keyframes/storyboard (e.g. onetake: plan → production) does not carry
-  // unused stage configs that could look like a configured pipeline.
-  config.plan||=config.storyboard||ctx.defaults?.storyboard||{};
-  if(flow.includes('keyframes'))config.keyframes||=config.storyboard||ctx.defaults?.storyboard||{};
-  if(flow.includes('storyboard'))config.storyboard||=ctx.defaults?.storyboard||{};
-  config.production||=ctx.defaults?.production||ctx.defaults?.storyboard||{};
+  const config:any={...(input.config||ctx.defaults||{})};
+  if(!input.config&&ctx.defaults)config.preset=presetId;
+  const creationMode=input.creationMode?String(input.creationMode):null;
+  const flow=flowForNewProject({presetId,explicitFlow:input.flow,config:input.config,creationMode});
+  // Only the requested fields are normalised. A project may have no Skill.
+  const legacyExplicitConfig=Boolean(input.config&&!input.config.creation&&['keyframes','storyboard'].some(stage=>input.config[stage]));
+  const explicitStageSkill=(input.config?.creation?.skillIds??input.skillIds??input.skills??(legacyExplicitConfig?(input.config?.plan?.skill?[input.config.plan.skill]:input.config?.production?.skill?[input.config.production.skill]:null):null));
+  const requestedSkills=explicitStageSkill??(preset&&!preset.builtin&&preset.skillId?[preset.skillId]:[]);
+  const skillIds=(Array.isArray(requestedSkills)?requestedSkills:[requestedSkills]).filter((id:any)=>typeof id==='string'&&id.trim()).map((id:string)=>id.trim());
+  const stageArtifact=config.production?.artifact||config.plan?.artifact||ctx.defaults?.production?.artifact||ctx.defaults?.storyboard?.artifact||'talkcraft-artifacts';
+  const agentId=input.config?.creation?.agent||config.production?.agent||config.plan?.agent||ctx.defaults?.production?.agent||ctx.defaults?.storyboard?.agent||Object.keys(ctx.agents||{})[0];
+  assert(agentId&&ctx.agents[agentId],'未知执行器：'+(agentId||'（空）'));
+  const artifactId=input.config?.creation?.artifact||stageArtifact;
+  assert(ctx.artifacts[artifactId],'未知产物适配器：'+artifactId);
+  for(const id of skillIds)assert(ctx.skills?.[id],'Unknown selected Skill or not installed: '+id);
+  // New projects persist one effective creation config; per-stage entries are
+  // still filled for legacy readers/old jobs. Stage-specific overrides from an
+  // explicit legacy input are preserved as-is.
+  const sharedModel=typeof input.config?.creation?.model==='string'&&input.config.creation.model.trim()?input.config.creation.model.trim():(typeof config.model==='string'?config.model.trim():'');
+  config.creation={
+   agent:(input.config?.creation?.agent||config.production?.agent||config.plan?.agent||agentId),
+   model:sharedModel||input.config?.creation?.model||config.production?.model||config.plan?.model||null,
+   artifact:artifactId,
+   skillIds,
+   renderTarget:input.config?.creation?.renderTarget??input.template?.renderTarget??(input.config?.creation?null:preset?.renderTarget??null),
+  };
   config.preset=presetId;
+  if(legacyExplicitConfig)config.legacyStageOverrides=true;
   const configStages=Array.from(new Set([...flow,...creativeStages.filter(stage=>config[stage])]));
+  const clearBuiltinSkill=Boolean(preset?.builtin)&&!input.skillIds&&!Array.isArray(input.skills)&&!input.config?.creation?.skillIds;
   for(const stage of configStages){
-   config[stage]=config[stage]||{};
-   if(!config[stage].skill&&preset&&!preset.builtin)config[stage].skill=preset.skillId;
-   if(preset?.builtin)delete config[stage].skill;
-   config[stage].artifact||=ctx.defaults?.[stage]?.artifact||ctx.defaults?.storyboard?.artifact;
-   if(!config[stage].agent)config[stage].agent=ctx.defaults?.[stage]?.agent||ctx.defaults?.storyboard?.agent;
-   assert(ctx.agents[config[stage]?.agent]&&(preset?.builtin||ctx.skills[config[stage]?.skill])&&ctx.artifacts[config[stage]?.artifact],'未知执行器、Skill 或产物适配器');
+   config[stage]=config[stage]===undefined?{}:{...config[stage]};
+   if(clearBuiltinSkill)delete config[stage].skill;
+   else if(config[stage].skill===undefined){if(skillIds[0])config[stage].skill=skillIds[0];else delete config[stage].skill}
+   config[stage].artifact||=config.creation.artifact;
+   if(!config[stage].agent)config[stage].agent=config.creation.agent;
+   if(!config[stage].model&&config.creation.model)config[stage].model=config.creation.model;
   }
-  // The create form may send one model for the whole project (or leave it
-  // empty to use the CLI default). Copy it into every configured stage unless
-  // the stage already has its own model override.
-  const sharedModel=typeof config.model==='string'?config.model.trim():'';
-  if(sharedModel)for(const stage of configStages)if(!config[stage].model)config[stage].model=sharedModel;
+  // Template/render target and reference are now independent of preset.
   const styleReferences=(input.references||[]).map((reference:any)=>{
    const relativePath=relativeAssetPath(reference);
    assert(typeof reference.name==='string'&&path.basename(reference.name)===reference.name&&typeof reference.path==='string','参考图片格式错误');
@@ -194,15 +187,14 @@ export function create(ctx:any, input){
     card:card?{id:String(card.id||''),name:String(card.name||''),category:String(card.category||''),description:String(card.description||'').slice(0,1500),source:String(card.source||'').slice(0,300)}:null,
     theme:theme?{id:String(theme.id||''),name:String(theme.name||''),colors:Object.fromEntries(Object.entries(theme.colors||{}).filter(([,value])=>typeof value==='string'&&/^#[0-9a-fA-F]{3,8}$/.test(value)))}:null,
    };
-   if(template.skill&&(!config.production.skill||template.skill!==config.production.skill))template.skillNotice='所选模板来自 Skill「'+template.skill+'」，当前制作'+(config.production.skill?' Skill 为「'+config.production.skill+'」':'方式为平台内置流程')+'，由制作流程自行决定如何使用';
+   const creationSkill=config.creation?.skillIds?.[0]||config.production?.skill||'';
+   if(template.skill&&creationSkill!==template.skill)template.skillNotice='所选模板来自 Skill「'+template.skill+'」，当前制作'+(creationSkill?' Skill 为「'+creationSkill+'」':'方式为平台内置流程')+'，由制作流程自行决定如何使用';
    if(!template.card&&!template.theme&&!template.skillNotice)template=null;
   }
-  if(input.template?.renderTarget){assert(['nmt','native'].includes(input.template.renderTarget),'未知渲染目标');template={...template,renderTarget:input.template.renderTarget}}
-  // 内置预设可固定渲染目标（素材创作固定走 NMT HTML），不需要用户在表单里选。
-  if(preset?.renderTarget==='nmt')template={...(template||{}),renderTarget:'nmt'};
+  if(config.creation.renderTarget){assert(['nmt','native','comp','timeline'].includes(config.creation.renderTarget),'未知渲染目标');template={...(template||{}),renderTarget:config.creation.renderTarget}}
   return ctx.store.save({
    id:randomUUID(),title:input.title,brief:input.brief,
-   aspect,preset:presetId,
+   aspect,preset:presetId,flow,
    // The Skill's creative mode (e.g. Shotcraft: template / free / guided). The
    // platform maps its review gates onto the chosen mode; unsupported modes are
    // rejected instead of being silently downgraded.
@@ -210,6 +202,7 @@ export function create(ctx:any, input){
    creationModeNotice:input.creationModeNotice?String(input.creationModeNotice):null,
    referenceBreakdown:referenceBreakdown?{...referenceBreakdown,copiedAt:new Date().toISOString()}:null,
    referenceSource,
+   creativeReferences:{caseIds:[...new Set<string>((Array.isArray(input.creativeReferences?.caseIds)?input.creativeReferences.caseIds:[]).filter((v:any)=>typeof v==='string'&&v.length<=120))].slice(0,20),preferences:[...new Set<string>((Array.isArray(input.creativeReferences?.preferences)?input.creativeReferences.preferences:[]).filter((v:any)=>typeof v==='string').map((v:string)=>v.trim().slice(0,300)).filter(Boolean))].slice(0,20)},
    template,
    assets:(input.assets||[]).map(asset=>({...asset,origin:'user_initial'})),
    styleReferences,
@@ -222,7 +215,9 @@ export function create(ctx:any, input){
 
 export function enqueue(ctx:any, project,stage,extra:any={}){
   assert(!ctx.store.jobs(project.id).some((job:any)=>['queued','running'].includes(job.status)),'已有任务正在执行');
-  const job=ctx.store.job({id:randomUUID(),project:project.id,stage,...extra,status:'queued',createdAt:new Date().toISOString()});
+  const expectedPlanHash=['keyframes','storyboard','production','export','review-repair','editor-apply','audio-review'].includes(stage)?project.revisions?.plan?.hash:null;
+  const expectedWorkHash=['export','editor-apply','audio-review'].includes(stage)?project.revisions?.production?.hash:null;
+  const job=ctx.store.job({id:randomUUID(),project:project.id,stage,...(expectedPlanHash?{expectedPlanHash}:{}),...(expectedWorkHash?{expectedWorkHash}:{}),...extra,status:'queued',createdAt:new Date().toISOString()});
   if(!['review-repair','preview-refresh','workbench-preview','editor-apply'].includes(stage))project.status=statusForStage[stage]||project.status;
   project.error=null;
   ctx.store.save(project);
@@ -236,7 +231,7 @@ export function start(ctx:any, id){
    // Material creation only needs a deterministic asset manifest before the
    // built-in plan job. Let that job refresh it in the same workspace instead
    // of queueing a visible-but-empty analysis hop first.
-   return ctx.enqueue(project,isMaterialPreset(project.preset)?'plan':'analysis');
+   return ctx.enqueue(project,'plan');
   });
 }
 
@@ -244,6 +239,7 @@ export function approve(ctx:any, id,stage,expectedHash,options:any={}){
   return ctx.store.transaction(()=>{
    const project=ctx.store.get(id);
    const flow=flowFor(project);
+   const previewOnlyDelivery=stage==='production'&&(project.revisions?.production?.exportable===false||project.revisions?.production?.artifactManifest?.htmlOnly===true);
    assert(flow.includes(stage),'该阶段不在当前制作流程中：'+stage);
    const revision=project.revisions[stage];
    assert(revision&&revision.hash===expectedHash,'产物版本已变化，请刷新后重新审核');
@@ -252,6 +248,22 @@ export function approve(ctx:any, id,stage,expectedHash,options:any={}){
    assert(checkpoint,'当前没有可审批的检查点：'+checkpointId);
    if(checkpoint.status==='approved'&&checkpoint.approvedHash===expectedHash&&project.approvals.some((entry:any)=>entry.stage===stage&&entry.hash===expectedHash))return project;
    assert(checkpoint.status==='pending','当前检查点不在待审核状态：'+checkpoint.title);
+   const jobs=ctx.store.jobs(id);
+   assert(!jobs.some((job:any)=>['queued','running'].includes(job.status)),'已有任务正在执行，不能批准未完成版本');
+   assert(!jobs.some((job:any)=>job.status==='waiting'&&job.id!==(checkpoint.interactionId?ctx.store.getInteraction(checkpoint.interactionId)?.taskId:null)),'存在尚未回答的独立确认，不能批准当前版本');
+   if(stage==='plan'&&revision.hashInput?.plan)assert(hash(revision.hashInput)===revision.hash,'方案审批哈希异常，必须重新审核');
+   const live=revision.livePreview||revision.draft?.livePreview;
+   const currentLive=jobs.find((job:any)=>job.id===revision.jobId)?.livePreview;
+   const stale=live?.stale===true||currentLive?.stale===true;
+   if((stage==='production'||stage==='storyboard')&&!previewOnlyDelivery)assert(revision.reviewVerified!==false,'本次作品尚无经过核验的完整审核预览，请刷新预览后再批准');
+   if(previewOnlyDelivery){
+    assert(project.deliveryMode==='preview'||options?.confirmPreviewOnly===true,'当前作品尚无可验证的导出能力；修正为可渲染工程/现成视频，或明确确认仅交付网页演示');
+    assert(!stale&&live?.snapshotJobId===revision.jobId&&previewMatchesManifest(live,revision.artifactManifest)&&(!currentLive||(currentLive.snapshotJobId===revision.jobId&&previewMatchesManifest(currentLive,revision.artifactManifest)&&currentLive.contentHash===live.contentHash&&currentLive.snapshotDigest===live.snapshotDigest)),'网页演示尚无经过核验的同源预览，请完成预览后再批准');
+    assert(revision.hashVersion===2&&revision.hashInput?.sourceDigest===sourceDigestOf(revision.artifactManifest)&&revision.sourceDigest===revision.hashInput.sourceDigest&&revision.hashInput.previewDigest===previewDigestOf(live)&&revision.previewDigest===revision.hashInput.previewDigest&&revision.hash===revisionHashV2(revision.hashInput),'网页演示源指纹或审核播放器与待批准版本不一致');
+   }else if((stage==='storyboard'||stage==='production')&&stale){
+    const video=revision.quality?.currentReviewVideo;
+    assert(video?.verified===true&&video.jobId===revision.jobId&&video.path===path.posix.join('previews',revision.jobId+'.mp4')&&previewDigestOf(video)===revision.hashInput?.previewDigest&&revision.previewDigest===revision.hashInput?.previewDigest,'当前展示的是上一有效预览，新作品尚无已核验的审核视频，请重新核验后再批准');
+   }
    // A plan with unresolved material needs (unrecorded voiceover, missing
    // music, unavailable assets…) may still be approved, but never silently:
    // the user has to acknowledge the gaps explicitly (approvedHash keeps the
@@ -269,12 +281,29 @@ export function approve(ctx:any, id,stage,expectedHash,options:any={}){
    }
    project.approvals.push({stage,hash:revision.hash,checkpointId,at:new Date().toISOString()});
    checkpoint.status='approved';checkpoint.approvedHash=revision.hash;checkpoint.approvedAt=new Date().toISOString();
+   // An Agent interaction that asked to approve this exact revision is closed
+   // by the same user action; it is never auto-approved on its own.
+   let resume:any={};
+   if(checkpoint.interactionId){
+    const linked=ctx.store.getInteraction(checkpoint.interactionId);
+    const waitingJob=linked&&jobs.find((entry:any)=>entry.id===linked.taskId);
+    assert(checkpoint.expectedHash===revision.hash&&linked?.status==='pending'&&linked.expectedHash===revision.hash&&linked.checkpointId===checkpointId&&waitingJob?.status==='waiting','关联确认已失效，请刷新版本重新审核');
+    linked.status='answered';linked.answer='approve';linked.updatedAt=new Date().toISOString();ctx.store.interaction(linked);
+    ctx.store.message({id:randomUUID(),projectId:id,taskId:waitingJob.id,interactionId:linked.interactionId,role:'user',text:'批准当前版本',createdAt:linked.updatedAt});
+    waitingJob.status='completed';ctx.store.job(waitingJob);
+    resume={resumeFromJobId:waitingJob.id,sessionId:waitingJob.sessionId,interactionAnswer:{interactionId:linked.interactionId,answer:'approve',question:linked.question,type:'approval',expectedHash:revision.hash}};
+   }
    if(stage==='plan'){
     const openNeedIds=((project.assetNeeds||revision.plan?.assets?.needs||[]).filter((need:any)=>!['existing','supplied'].includes(need?.status))).map((need:any)=>need.id);
     if(openNeedIds.length)checkpoint.approvedWithOpenNeeds=openNeedIds;
    }
+   if(previewOnlyDelivery){
+    project.deliveryMode='preview';delete project.outputJob;
+    setState(project,'COMPLETED',x=>ctx.store.save(x));
+    return project;
+   }
    const next=stage==='production'?'export':nextStage(flow,stage);
-   if(['keyframes','storyboard','production','export'].includes(String(next)))ctx.enqueue(project,next,{});
+   if(['keyframes','storyboard','production','export'].includes(String(next)))ctx.enqueue(project,next,resume);
    return project;
   });
 }
@@ -282,27 +311,14 @@ export function approve(ctx:any, id,stage,expectedHash,options:any={}){
 export function revise(ctx:any, id,stage,feedback,details:any={}){
   return ctx.store.transaction(()=>{
    const project=ctx.store.get(id);
-   // 素材创作：方案/初稿阶段的所有修改（含整体或单镜反馈、批准后修改）都进入局部更新，
-   // 不整片重跑；成片审核阶段的审片意见仍走 review-repair（见 dispatchReviewNote）。
-   if(isMaterialPreset(project.preset)&&['PLAN_REVIEW','PRODUCTION','REVISION_REQUIRED'].includes(project.status)&&project.revisions.plan){
-    assert(!ctx.store.jobs(id).some((job:any)=>['queued','running'].includes(job.status)),'已有任务正在执行，请等待完成后再提交修改');
-    const text=String(feedback||details.visualNotes||'').trim();
-    assert(text||(details.assets||[]).length,'请填写修改意见或添加素材');
-    const sceneId=details.sceneId||null;
-    if(sceneId)assert(project.revisions.plan.artifact?.scenes?.some((scene:any)=>scene.id===sceneId),'所选镜头不存在');
-    const item={stage:'plan',text,sceneId,visualNotes:String(details.visualNotes||''),assets:details.assets||[],draft:true,at:new Date().toISOString()};
-    project.feedback.push(item);
-    delete project.outputJob;
-    const job=enqueueMaterialDraftUpdate(ctx,project,{feedbackItem:item,sceneId});
-    return job;
-   }
    const flow=flowFor(project);
-   assert(creativeStages.includes(stage)&&flow.includes(stage)&&['PLAN_REVIEW','PRODUCTION','DELIVERY_REVIEW','COMPLETED','FAILED'].includes(project.status),'当前不可返修');
+   assert(creativeStages.includes(stage)&&flow.includes(stage)&&['PLAN_REVIEW','PRODUCTION','DELIVERY_REVIEW','COMPLETED','FAILED','WAITING_INPUT'].includes(project.status),'当前不可返修');
    const sceneId=details.sceneId||null,visualNotes=String(details.visualNotes||'').trim();
    const assets=details.assets||[];
    assert(Array.isArray(assets),'新增素材格式错误');
    assert((typeof feedback==='string'&&feedback.trim())||visualNotes||assets.length,'请填写修改意见或添加素材');
-   if(sceneId)assert(stage!=='plan'&&project.revisions[stage]?.artifact?.scenes.some((scene:any)=>scene.id===sceneId),'所选镜头不存在');
+   if(sceneId)assert((project.revisions[stage]?.artifact?.scenes||project.revisions[stage]?.plan?.scenes||[]).some((scene:any)=>scene.id===sceneId),'所选镜头不存在');
+   if(project.status==='WAITING_INPUT'){const checkpoint=project.checkpoints?.[checkpointIdFor(stage)];const item=checkpoint?.interactionId?ctx.store.getInteraction(checkpoint.interactionId):null;const waiting=item&&ctx.store.jobs(id).find((j:any)=>j.id===item.taskId&&j.status==='waiting');assert(item?.status==='pending'&&waiting&&checkpoint.expectedHash===project.revisions[stage]?.hash,'必须先回答当前独立交互');item.status='answered';item.answer='reject';item.updatedAt=new Date().toISOString();ctx.store.interaction(item);waiting.status='completed';ctx.store.job(waiting);details.resume={sessionId:waiting.sessionId,resumeFromJobId:waiting.id,interactionAnswer:{interactionId:item.interactionId,answer:'reject',question:item.question,type:'approval',expectedHash:checkpoint.expectedHash}};}
    const known=new Set<string>((project.assets||[]).map(relativeAssetPath));
    // Material validation is kept separate from revision semantics so upload
    // rules can evolve without making the state machine larger.
@@ -310,7 +326,8 @@ export function revise(ctx:any, id,stage,feedback,details:any={}){
    // Changing what must appear on screen or adding material changes the
    // storyboard, not just the final render: never let a production-stage
    // revision silently bypass a fresh storyboard approval.
-   if(flow.includes('keyframes')&&(stage==='storyboard'||stage==='production')&&(visualNotes||assets.length))stage='keyframes';
+   if(assets.length)stage='plan';
+   else if(flow.includes('keyframes')&&(stage==='storyboard'||stage==='production')&&visualNotes)stage='keyframes';
    if(stage==='plan')delete project.materialStrategy;
    setState(project,'REVISION_REQUIRED',x=>ctx.store.save(x));
    delete project.outputJob;
@@ -318,14 +335,14 @@ export function revise(ctx:any, id,stage,feedback,details:any={}){
    project.assets.push(...assets.map(asset=>({...asset,origin:'user_revision',sceneId,addedAt:new Date().toISOString()})));
    if(assets.length)project.assetsDirty=true;
    if(stage!=='production')project.assetsDirty=true;
-   if(flow.includes('keyframes'))invalidateApprovals(project,stage);else ctx.invalidate(project,stage);
+   ctx.invalidate(project,stage);
    const downstreamToDrop=flow.slice(flow.indexOf(stage as any)+1);
    for(const downstream of downstreamToDrop)if(project.revisions[downstream]){project.revisionHistory||=[];project.revisionHistory.push({stage:downstream,revision:project.revisions[downstream]});delete project.revisions[downstream]}
    // Production is one whole-film job. A revision that names one scene is a
    // targeted repair of only that scene; a continuous comp film cannot be
    // re-rendered per scene, so it is always revised as a whole.
    const singleScene=stage==='production'?Boolean(sceneId)&&project.revisions.production?.artifact?.renderEngine!=='comp':(stage==='keyframes'||stage==='storyboard')&&Boolean(sceneId);
-   return ctx.enqueue(project,stage,stage==='production'?(singleScene?{sceneId,repairOnly:true}:{}):singleScene?{targetSceneId:sceneId}:{});
+   return ctx.enqueue(project,stage,{intent:'revision',...(details.resume||{}),...(stage==='plan'?(sceneId?{sceneId}:{}):stage==='production'?(singleScene?{sceneId,repairOnly:true}:{}):singleScene?{targetSceneId:sceneId}:{})});
   });
 }
 
@@ -397,24 +414,17 @@ export function replan(ctx:any, id,feedback){
   });
 }
 
-export function invalidate(_ctx:any, project,stage){
-  const flow=flowFor(project);
-  const index=flow.indexOf(stage as any);
-  if(index>=0){
-   project.approvals=(project.approvals||[]).filter((entry:any)=>{const at=flow.indexOf(entry.stage);return at>=0&&at<index});
-   const order=flow.slice(index).map(item=>checkpointIdFor(item));
-   for(const id of order)if(project.checkpoints?.[id])project.checkpoints[id]={...project.checkpoints[id],status:'pending',approvedHash:undefined,invalidatedAt:new Date().toISOString()};
-   return;
-  }
-  project.approvals=(project.approvals||[]).filter((entry:any)=>creativeStages.indexOf(entry.stage)<creativeStages.indexOf(stage));
-  const order=stage==='plan'?['plan','keyframes','storyboard','delivery']:stage==='keyframes'?['keyframes','storyboard','delivery']:stage==='storyboard'?['storyboard','delivery']:['delivery'];
-  for(const id of order)if(project.checkpoints?.[id])project.checkpoints[id]={...project.checkpoints[id],status:'pending',approvedHash:undefined,invalidatedAt:new Date().toISOString()};
+export function invalidate(_ctx:any, project:any,stage:string){
+ const order=['plan','keyframes','storyboard','delivery'];
+ const id=checkpointIdFor(stage);
+ invalidateApprovals(project,id,order);
+ delete project.outputJob;
 }
 
 export function retry(ctx:any,id){
  return ctx.store.transaction(()=>{
-  const project=ctx.store.get(id);assert(project.status==='FAILED','只有失败任务可以重试');
-  const failed=ctx.store.jobs(id).filter((job:any)=>job.status==='failed').at(-1);
+  const project=ctx.store.get(id);assert(project.status==='FAILED'||ctx.store.jobs(id).at(-1)?.status==='cancelled','只有失败或已取消任务可以重试');
+  const failed=ctx.store.jobs(id).filter((job:any)=>['failed','cancelled'].includes(job.status)).at(-1);
   const compError=String(failed?.error||'');
   const renderOnly=Boolean(failed&&['production','storyboard'].includes(failed.stage)&&(
    compError.includes('comp 渲染失败')?isCompRenderInterruption(compError):failed.renderRetryable
@@ -422,14 +432,20 @@ export function retry(ctx:any,id){
   const extra={
    ...(failed?.sceneId?{sceneId:failed.sceneId,repairOnly:failed.repairOnly}:failed?.targetSceneId?{targetSceneId:failed.targetSceneId}:{}),
    ...(failed?.clarifyDone?{clarifyDone:true}:{}),
+   ...Object.fromEntries(['intent','noteId','reviewStage','reviewAgent','feedbackItem','scriptParagraph','interactionAnswer','previousStatus'].filter(key=>failed?.[key]!==undefined).map(key=>[key,failed[key]])),
    ...(!renderOnly&&(failed?.resumeSessionId||failed?.sessionId)?{sessionId:failed.resumeSessionId||failed.sessionId}:{}),
    ...(renderOnly?{resumeRenderFromJobId:failed.id}:{})
   };
-  return ctx.enqueue(project,project.failedStage,{...extra,...(failed?{resumeFromJobId:failed.id,resumeError:failed.error}:{})});
+  return ctx.enqueue(project,failed?.stage||project.failedStage,{...extra,...(failed?{resumeFromJobId:failed.id,resumeError:failed.error,retryOfFailed:true}:{})});
  });
 }
 
-export function postMessage(ctx:any, id,text){return ctx.store.transaction(()=>{const project=ctx.store.get(id);assert(typeof text==='string'&&text.trim(),'消息不能为空');const value=ctx.store.message({id:randomUUID(),projectId:id,taskId:ctx.current?.project===id?ctx.current.id:null,role:'user',text:text.trim(),status:'queued',createdAt:new Date().toISOString()});if(!ctx.store.jobs(id).some((job:any)=>['queued','running'].includes(job.status))){if(isMaterialPreset(project.preset)&&project.revisions.plan){const item={stage:'plan',text:text.trim(),sceneId:null,visualNotes:'',assets:[],draft:true,at:new Date().toISOString()};project.feedback.push(item);ctx.store.save(project);enqueueMaterialDraftUpdate(ctx,project,{feedbackItem:item})}else ctx.enqueue(project,'conversation',{previousStatus:project.status})}return value})}
+export function postMessage(ctx:any,id:string,text:string){return ctx.store.transaction(()=>{
+ const project=ctx.store.get(id);assert(typeof text==='string'&&text.trim(),'消息不能为空');
+ const value=ctx.store.message({id:randomUUID(),projectId:id,taskId:ctx.current?.project===id?ctx.current.id:null,role:'user',text:text.trim(),status:'queued',createdAt:new Date().toISOString()});
+ if(!ctx.store.jobs(id).some((job:any)=>['queued','running'].includes(job.status)))ctx.enqueue(project,'conversation',{previousStatus:project.status});
+ return value;
+})}
 
 export function postScriptParagraph(ctx:any, id:string,{index,paragraphId,sceneId,instruction}:{index:number;paragraphId?:string;sceneId?:string;instruction:string}){
   return ctx.store.transaction(()=>{
@@ -444,15 +460,13 @@ export function postScriptParagraph(ctx:any, id:string,{index,paragraphId,sceneI
    const text=String(instruction||'').trim();
    assert(text,'请输入这一段要如何修改');
    const targetParagraph={index:idx,id:paragraph.id||null,sceneId:paragraph.sceneId||null,label:`段落 ${idx+1}${paragraph.sceneId?`（${paragraph.sceneId}）`:''}`};
-   const value=ctx.store.message({id:randomUUID(),projectId:id,taskId:ctx.current?.project===id?ctx.current.id:null,role:'user',text,targetParagraph,status:'queued',createdAt:new Date().toISOString()});
-   if(!ctx.store.jobs(id).some((job:any)=>['queued','running'].includes(job.status))){
-    if(isMaterialPreset(project.preset)&&project.revisions.plan){
-     const item={stage:'plan',text,sceneId:paragraph.sceneId||null,visualNotes:'',assets:[],draft:true,scriptParagraph:{index:idx,paragraphId:paragraph.id||null,sceneId:paragraph.sceneId||null,instruction:text},at:new Date().toISOString()};
-     project.feedback.push(item);ctx.store.save(project);
-     enqueueMaterialDraftUpdate(ctx,project,{feedbackItem:item,scriptParagraph:item.scriptParagraph,sceneId:item.sceneId||undefined});
-    }else ctx.enqueue(project,'conversation',{previousStatus:project.status});
-   }
-   return value;
+   const scriptParagraph={index:idx,paragraphId:paragraph.id||null,sceneId:paragraph.sceneId||null,instruction:text,label:targetParagraph.label};
+   const value=ctx.store.message({id:randomUUID(),projectId:id,taskId:ctx.current?.project===id?ctx.current.id:null,role:'user',text,targetParagraph,status:'queued',createdAt:new Date().toISOString()}) as any;
+   const stored=ctx.store.messages(id).find((entry:any)=>entry.id===value.id);
+   if(stored&&targetParagraph)Object.assign(stored,{targetParagraph,scriptParagraph});
+   if(stored)ctx.store.updateMessage(stored);
+   if(!ctx.store.jobs(id).some((job:any)=>['queued','running'].includes(job.status)))ctx.enqueue(project,'conversation',{previousStatus:project.status,scriptParagraph,sceneId:paragraph.sceneId||null});
+   return stored||value;
   });
 }
 
@@ -461,6 +475,7 @@ export function answerInteraction(ctx:any, id,interactionId,version,answer){
    const project=ctx.store.get(id),item=ctx.store.getInteraction(interactionId);
    assert(item&&item.projectId===id,'交互请求不存在');
    assert(item.status==='pending'&&item.version===version,'问题已回答或版本已变化，请刷新页面');
+   assert(!item.checkpointId,'该问题对应当前版本的平台审批；请使用平台审批按钮');
    const job=ctx.store.jobs(id).find((entry:any)=>entry.id===item.taskId);
    assert(job?.status==='waiting'&&project.status==='WAITING_INPUT','对应任务已失效，请刷新页面');
    const questions=Array.isArray(item.questions)&&item.questions.length?item.questions:null;
@@ -505,7 +520,7 @@ export function answerInteraction(ctx:any, id,interactionId,version,answer){
     const mode=values[0];project.materialStrategy={mode,label:item.options?.find((option:any)=>option.value===mode)?.label||mode,answer:mode,interactionId,at:item.updatedAt};
    }
    job.status='completed';ctx.store.job(job);project.status=job.previousStatus||project.status;ctx.store.save(project);
-   return ctx.enqueue(project,job.stage,{sceneId:job.sceneId,targetSceneId:job.targetSceneId,repairOnly:job.repairOnly,clarifyDone:job.clarifyDone,previousStatus:job.previousStatus,resumeFromJobId:job.id,interactionAnswer:{interactionId,answer:normalizedAnswer,question:item.question,type:item.type,options:item.options||[],questions:item.questions||null,answerLabels,answerText},sessionId:job.sessionId});
+   return ctx.enqueue(project,job.stage,{...Object.fromEntries(['noteId','reviewStage','reviewAgent','intent','feedbackItem','scriptParagraph','targetInstruction'].filter(key=>job[key]!==undefined).map(key=>[key,job[key]])),sceneId:job.sceneId,targetSceneId:job.targetSceneId,repairOnly:job.repairOnly,clarifyDone:job.clarifyDone,previousStatus:job.previousStatus,resumeFromJobId:job.id,interactionAnswer:{interactionId,answer:normalizedAnswer,question:item.question,type:item.type,options:item.options||[],questions:item.questions||null,answerLabels,answerText},sessionId:job.sessionId});
   });
 }
 
@@ -518,24 +533,10 @@ export function saveEditor(ctx:any, id:string,editor:any,token:string,project:an
    const prior=current.revisions.production;assert(prior,'成片尚未生成');
    if(editor.session.sourceHash)assert(editor.session.sourceHash===prior.hash,'编辑期间主平台版本已变化，请重新打开编辑器');
    assert(project.width===prior.artifact.width&&project.height===prior.artifact.height&&project.fps===prior.artifact.fps,'Workbench 画幅或帧率与已审核工程不一致');
-   const snapshotHash=hash(project);
-   // A workbench whose edits are accepted as a declared override file (no
-   // in-workbench render API) hands the project to an Agent that applies the
-   // diff to the Remotion source; the platform then re-renders and re-reviews.
-   if(editor.applyMode==='agent-override'){
-    current.editorDraft={editorId:editor.id,project,snapshotHash,sourceHash:prior.hash,at:new Date().toISOString()};
-    current.approvals=current.approvals.filter((entry:any)=>entry.stage!=='production');
-    if(current.checkpoints?.delivery)current.checkpoints.delivery={...current.checkpoints.delivery,status:'pending',approvedHash:undefined,invalidatedAt:new Date().toISOString()};
-    delete current.outputJob;
-    ctx.store.save(current);
-    return ctx.enqueue(current,'editor-apply',{previousStatus:current.status});
-   }
-   current.editorDraft={editorId:editor.id,project,snapshotHash,sourceHash:prior.hash,at:new Date().toISOString()};
-   current.approvals=current.approvals.filter((entry:any)=>entry.stage!=='production');
-   if(current.checkpoints?.delivery)current.checkpoints.delivery={...current.checkpoints.delivery,status:'pending',approvedHash:undefined,invalidatedAt:new Date().toISOString()};
-   delete current.outputJob;
+   current.editorDraft={editorId:editor.id,project,snapshotHash:hash(project),sourceHash:prior.hash,at:new Date().toISOString()};
+   ctx.invalidate(current,'production');
    ctx.store.save(current);
-   return ctx.enqueue(current,'editor-preview');
+   return editor.applyMode==='agent-override'?ctx.enqueue(current,'editor-apply',{previousStatus:current.status}):ctx.enqueue(current,'editor-preview');
   });
 }
 

@@ -121,7 +121,7 @@ test('声音面板 API：列出共享资源与实例、改实例失效审批、�
  const project={id:'p1',preset:'chaipian-remake',status:'PLAN_REVIEW',revisions:{plan:{hash:'h'}},checkpoints:{plan:{status:'approved'}},approvals:[]};
  let saved=null;
  const store={get:()=>project,save:value=>{saved=value},jobs:()=>[]};
- const workflow={projectDirFor:()=>projectDir,invalidate:(p,stage)=>{p.invalidated=stage}};
+ const queued=[];const workflow={projectDirFor:()=>projectDir,invalidate:(p,stage)=>{p.invalidated=stage;p.checkpoints.delivery.status='pending'},enqueue:(p,stage,details)=>{const job={id:'refresh',stage,...details};queued.push(job);return job}};
  const call=async(method,parts,body={})=>{
   let out=null,handled=false;
   handled=await projectMaterialSfxRoutes({req:{method},res:{},url:new URL('http://x/'),parts,store,workflow,library:null,json:(_r,_s,payload)=>{out=payload},body:async()=>Buffer.from(JSON.stringify(body)),base:root});
@@ -134,8 +134,15 @@ test('声音面板 API：列出共享资源与实例、改实例失效审批、�
  assert.match(listed.out.assets[0].fileUrl,/^\/project-sfx\/p1\//);
  const cue=await call('POST',['api','projects','p1','sfx','cue'],{sceneId:'s1',eventId:'door',gainDb:-4});
  assert.equal(cue.out.updated,1);
- assert.equal(saved.invalidated,'plan');
- assert.equal(saved.status,'PLAN_REVIEW');
+ assert.equal(saved,null,'还没有可播放作品时只记录声音实例');
+ assert.equal(project.checkpoints.plan.status,'approved');
+ assert.equal(queued.length,0);
  const plan=JSON.parse(await readFile(path.join(projectDir,'sound-plan.json'),'utf8'));
  assert.equal(plan.events[0].gainDb,-4);
+ project.revisions.production={artifact:{fps:30,scenes:[{id:'s1'}]},hash:'prod-old',livePreview:{verified:true,contentHash:'old'}};project.checkpoints.delivery={status:'approved'};project.status='DELIVERY_REVIEW';
+ const updated=await call('POST',['api','projects','p1','sfx','cue'],{sceneId:'s1',eventId:'door',gainDb:-2});
+ assert.equal(updated.out.refreshJobId,'refresh');
+ assert.equal(saved.invalidated,'production');assert.equal(saved.checkpoints.plan.status,'approved');assert.equal(saved.checkpoints.delivery.status,'pending');
+ assert.equal(saved.revisions.production.previewStale,true);assert.equal(saved.revisions.production.reviewVerified,false);assert.equal(saved.revisions.production.livePreview.stale,true);
+ assert.deepEqual(queued,[{id:'refresh',stage:'preview-refresh',reviewStage:'production',previousStatus:'DELIVERY_REVIEW',soundChanged:true,affectedScenes:['s1']}]);
 });

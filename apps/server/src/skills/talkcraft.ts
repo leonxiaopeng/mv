@@ -1,10 +1,9 @@
 import {access,readFile} from 'node:fs/promises';
 import {existsSync} from 'node:fs';
 import path from 'node:path';
-import {assert,validateArtifact,validatePlan} from '../../../../packages/shared/src/contracts.ts';
+import {validateArtifact,validatePlan} from '../../../../packages/shared/src/contracts.ts';
 import type {MotionRecipe,SkillManifest} from '../../../../packages/shared/src/types.ts';
 import {capability,composeManifest,detectCapability,exists,globFiles} from './detect.ts';
-import {skillTaskPrompt} from './task-prompt.ts';
 import {resolveSkillRoot} from '../runtime/paths.ts';
 export const skillRoot=resolveSkillRoot('video-talkcraft');
 
@@ -90,9 +89,6 @@ export class TalkcraftAdapter {
   return {ok:offenders.length===0,detail:offenders.length?`${offenders.length} 张卡不能直接复用：${offenders.slice(0,3).join('；')}`:`${files.length} 张卡只依赖 react/remotion，可作为源码复制进其他 Remotion 工程`};
  }
  async check(){const manifest=await this.manifest();const missing=Object.entries(manifest.capabilities).filter(([,value]:any)=>!value.available).map(([key])=>key);return {id:this.id,stages:['plan','keyframes','storyboard','production'],path:await this.locate(),version:manifest.version,capabilities:Object.fromEntries(Object.entries(manifest.capabilities).map(([key,value]:any)=>[key,value.available])),...(missing.length?{notes:['缺少能力：'+missing.join('、')]}:{})}}
- async prepareTask(task:any){return skillTaskPrompt(task,await this.locate(),'native')+this.workbenchAvailability(task)}
- async prepareResumeTask(task:any){return skillTaskPrompt(task,await this.locate(),'native',true)+this.workbenchAvailability(task)}
- workbenchAvailability(task:any){return ['storyboard','production'].includes(task.stage)?'\n平台可自动接入已生成的原生 Workbench 工程骨架。':''}
  validateOutput(result,stage){return validateArtifact(result,stage)}
  validatePlan(result){return validatePlan(result)}
  // Claude Code confines file tools to the working directory; the Skill is outside it.
@@ -108,5 +104,3 @@ export class TalkcraftAdapter {
   return {compatible:checks.every(check=>check.ok),verified:true,checks,report:checks.map(check=>`${check.ok?'PASS':'FAIL'} ${check.id} · ${check.detail}`).join('\n'),generatedAt:new Date().toISOString()};
  }
 }
-
-export const __test={assert,skillRoot};

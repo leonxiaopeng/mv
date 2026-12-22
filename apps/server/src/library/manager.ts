@@ -1,8 +1,11 @@
-import {randomUUID} from 'node:crypto';
-import {copyFile,mkdir,readdir,realpath,stat,unlink,lstat} from 'node:fs/promises';
+import {createHash,randomUUID} from 'node:crypto';
+import {copyFile,mkdir,readdir,realpath,stat,unlink,lstat,rm,writeFile,readFile} from 'node:fs/promises';
 import path from 'node:path';
 import {mimeForFile} from '../../../../packages/shared/src/assets.ts';
-import {fileHash} from '../artifacts/collector.ts';
+import {fileHash,safeFile} from '../artifacts/collector.ts';
+import {previewMatchesManifest,verifyPublishedPreview} from '../artifacts/live-preview.ts';
+import {previewDigestOf} from '../workflow/revision-hash.ts';
+import {run} from '../agents/process.ts';
 import {probeMedia} from '../assets/analyzer.ts';
 import {fontFamilyOf,refreshBestCopy} from './copy.ts';
 import type {LibraryAsset,LibraryKind,LibrarySource,LibraryStatus} from '../../../../packages/shared/src/types.ts';
@@ -79,12 +82,39 @@ export function isFoundationArtifact(relative:string){
 const cleanTags=(value:any)=>[...new Set((Array.isArray(value)?value:String(value||'').split(/[,，]/)).map((tag:any)=>String(tag).trim()).filter(Boolean))];
 export {fontFamilyOf} from './copy.ts';
 
+// Recognized creative cases are ordinary content-addressed library records, not
+// an automatic archive of project logs. Treat source/preview references as stale
+// as soon as any of the recorded files no longer matches the approved snapshot.
+const caseSha=(value:string)=>createHash('sha256').update(value).digest('hex');
+const safeCaseName=(value:unknown)=>typeof value==='string'&&Boolean(value)&&!path.isAbsolute(value)&&!path.win32.isAbsolute(value)&&!value.includes('\\')&&!String(value).split(/[\/]+/).some(part=>part==='..'||part.startsWith('.')||['ai_runtime','node_modules','codex-state','claude-state'].includes(part.toLowerCase()))&&!/\.(db|sqlite3?|log|pem|key)$/i.test(String(value))&&!/(?:^|\/)(?:auth\.json|credentials\.json|task\.json|approved-plan\.json|approved-storyboard\.json)$/i.test(String(value));
+const caseListText=(value:any,max=30)=>Array.isArray(value)?[...new Set<string>(value.filter(item=>typeof item==='string').map(item=>item.trim().slice(0,300)).filter(Boolean))].slice(0,max):[];
+const caseWithin=(base:string,file:string)=>file===base||file.startsWith(base+path.sep);
+async function checkedCaseFile(root:string,relative:string,expected?:string){
+ const file=await safeFile(root,relative);
+ const canonical=path.relative(await realpath(root),await realpath(file)).split(path.sep).join('/');
+ if(!safeCaseName(canonical)&&!/^\.studio\/live-previews\/(?:\.versions\/[\w-]+\/[a-f0-9]{64}|[\w-]+)\/player\/index\.html$/.test(canonical))throw new Error('案例引用不可复用的内部路径');
+ const sha256=await fileHash(file);
+ if(expected&&sha256!==expected)throw new Error('案例来源指纹已变化，请重新保存案例');
+ return {file,sha256};
+}
+async function casePreviewFiles(root:string){
+ const files:{path:string;sha256:string}[]=[];
+ const walk=async(dir:string,prefix='')=>{
+  for(const entry of await readdir(dir,{withFileTypes:true})){
+   const relative=prefix?prefix+'/'+entry.name:entry.name;
+   if(entry.isSymbolicLink()||!safeCaseName(relative))throw new Error('预览快照含不可复用路径');
+   if(entry.isDirectory())await walk(path.join(dir,entry.name),relative);
+   else if(entry.isFile()){if(files.length>=1500)throw new Error('预览快照文件过多，暂不能安全登记');files.push({path:relative,sha256:(await checkedCaseFile(root,relative)).sha256})}
+  }
+ };
+ await walk(root);return files.sort((a,b)=>a.path.localeCompare(b.path));
+}
 export class LibraryManager{
  root:string;store:any;filesRoot:string;
  constructor({root,store}:{root:string;store:any}){this.root=path.resolve(root);this.filesRoot=path.join(this.root,'files');this.store=store}
  async ensure(){await mkdir(this.filesRoot,{recursive:true})}
  get(id:string){const asset=this.store.getLibraryAsset(id);if(!asset)throw new Error('素材库条目不存在');return asset}
- async filePath(asset:any){const file=path.resolve(this.root,asset.file);if(!file.startsWith(this.root+path.sep))throw new Error('素材库文件路径越界');await stat(file);return file}
+ async filePath(asset:any){return safeFile(this.root,asset.file)}
  list({kind='',status='',q=''}:{kind?:string;status?:string;q?:string}={}){
   const all:any[]=this.store.libraryAssets();
   const counts={total:all.length,byStatus:{candidate:0,approved:0,rejected:0} as Record<string,number>,byKind:{} as Record<string,number>};
@@ -333,6 +363,7 @@ export class LibraryManager{
   if(input.tags!==undefined)asset.tags=cleanTags(input.tags);
   if(input.license!==undefined&&input.license&&typeof input.license==='object')asset.license={...asset.license,...input.license};
   if(input.status!==undefined){
+   if(input.status==='approved'&&(asset as any).metadata?.componentCandidate)throw new Error('组件候选须由维护者独立测试及许可核验后，以工程变更加入公共组件注册表；不能将素材审核当作代码晋升');
    if(!libraryStatuses.has(input.status))throw new Error('素材库状态无效：'+input.status);
    asset.status=input.status;
    if(input.status==='approved')asset.approvedAt=asset.approvedAt||new Date().toISOString();
@@ -342,13 +373,140 @@ export class LibraryManager{
   return this.store.libraryAsset(asset);
  }
 
+ /** Explicit recognition, independent of production approval. Only actual media
+  * or a browser-verified matching snapshot may enter a reusable case. */
+ private async freezeCaseFiles(sourceRoot:string,files:{path:string;sha256:string}[]){
+  // Content-addressed, narrow read scope for the creative Agent. Do not grant
+  // the previous project's workspace, which may contain unrelated runtime files.
+  const digest=caseSha(JSON.stringify([...files].sort((a,b)=>a.path.localeCompare(b.path))));
+  const relative=path.posix.join('case-files',digest);
+  const root=path.join(this.root,...relative.split('/'));
+  await mkdir(root,{recursive:true});
+  const canonical=await realpath(root),libraryRoot=await realpath(this.root);
+  if(!caseWithin(libraryRoot,canonical)||canonical!==path.join(libraryRoot,...relative.split('/')))throw new Error('案例冻结目录路径无效');
+  for(const item of files){
+   if(!safeCaseName(item.path))throw new Error('案例来源路径无效');
+   const {file}=await checkedCaseFile(sourceRoot,item.path,item.sha256);
+   const target=path.join(root,...item.path.split('/'));
+   await mkdir(path.dirname(target),{recursive:true});
+   if(!caseWithin(canonical,await realpath(path.dirname(target))))throw new Error('案例冻结文件路径无效');
+   try{await copyFile(file,target,1)}catch(error:any){if(error.code!=='EEXIST')throw error}
+   await checkedCaseFile(root,item.path,item.sha256);
+  }
+  return relative;
+ }
+ async saveCase({project,projectDir,revisionHash,stage='production',sceneId,title,description='',tags=[],preferences=[],license}:any){
+  if(!['production','storyboard'].includes(stage)||typeof revisionHash!=='string'||!revisionHash)throw new Error('需要选择已生成的当前作品版本');
+  const revision=project?.revisions?.[stage];
+  if(!revision||revision.hash!==revisionHash||!revision.jobId)throw new Error('作品版本已变化，请刷新重新选择');
+  if(!license||!['accepted','user_owned'].includes(license.status)||!String(license.note||'').trim())throw new Error('请明确确认案例及引用素材的复用授权，并说明许可来源');
+  const projectRoot=await realpath(projectDir),sourceRoot=await realpath(revision.artifactManifest?.workDir||revision.cwd||projectRoot);
+  if(!caseWithin(projectRoot,sourceRoot)||(sourceRoot!==projectRoot&&!safeCaseName(path.relative(projectRoot,sourceRoot))))throw new Error('案例源码不属于该项目的可复用目录');
+  const artifacts=revision.artifactManifest?.artifacts;
+  if(!Array.isArray(artifacts)||!artifacts.length)throw new Error('作品缺少可核验的实际源码/媒体清单，不能登记案例');
+  const files:{path:string;sha256:string}[]=[];
+  for(const item of artifacts){
+   if(!safeCaseName(item?.path)||typeof item.sha256!=='string'||!item.sha256)throw new Error('案例源文件索引无效');
+   await checkedCaseFile(sourceRoot,item.path,item.sha256);files.push({path:item.path,sha256:item.sha256});
+  }
+  const scenes=revision.artifact?.scenes||[];
+  if(sceneId&&!scenes.some((scene:any)=>scene.id===sceneId))throw new Error('当前作品不存在该镜头');
+  const selected=sceneId?scenes.filter((scene:any)=>scene.id===sceneId):scenes;
+  const artifact=revision.artifact||{},live=revision.livePreview||revision.draft?.livePreview;
+  let preview:any=null;
+  const currentVideo=revision.quality?.currentReviewVideo;
+  const currentPath=path.posix.join('previews',revision.jobId+'.mp4');
+  const mediaCandidates=revision.hashVersion===2?(currentVideo?.verified===true&&currentVideo.jobId===revision.jobId&&currentVideo.path===currentPath?[currentPath]:[]):(revision.previewStale||revision.reviewVerified===false?[]:[currentPath]);
+  for(const relative of [...new Set<any>(mediaCandidates)]){
+   if(!safeCaseName(relative)||! /\.(mp4|webm|mov)$/i.test(relative))continue;
+   try{
+    const checked=await checkedCaseFile(projectRoot,relative,revision.hashVersion===2?currentVideo?.contentHash:undefined);
+    if(revision.hashVersion===2&&revision.hashInput?.previewDigest!==previewDigestOf(currentVideo))continue;
+    const format=relative.toLowerCase().endsWith('.webm')?'matroska':'mov';
+    const probe=JSON.parse(await run('ffprobe',['-v','error','-protocol_whitelist','file,pipe','-f',format,'-show_entries','format=duration:stream=codec_type,width,height','-of','json',checked.file],{timeout:15000}));
+    const video=probe.streams?.find((stream:any)=>stream.codec_type==='video'),durationSeconds=Number(probe.format?.duration);
+    if(!(Number.isFinite(durationSeconds)&&durationSeconds>0.2&&video?.width>0&&video?.height>0))continue;
+    await run('ffmpeg',['-v','error','-protocol_whitelist','file,pipe','-f',format,'-i',checked.file,'-t','0.3','-f','null','-'],{timeout:15000});
+    preview={kind:'video',path:relative,sha256:checked.sha256,jobId:revision.jobId,durationSeconds};break;
+   }catch{}
+  }
+  if(!preview&&live?.verified===true&&!live.stale&&(revision.hashVersion!==2||revision.hashInput?.previewDigest===previewDigestOf(live))&&live.snapshotJobId===revision.jobId&&/^[\w-]+$/.test(revision.jobId)&&previewMatchesManifest(live,revision.artifactManifest)&&await verifyPublishedPreview(projectRoot,live)){
+   const base=path.join(projectRoot,'.studio','live-previews');
+   const roots=[path.join(base,revision.jobId),path.join(base,'.versions',revision.jobId,live.contentHash)];
+   for(const root of roots){
+    const resolved=await realpath(root).catch(()=>null);
+    if(!resolved||!caseWithin(base,resolved)||!caseWithin(projectRoot,resolved))continue;
+    try{
+     const entry=await checkedCaseFile(resolved,'player/index.html');
+     const snapshotFiles=await casePreviewFiles(resolved);
+     if(snapshotFiles.length!==live.snapshotFiles.length||snapshotFiles.some(item=>!live.snapshotFiles.some((file:any)=>file.path===item.path&&file.sha256===item.sha256)))continue;
+     preview={kind:live.kind==='video'?'snapshot-video':'html',path:path.relative(projectRoot,resolved).split(path.sep).join('/')+'/player/index.html',sha256:entry.sha256,contentHash:live.contentHash,jobId:revision.jobId,snapshotFiles};break;
+    }catch{}
+   }
+  }
+  if(!preview)throw new Error('没有可核验的真实可播放版本，不能保存案例');
+  const params={width:artifact.width,height:artifact.height,fps:artifact.fps,renderEngine:artifact.renderEngine,entry:artifact.entry,compositionId:artifact.compositionId,source:revision.artifactManifest.source,nmt:revision.artifactManifest.nmt,comp:revision.artifactManifest.comp,timeline:revision.artifactManifest.timeline,scenes:selected.map((scene:any)=>({id:scene.id,startFrame:scene.startFrame,durationFrames:scene.durationFrames,implementation:scene.implementation,motionRefs:scene.motionRefs}))};
+  const frozenSource=await this.freezeCaseFiles(sourceRoot,files);
+  const snapshotRoot=preview.snapshotFiles?path.dirname(path.dirname((await checkedCaseFile(projectRoot,preview.path,preview.sha256)).file)):projectRoot;
+  const previewFiles=preview.snapshotFiles||[{path:preview.path,sha256:preview.sha256}];
+  const frozenPreview=await this.freezeCaseFiles(snapshotRoot,previewFiles);
+  const data={schemaVersion:1,projectId:project.id,projectTitle:project.title,stage,revisionHash,sceneId:sceneId||null,engine:revision.artifactManifest.engine,projectRoot,preview:{...preview,frozenRoot:frozenPreview,frozenPath:preview.snapshotFiles?'player/index.html':preview.path},source:{root:sourceRoot,frozenRoot:frozenSource,files,params},preferences:caseListText(preferences),license:{status:license.status,note:String(license.note).slice(0,500)}};
+  return this.saveLibraryRecord({kind:'document',title:String(title||project.title+(sceneId?' / '+sceneId:'')).slice(0,160),description,tags:['创作案例',...caseListText(tags)],data,metadata:{creativeCase:data},status:'approved',license:data.license});
+ }
+ private async saveLibraryRecord({kind,title,description,tags,data,metadata,status,license}:any){
+  const serialized=JSON.stringify(data,null,2),sha256=caseSha(serialized);
+  const previous=this.store.findLibraryBySha(sha256);
+  if(previous)return status==='approved'?this.store.libraryAsset({...previous,status,license,approvedAt:new Date().toISOString(),updatedAt:new Date().toISOString()}):previous;
+  await this.ensure();
+  const relative=path.posix.join('files',sha256.slice(0,2),sha256+'.json'),destination=path.join(this.root,relative);
+  await mkdir(path.dirname(destination),{recursive:true});
+  try{await writeFile(destination,serialized,{flag:'wx'})}catch(error:any){if(error.code!=='EEXIST')throw error}
+  const now=new Date().toISOString();
+  const record:any={id:'lib_'+randomUUID(),sha256,kind,title,description:String(description||'').slice(0,1000),tags:cleanTags(tags),status,license,file:relative,size:Buffer.byteLength(serialized),mime:'application/json',metadata,sources:[{origin:'manual',projectId:data.projectId,projectTitle:data.projectTitle,jobId:data.preview?.jobId,sceneId:data.sceneId||undefined,at:now}],usageCount:0,createdAt:now,updatedAt:now,...(status==='approved'?{approvedAt:now}:{})};
+  return this.store.libraryAsset(record);
+ }
+ async caseReferences(ids:string[]){
+  const result:any[]=[];
+  for(const id of [...new Set(ids)].slice(0,30)){
+   let title=id;
+   try{
+    const record:any=this.get(id);title=record.title||id;
+    if(record.status!=='approved'||!['accepted','user_owned'].includes(record.license?.status)||!record.metadata?.creativeCase)throw new Error('案例未获认可或许可不明确');
+    const manifest=await this.filePath(record);
+    if(await fileHash(manifest)!==record.sha256)throw new Error('案例清单内容已变化');
+    const data=JSON.parse(await readFile(manifest,'utf8'));
+    const root=await realpath(data.projectRoot),sourceRoot=await realpath(data.source.root);
+    if(!caseWithin(root,sourceRoot)||(sourceRoot!==root&&!safeCaseName(path.relative(root,sourceRoot))))throw new Error('案例源码位置已变化');
+    for(const item of data.source.files||[]){if(!safeCaseName(item.path))throw new Error('案例来源路径无效');await checkedCaseFile(sourceRoot,item.path,item.sha256)}
+    const checked=await checkedCaseFile(root,data.preview.path,data.preview.sha256);
+    if(data.preview.snapshotFiles){const snapshot=path.dirname(path.dirname(checked.file));for(const item of data.preview.snapshotFiles){if(!safeCaseName(item.path))throw new Error('案例预览索引无效');await checkedCaseFile(snapshot,item.path,item.sha256)}}
+    // Old case records without a curated copy must be explicitly saved again.
+    if(!/^case-files\/[a-f0-9]{64}$/.test(data.source.frozenRoot||'')||!/^case-files\/[a-f0-9]{64}$/.test(data.preview.frozenRoot||''))throw new Error('请重新保存案例以冻结必要的复用文件');
+    const frozenSource=path.join(this.root,data.source.frozenRoot),frozenPreview=path.join(this.root,data.preview.frozenRoot);
+    for(const item of data.source.files)await checkedCaseFile(frozenSource,item.path,item.sha256);
+    for(const item of data.preview.snapshotFiles||[{path:data.preview.frozenPath,sha256:data.preview.sha256}])await checkedCaseFile(frozenPreview,item.path,item.sha256);
+    const frozen=await checkedCaseFile(frozenPreview,data.preview.frozenPath,data.preview.sha256);
+    result.push({id,title,description:record.description,preferences:caseListText(data.preferences),projectId:data.projectId,revisionHash:data.revisionHash,sceneId:data.sceneId,engine:data.engine,license:record.license,preview:{kind:data.preview.kind,jobId:data.preview.jobId,contentHash:data.preview.contentHash,sha256:data.preview.sha256,durationSeconds:data.preview.durationSeconds,path:frozen.file},source:{files:data.source.files,params:data.source.params,root:frozenSource},available:true});
+   }catch(error:any){result.push({id,title,available:false,warning:String(error?.message||'案例来源已不可用'),preferences:[]})}
+  }
+  return result;
+ }
+ /** Local animation source can be proposed for a maintainer, never auto-loaded
+  * or copied to a shared executable component registry by a creative Agent. */
+ async saveComponentCandidate({caseId,entry,name,description='',parameters={}}:any){
+  const [reference]=await this.caseReferences([caseId]);
+  if(!reference?.available||!safeCaseName(entry)||!reference.source.files.some((item:any)=>item.path===entry)||!/\.(tsx?|jsx?|mjs|js|html|css)$/i.test(entry))throw new Error('候选必须引用已核验案例中的实际源码文件');
+  if(!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$/.test(String(name||'')))throw new Error('组件名称必须为稳定 ID（字母、数字、短横线）');
+  const data={schemaVersion:1,caseId,projectId:reference.projectId,revisionHash:reference.revisionHash,entry,engine:reference.engine,name,parameters,sourceFingerprint:reference.source.files.find((item:any)=>item.path===entry).sha256,license:reference.license,testStatus:'pending',promotionStatus:'candidate'};
+  return this.saveLibraryRecord({kind:'motion',title:name,description,tags:['动效组件候选'],data,metadata:{componentCandidate:data},status:'candidate',license:reference.license});
+ }
  /** Compact, project-independent index of reusable material for Agents. */
  indexEntries({limit=80,statuses=['approved','candidate']}:{limit?:number;statuses?:string[]}={}){
   const assets:any[]=this.store.libraryAssets();
   // Raw SVG companions of a vector PNG preview are not listed separately.
   // Draft/QA artwork and the raw SVG companions of vector previews stay
   // archived but are not offered to Agents as reusable material.
-  const usable=assets.filter(asset=>statuses.includes(asset.status)&&!asset.vectorOf&&!isFoundationArtifact(asset.sources?.[0]?.relativePath||''));
+  const usable=assets.filter(asset=>statuses.includes(asset.status)&&!asset.metadata?.creativeCase&&!asset.metadata?.componentCandidate&&!asset.vectorOf&&!isFoundationArtifact(asset.sources?.[0]?.relativePath||''));
   const rank=(asset:any)=>(asset.status==='approved'?100000:0)+(asset.metadata?.sourcedSvg?5000:0)+(asset.usageCount||0)*10+Math.min(50,(asset.sources?.length||0)*5)+Math.min(20,(asset.tags?.length||0)*2);
   usable.sort((a,b)=>rank(b)-rank(a)||String(b.updatedAt||'').localeCompare(String(a.updatedAt||'')));
   const kindCounts:Record<string,number>={};
@@ -384,6 +542,15 @@ export class LibraryManager{
  async remove(id:string){
   const asset=this.get(id);
   this.store.deleteLibraryAsset(id);
+  const creativeCase=asset.metadata?.creativeCase;
+  if(creativeCase){
+   const otherCases=this.store.libraryAssets().flatMap((item:any)=>item.metadata?.creativeCase?[item.metadata.creativeCase]:[]);
+   for(const relative of new Set<any>([creativeCase.source?.frozenRoot,creativeCase.preview?.frozenRoot])){
+    if(typeof relative!=='string'||!/^case-files\/[a-f0-9]{64}$/.test(relative)||otherCases.some((item:any)=>[item.source?.frozenRoot,item.preview?.frozenRoot].includes(relative)))continue;
+    const target=path.join(this.root,relative),canonical=await realpath(target).catch(()=>null),root=await realpath(this.root);
+    if(canonical===path.join(root,relative))await rm(target,{recursive:true,force:true});
+   }
+  }
   try{const file=await this.filePath(asset);await unlink(file)}catch{}
   // Remove companions created for this record: the vector SVG behind a
   // vector-sourced preview and the transparent PNG renders of that SVG.

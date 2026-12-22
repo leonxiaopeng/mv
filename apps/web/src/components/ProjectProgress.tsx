@@ -2,7 +2,7 @@ import {useEffect,useState} from 'react';
 import {AgentActivity} from './AgentActivity';
 import {parseRenderProgress} from './render-progress';
 
-const jobStageLabels:Record<string,string>={analysis:'素材分析',plan:'创作方案与初稿','draft-update':'局部更新与初稿预览',keyframes:'分镜与首镜样片',storyboard:'分镜与首镜样片',production:'整片制作','audio-review':'音频校准（earshot）',export:'高清导出','editor-preview':'预览更新','preview-refresh':'重新合成整片预览','workbench-preview':'同步工作台修改','review-repair':'单镜返修',conversation:'对话处理'};
+const jobStageLabels:Record<string,string>={analysis:'素材分析',plan:'脚本与分镜方案','draft-update':'局部更新与初稿预览',keyframes:'分镜与首镜样片',storyboard:'分镜与首镜样片',production:'整片制作','audio-review':'音频校准（earshot）',export:'高清导出','editor-preview':'预览更新','preview-refresh':'重新合成整片预览','workbench-preview':'同步工作台修改','review-repair':'单镜返修',conversation:'对话处理'};
 const jobStatusLabels:Record<string,string>={running:'执行中',queued:'排队中',waiting:'等待输入',completed:'已完成',failed:'失败',cancelled:'已取消'};
 
 function pendingCheckpoint(project:any){
@@ -12,11 +12,11 @@ function flowOf(project:any){return Array.isArray(project?.flow)&&project.flow.l
 function statusText(project:any,working:boolean){
  const pending=pendingCheckpoint(project),flow=flowOf(project);
  if(project.status==='FAILED')return project.error||'任务失败';
- if(project.status==='COMPLETED')return '项目已完成，可下载高清成片';
+ if(project.status==='COMPLETED')return project.deliveryMode==='preview'?'网页演示已交付，不含高清 MP4':'项目已完成，可下载高清成片';
   if(project.status==='PLAN_REVIEW'){const checkpoint=project.checkpoints?.plan;return `${checkpoint?.title||'创作方案'}已生成，视频预览将在批准后渲染；等待你审核确认`}
  if(project.status==='PRODUCTION'&&pending)return `${pending.title||'当前节点'}已生成，等待你确认`;
  if(project.status==='PRODUCTION'&&flow.includes('storyboard')&&project.revisions?.keyframes&&!project.revisions?.storyboard)return '正在制作首镜实现';
- if(project.status==='DELIVERY_REVIEW'){const checkpoint=project.checkpoints?.delivery;return `${checkpoint?.title||'成片交付审核'}：整片预览已生成，等待你复核后导出`}
+ if(project.status==='DELIVERY_REVIEW'){const checkpoint=project.checkpoints?.delivery;if(project.revisions?.production?.exportable===false)return `${checkpoint?.title||'成片交付审核'}：当前仅可审阅网页演示，尚无可验证的高清导出工程`;return `${checkpoint?.title||'成片交付审核'}：整片预览已生成，等待你复核后导出`}
  if(project.status==='WAITING_INPUT')return 'Agent 正在等待你的回答';
  if(project.status==='REVISION_REQUIRED')return '正在处理返修内容';
  if(project.status==='CREATED')return '准备开始分析素材';
@@ -38,7 +38,7 @@ export function ProjectProgress({project:p}:{project:any}){
   {title:'创作方案',hint:'由 Skill 生成方案、素材安排与镜头草案，并确认方案',check:p.checkpoints?.plan?.status==='approved',status:''},
   ...(hasStoryboard?[{title:'制作与审片',hint:'在审片工作台确认 Skill 的分镜检查点；通过后完成整片，可逐镜返修',check:Boolean(p.revisions?.production)||['DELIVERY_REVIEW','COMPLETED'].includes(p.status),status:''}]
    :[{title:'整片制作',hint:'按已批准方案完成整片制作并渲染预览',check:Boolean(p.revisions?.production)||['DELIVERY_REVIEW','COMPLETED'].includes(p.status),status:''}]),
-  {title:'成片审核与导出',hint:'在审片工作台复核整片后导出高清 MP4',check:p.status==='COMPLETED',status:''},
+  {title:p.deliveryMode==='preview'||p.revisions?.production?.exportable===false?'网页演示审核':'成片审核与导出',hint:p.deliveryMode==='preview'||p.revisions?.production?.exportable===false?'复核网页演示后明确确认仅交付演示（不导出 MP4）':'在审片工作台复核整片后导出高清 MP4',check:p.status==='COMPLETED',status:''},
  ];
  const skillPhases=p.skillWorkflow?.phases||[];
  const steps=skillPhases.length?skillPhases.map((phase:any)=>({title:phase.title,hint:phase.description||(phase.outputs||[]).join('、')||phase.platform||'',check:phase.status==='done',status:phase.status||''})):fallbackSteps;
@@ -106,8 +106,15 @@ export function ProjectProgress({project:p}:{project:any}){
    </div>
    {frameProgress?<div className="job-frame-progress"><p className="muted">{renderStatus}</p><div className="progress-bar" role="progressbar" aria-label="真实渲染进度" aria-valuemin={0} aria-valuemax={100} aria-valuenow={frameProgress.percent}><div className="progress-bar-fill" style={{width:`${frameProgress.percent}%`}}/></div></div>:
     (currentJob.status==='running'||currentJob.status==='queued'||currentJob.status==='waiting')&&<div className="indeterminate-bar" aria-hidden="true"><span/></div>}
-   <AgentActivity job={currentJob} limit={3}/>
+   <AgentActivity job={currentJob}/>
   </div>}
+  {!currentJob&&(()=>{
+   const historyJob=[...jobs].reverse().find((job:any)=>Array.isArray(job.activity)&&job.activity.length);
+   if(!historyJob)return null;
+   const stepCount=historyJob.activity.filter((event:any)=>event.kind!=='status'&&event.kind!=='agentDone').length;
+   const stageLabel=p.skillWorkflow?.phases?.find((phase:any)=>phase.platform===historyJob.stage)?.title||jobStageLabels[historyJob.stage]||historyJob.stage;
+   return <details className="progress-history"><summary>AI 执行过程 · {stageLabel}（{stepCount} 步）</summary><AgentActivity job={{...historyJob,status:historyJob.status==='running'?'completed':historyJob.status}}/></details>;
+  })()}
   <p className="progress-footnote muted">已完成 {doneCount} / {steps.length} 个阶段{p.status==='COMPLETED'?'':'，审批通过后才会进入下一阶段'}</p>
  </section>;
 }

@@ -1,3 +1,4 @@
+import {writePreviewVideo} from './fixtures/real-preview.mjs';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,mkdir,readFile,writeFile,rm} from 'node:fs/promises';
@@ -6,7 +7,6 @@ import path from 'node:path';
 import {Store} from '../apps/server/src/database/store.ts';
 import {Workflow} from '../apps/server/src/workflow/machine.ts';
 import {IndexedArtifactAdapter} from '../apps/server/src/artifacts/collector.ts';
-import {materialStrategyConfirmation} from '../apps/server/src/workflow/material-strategy.ts';
 import {validateArtifact,validatePlan} from '../packages/shared/src/contracts.ts';
 
 const scenes=(count=4)=>Array.from({length:count},(_,i)=>({id:`s${String(i+1).padStart(2,'0')}`,purpose:'演示',narration:'示例',visual:'纸片推进',durationSeconds:2,assets:['assets/bg.png']}));
@@ -18,39 +18,37 @@ const manifest=()=>({schemaVersion:1,assets:[
  {id:'a_video2',type:'video',relativePath:'assets/clips/welcome.mp4'},
 ]});
 
-test('方案批准后检测到未用视频、闲置素材和重复装饰时生成平台素材策略确认',()=>{
- const result=materialStrategyConfirmation({assetManifest:manifest(),revisions:{plan:{plan:plan()}}});
- assert.ok(result);
- assert.equal(result.type,'choice');
- assert.equal(result.platform,'material-strategy');
- assert.equal(result.multiple,false);
- assert.match(result.question,/2 个未进入方案/);
- assert.match(result.question,/A01\.mp4/);
- assert.match(result.question,/bg\.png 在 4\/4 镜重复出现/);
- assert.deepEqual(result.options.map(option=>option.value),['search','explore','video','keep']);
- assert.match(result.options[0].label,/自动检索真实素材/);
- assert.match(result.options.find(option=>option.value==='explore').label,/纯 MG/);
- assert.match(result.options.find(option=>option.value==='video').label,/覆盖纯 MG/);
+async function pendingPlan(t,value,assets=manifest()){
+ const root=await mkdtemp(path.join(os.tmpdir(),'material-approval-'));t.after(()=>rm(root,{recursive:true,force:true}));
+ const store=new Store(root);t.after(()=>store.db.close());
+ const w=new Workflow({store,root,agents:{replacement:{id:'replacement'}},skills:{},artifacts:{indexed:new IndexedArtifactAdapter()}});
+ const created=w.create({title:'material',brief:'material',config:{creation:{agent:'replacement',artifact:'indexed',skillIds:[]}}});
+ const project=store.get(created.id);project.assetManifest=assets;project.status='PLAN_REVIEW';
+ project.checkpoints={plan:{id:'plan',stage:'plan',title:'创作方案审核',status:'pending'}};
+ project.revisions.plan={plan:value,hash:'plan-hash'};
+ project.assetNeeds=value.assets.needs;store.save(project);
+ return {w,store,id:project.id};
+}
+test('闲置视频和重复画面不产生强制物料策略，用户批准真实方案后直接排制作',async t=>{
+ const {w,store,id}=await pendingPlan(t,plan());
+ w.approve(id,'plan','plan-hash');
+ assert.equal(store.next().stage,'production');
+ assert.equal(store.interactions(id).length,0);
+ assert.equal(store.get(id).revisions.plan.plan.style.notes,plan().style.notes);
 });
-
-test('素材使用充分且每镜有差异时不需要打断用户',()=>{
- const diverse=plan();
- diverse.style.notes='使用全部真实素材';
- diverse.scenes=diverse.scenes.map((scene,index)=>({...scene,assets:[`assets/unused-${index}.png`]}));
- const data=manifest();
- data.assets=data.assets.filter(asset=>asset.type==='image');
- const result=materialStrategyConfirmation({assetManifest:data,revisions:{plan:{plan:diverse}}});
- assert.equal(result,null);
+test('素材使用多样化时也只通过同一个方案审批',async t=>{
+ const diverse=plan();diverse.style.notes='使用全部真实素材';diverse.scenes=diverse.scenes.map((scene,index)=>({...scene,assets:[`assets/unused-${index}.png`]}));
+ const {w,store,id}=await pendingPlan(t,diverse);
+ w.approve(id,'plan','plan-hash');
+ assert.equal(store.next().stage,'production');assert.equal(store.interactions(id).length,0);
 });
-
-test('只有待检索素材缺口时也会弹窗确认自动检索策略',()=>{
- const value=plan();
- value.assets={existing:[],needs:[{id:'n1',kind:'image',description:'真实网页截图',purpose:'演示',scenes:['s01'],status:'to_retrieve'}]};
- const result=materialStrategyConfirmation({assetManifest:{assets:[]},revisions:{plan:{plan:value}}});
- assert.ok(result);
- assert.match(result.question,/1 项待检索/);
- assert.ok(result.options.some(option=>option.value==='search'));
- assert.ok(result.options.some(option=>option.value==='keep'));
+test('真正待补充的素材缺口仍必须明确知悉，而不增加独立素材策略审批',async t=>{
+ const value=plan();value.assets={existing:[],needs:[{id:'n1',kind:'image',description:'真实网页截图',purpose:'演示',scenes:['s01'],status:'to_retrieve'}]};
+ const {w,store,id}=await pendingPlan(t,value,{assets:[]});
+ assert.throws(()=>w.approve(id,'plan','plan-hash'),/素材需求|缺口/);
+ assert.equal(store.next(),undefined);
+ w.approve(id,'plan','plan-hash',{confirmOpenNeeds:true});
+ assert.equal(store.next().stage,'production');assert.equal(store.interactions(id).length,0);
 });
 
 test('素材策略提示不再阻断方案批准后的流程（平台只提示不替 Skill 决定）',async t=>{
@@ -71,7 +69,7 @@ test('素材策略提示不再阻断方案批准后的流程（平台只提示�
  }};
  const skillRoot=path.join(root,'fixture-skill');await mkdir(skillRoot,{recursive:true});await writeFile(path.join(skillRoot,'SKILL.md'),'# fixture skill');
  const skill={id:'alternative',check:async()=>{},prepareTask:async()=>'',validateOutput:validateArtifact,validatePlan,readDirs:async()=>[skillRoot]};
- const renderer={check:async()=>{},render:async(cwd,a,output)=>{await mkdir(path.dirname(output),{recursive:true});await writeFile(output,'test-only')}};
+ const renderer={check:async()=>{},render:async(cwd,a,output,quality)=>writePreviewVideo(cwd,a,output,quality)};
  const w=new Workflow({store,root,uploadsRoot:path.join(root,'uploads'),agents:{replacement:agent},skills:{alternative:skill},artifacts:{indexed:new IndexedArtifactAdapter()},renderer});
  const config=Object.fromEntries(['plan','keyframes','storyboard','production'].map(stage=>[stage,{agent:'replacement',skill:'alternative',artifact:'indexed'}]));
  const created=w.create({aspect:'9:16',title:'material',brief:'material',config});
@@ -87,8 +85,10 @@ test('素材策略提示不再阻断方案批准后的流程（平台只提示�
  assert.equal(x.status,'PRODUCTION',x.error);
  assert.equal(store.interactions(created.id).some(item=>item.platform==='material-strategy'),false);
 });
-test('已补充内容的 need 不再算作待检索缺口',()=>{
+test('已补充内容的 need 不再算作待检索缺口',async t=>{
  const value=plan();
  value.assets={existing:[],needs:[{id:'n1',kind:'document',description:'安装命令',purpose:'演示',scenes:['s01'],status:'supplied',supplied:{text:'npm i',at:'2026-12-19T00:00:00.000Z'}}]};
- assert.equal(materialStrategyConfirmation({assetManifest:{assets:[]},revisions:{plan:{plan:value}}}),null);
+ const {w,store,id}=await pendingPlan(t,value,{assets:[]});
+ w.approve(id,'plan','plan-hash');
+ assert.equal(store.next().stage,'production');assert.equal(store.interactions(id).length,0);
 });

@@ -1,4 +1,4 @@
-import {rm, readdir, lstat, stat} from 'node:fs/promises';
+import {rm, readdir, lstat, stat, realpath} from 'node:fs/promises';
 import path from 'node:path';
 
 // Runtime scratch directories created in a project workspace by agent sandboxes
@@ -29,7 +29,7 @@ export async function dirSize(directory: string): Promise<number> {
  return total;
 }
 
-export async function cleanupJobTempDirs(cwd: string, {dryRun = false}: {dryRun?: boolean} = {}) {
+export async function cleanupJobTempDirs(cwd: string, {dryRun = false,credentials=false}: {dryRun?: boolean;credentials?:boolean} = {}) {
  const removed: {name: string; bytes: number}[] = [];
  for (const name of JOB_TEMP_DIRS) {
   const target = path.join(cwd, name);
@@ -40,6 +40,21 @@ export async function cleanupJobTempDirs(cwd: string, {dryRun = false}: {dryRun?
   if (!exists) continue;
   if (!dryRun) await rm(target, {recursive: true, force: true});
   removed.push({name, bytes});
+ }
+ // These are per-run copied authentication/settings, never the session
+ // transcripts or the user's real ~/.codex / ~/.claude files. Only do this
+ // after the CLI has exited; the next invocation seeds them again.
+ if(credentials){
+  const root=await realpath(cwd);
+  for(const name of ['ai_runtime/codex-state/auth.json','ai_runtime/codex-state/config.toml','ai_runtime/claude-state/settings.json','ai_runtime/claude-state/settings.local.json']){
+   const target=path.join(root,name);
+   try{
+    if(!inside(root,await realpath(path.dirname(target))))continue;
+    const info=await lstat(target);if(!info.isFile())continue;
+    if(!dryRun)await rm(target,{force:true});
+    removed.push({name,bytes:info.size});
+   }catch{}
+  }
  }
  return removed;
 }
@@ -58,16 +73,24 @@ export async function cleanupBundleCache(cacheDir: string, {keep = 2, dryRun = f
  return removed;
 }
 
-export async function cleanupProjectPreviews(projectDir: string, {keep = 3, dryRun = false}: {keep?: number; dryRun?: boolean} = {}) {
- const previewDir = path.join(projectDir, 'previews');
- const entries = (await readdir(previewDir, {withFileTypes: true}).catch(() => [] as any[]))
-  .filter((entry: any) => entry.isFile() && /\.(mp4|webm|mov)$/i.test(entry.name));
- const dated = await Promise.all(entries.map(async (entry: any) => {
-  const file = path.join(previewDir, entry.name); const info = await stat(file);
-  return {name: entry.name, path: file, mtime: info.mtimeMs, bytes: info.size};
- }));
- dated.sort((a, b) => b.mtime - a.mtime);
- const removed = dated.slice(Math.max(0, keep));
- if (!dryRun) for (const item of removed) await rm(item.path, {force: true});
+export async function cleanupProjectPreviews(projectDir:string,{keep=3,dryRun=false,protectedJobIds}:{keep?:number;dryRun?:boolean;protectedJobIds?:Iterable<string>}={}){
+ // An absent reference inventory is not permission to delete approved
+ // history. Lifecycle callers supply a verified Store snapshot.
+ if(!protectedJobIds)return [];
+ const protectedIds=new Set(protectedJobIds);
+ const previewDir=path.join(projectDir,'previews');
+ const entries=(await readdir(previewDir,{withFileTypes:true}).catch(()=>[] as any[])).filter(entry=>entry.isFile()&&/\.(mp4|webm|mov)$/i.test(entry.name));
+ const dated=await Promise.all(entries.map(async entry=>{const file=path.join(previewDir,entry.name),info=await stat(file);return {name:entry.name,path:file,mtime:info.mtimeMs,bytes:info.size,id:path.basename(entry.name,path.extname(entry.name))}}));
+ const snapshots=path.join(projectDir,'.studio','live-previews');
+ const folders=(await readdir(snapshots,{withFileTypes:true}).catch(()=>[] as any[])).filter(entry=>entry.isDirectory()&&!entry.name.startsWith('.')&&/^[\w-]+$/.test(entry.name)&&!entry.name.includes('.tmp-')&&!entry.name.includes('.previous-'));
+ const live=await Promise.all(folders.map(async entry=>{const file=path.join(snapshots,entry.name),info=await stat(file);return {name:'live-previews/'+entry.name,path:file,mtime:info.mtimeMs,bytes:await dirSize(file),id:entry.name}}));
+ // Preserve every referenced revision and the newest unreferenced candidates.
+ const prune=(items:typeof dated)=>items.filter(item=>!protectedIds.has(item.id)).sort((a,b)=>b.mtime-a.mtime).slice(Math.max(0,keep));
+ const removed=[...prune(dated),...prune(live)];
+ const archives=path.join(snapshots,'.versions');
+ for(const entry of await readdir(archives,{withFileTypes:true}).catch(()=>[] as any[]))if(entry.isDirectory()&&!protectedIds.has(entry.name)&&!live.some(item=>item.id===entry.name&&!removed.includes(item))){
+  const file=path.join(archives,entry.name);removed.push({name:'live-previews/.versions/'+entry.name,path:file,mtime:(await stat(file)).mtimeMs,bytes:await dirSize(file),id:entry.name});
+ }
+ if(!dryRun)for(const item of removed)await rm(item.path,{recursive:true,force:true});
  return removed;
 }

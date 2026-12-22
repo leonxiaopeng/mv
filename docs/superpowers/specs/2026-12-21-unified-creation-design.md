@@ -12,7 +12,7 @@ MV 是本地 AI 视频创作工具集、创作工作台、工程脚手架和资�
 
 本轮经用户委托工程判断，建议新项目默认设方案与成片两次平台审核。用户选择有明确首镜确认要求的 Skill 或共同创作模式时，沿用其确认节点并映射到已有人工交互和审核能力。现有项目依据历史审批及原预设的流程继续。此决定需要在实施时同步修改 AGENTS.md 对默认 flow 的定义，方案批准之前的演示、短样片、探索性初稿允许作为方案证据，正式制作仍须由用户明确批准方案，高清交付仍须由用户明确批准成片。不可由 Agent 或重试自动批准。
 
-工程改造沿用 Node/TypeScript、SQLite、React、现有 Registry、Workflow、Job Worker、真实 Agent、Remotion/NMT/OneTake/FFmpeg。继续使用项目的共享工作目录。避免引入新的工作流引擎、事件总线、Agent 编排框架、插件市场、专用案例数据库或新的渲染引擎。
+工程改造沿用 Node/TypeScript、SQLite、React、现有 Registry、Workflow、Job Worker、真实 Agent、Remotion/NMT/OneTake/FFmpeg。继续使用项目的共享工作目录。避免引入新的工作流引擎、事件总线、Agent 编排框架、插件市场、专用案例数据库或新的渲染引擎。不为同一目标保留并行执行入口，也不新增阶段/预设特判；统一机制必须替换旧实现，不能在旧层旁边再加一层。
 
 本设计仅针对实施后的架构。下列拟改动以及真实视频回归均留待方案确认后执行。
 
@@ -222,7 +222,7 @@ NMT 的 buildHtmlPlayer 现在固定 player/audio.m4a（由完整渲染后提取
 | workflow/job-runner.ts#runJob、jobs/worker.ts、database/store.ts | 保留队列/Store/取消/恢复，修复取消吞掉、等待恢复、状态写入；准备素材和观察器一次；新 project.config.creation/job.livePreview 是 JSON 字段，无 SQL 表迁移。 |
 | workflow/creative-stage.ts#runCreativeStage | 从现有两条创作支路归并统一 Agent 调用和结果处理，调用 prepareCreativeContext、executeCreativeAgent、统一收集与预览。替换阶段专属提示、固定 keyframes→storyboard 和强制渲染逻辑。 |
 | workflow/project-ops.ts、flow.ts、domain.ts、production.ts、interaction.ts、transitions.ts、phase-status.ts | 按 §4 审批和配置迁移。删除 isMaterialPreset 分支与 keyframes 自动入队；合并 invalidate 逻辑；旧 job/flow 兼容映射，无新项目长期走旧执行器。 |
-| material/agent.ts、prompt.ts、stage.ts、draft.ts、production.ts、update.ts | 提取可复用部分后删除 stage/agent/prompt/update 的平行执行实现及 finishMaterialDraft/runMaterialProduction 固定阶段收尾。保留 autoNarrationTrack、readDraftIssues 兼容读取、每镜变化检测、音轨同步等实际能力，迁入对应现有 artifacts/sound/workflow 模块；删除无实际引用函数后再删除空文件。 |
+| material/agent.ts、prompt.ts、stage.ts、draft.ts、production.ts、update.ts | 提取可复用部分后删除 stage/agent/prompt/update 的平行执行实现及 finishMaterialDraft/runMaterialProduction 固定阶段收尾。保留 autoNarrationTrack、readDraftIssues 兼容读取、每镜变化检测、音轨同步等实际能力，迁入对应现有 artifacts/sound/workflow 模块；删除无实际引用函数后再删除空文件。与统一入口同批删除（§九第 2 批），不单独留到后续批次。 |
 | material/check.ts、quality.ts、qa.ts、sfx.ts、audio-review.ts、routes/material-sfx.ts | check/quality 由实际引擎决定；保留工具 CLI 兼容适配、音效池、混音以及用户显式音频校准。audio-review 如需 Agent 调用共用 executeCreativeAgent；QA/问题清单按需，不创建固定文件。projectMaterialSfxRoutes 的 cue/replace 去掉 isMaterialPreset 特判，按实际受影响作品版本失效审批、标记需更新混音及预览；沿用确认共享音效替换影响范围。 |
 | workflow/stage-handlers.ts#runConversationStage | 由统一创作函数处理对话、脚本、作品改动及反馈；去掉独立 prompt/session/ingest 后直接 completed 的路径，保持普通对话不要求重新制作。 |
 | workflow/review-repair.ts#runReviewRepair；review-notes.ts；revisions.ts | 保留审片意见、圈注、素材/卡片选择、版本记录与回滚；返修前后由统一执行、收集与变化检测处理。saveVersionChanges/restoreSceneVersionFiles 继续用于局部源码版本；修改真正影响的镜头，默认不再全片重渲；全局共享文件变化保守扩大受影响范围；comp 整体更新。 |
@@ -256,11 +256,13 @@ NMT 的 buildHtmlPlayer 现在固定 player/audio.m4a（由完整渲染后提取
 
 每批在工作区现有改动基础上增量完成，保留未提交的用户工作；各步骤不修改历史真实审批。准备隔离对照工作区和输入快照，记录原始基线与测试配置。
 
+**体量约束：** 以当前工作树为基线（`apps/server/src` 约 12,500 行 / 110 文件，`apps/web/src` 约 4,000 行，`apps/renderer` 与 `packages` 约 2,550 行，`test/` 约 7,150 行 / 54 文件）。每批开始前列出本批拟修改、删除、新增的文件与行数，结束时报实际值。统一机制上线后，同一批次内必须删除它替换的旧入口与特判，不允许「先加新层、旧层下批删」；只允许为跨批兼容保留薄适配，不允许保留可独立运行的并行链路。每批结束后服务端源码行数不得因新增并行入口而净增；新增行需在批次说明中对应删除或改造的旧实现。
+
 1. **先恢复真实首播和正确取消。** 从 NMT 和 native 的渲染中拆 Player，修复 /player 发布、可播版本状态和音轨，处理已有低清 MP4 的复用（NMT 分支提前）、隔离预览 HTTP。若 video-003-2 恢复可用，优先用其真实源码和 MP4 测试直接播放；否则使用现有 renderer 测试夹具进行软件回归，再从原始素材做真实创作复测。修复 material/draft 吞取消、job-runner/retry 的状态，确保已有工程仍可继续。该批不依赖新创作入口，可独立验证。
-2. **建立唯一 Agent 调用入口。** 在 creative-stage 内合并 material/agent 与 native 调用，保留原始 route/adapter。统一 context、readDirs、会话恢复、activity/usage。普通对话、返修、Workbench agent-override 与可选音频 Agent 检查共用调用块。取消重复预检、复制、capability 检测；用真实资源指纹缓存。
+2. **建立唯一 Agent 调用入口，同批删除 material 平行入口。** 在 creative-stage 内合并 material/agent 与 native 调用，保留原始 route/adapter。统一 context、readDirs、会话恢复、activity/usage。普通对话、返修、Workbench agent-override 与可选音频 Agent 检查共用调用块。取消重复预检、复制、capability 检测；用真实资源指纹缓存。把 autoNarrationTrack、readDraftIssues、每镜变化检测、音轨同步迁入现有模块后，**同批删除** material 的 stage/agent/prompt/update 平行实现及 `isMaterialPreset` 分叉；历史 job 值只保留数据兼容读取，不再执行旧链路。对应 material 测试同步改为验证统一入口，不保留旧链路测试。
 3. **实际产物先于阶段表。** collector 支持已登记 HTML/MP4、原生 composition 和 timeline；probe/Player 早期发布、内存标准化模型、可选脚本/分镜、客观校验、sourceDigest、previewDigest。将计划、成片 revision 保存聚合到统一函数。删除固定 NMT 产物和自动 plan-update；不以结构占位或缺文档作为完成条件。
 4. **调整输入、审批、返修和界面。** new project 固化 flow、config.creation，默认双审核。使用 registry 的原生确认映射，历史 flow/版本不重置。失效逻辑依真实范围；单镜缓存依赖、声音同步只做一次。UI 无 Skill/可选参考/可选风格、统一预览、活动、Approval、导出按钮；已有审片功能逐项验证。
-5. **移除旧分支和重复产物。** 先通过新旧基准再删除 material 平行入口、预设特判、重复 task-prompt/阶段收尾。必要的历史 job 值/API 仅做数据兼容适配，不执行旧链路。更新 AGENTS.md/README/docs 和相关测试，按依赖检查清理未用文件/缓存，新增项目实际产物数及磁盘占用测量。
+5. **移除剩余旧分支和重复产物。** 先通过新旧基准再删除残留的预设特判、重复 task-prompt/阶段收尾、固定 stage 分派、不再被引用的预设/阶段常量。必要的历史 job 值/API 仅做数据兼容适配，不执行旧链路。更新 AGENTS.md/README/docs 和相关测试，按依赖检查清理未用文件/缓存，新增项目实际产物数及磁盘占用测量。
 6. **经验单独沉淀；真实视频回归。** 启用可选入库与案例参考，保留组件参数复用；所有矩阵走统一入口，并按下列验收完成可播放视频及记录。
 
 各步骤约束：不得因暂时选择的引擎或参考缺失而为其另建创作入口；可缓解短板的最小改动优先归并现有代码；安装依赖等真实阻塞经现有 runtime 和 Skill 真实说明处理；无 AI 模拟器冒充真实验证。

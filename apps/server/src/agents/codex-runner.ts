@@ -183,7 +183,7 @@ export class CodexAdapter {
    onSession:id=>{sessionId=id;if(sessionId!==lastSaved){lastSaved=sessionId;ctx.onSession?.(sessionId)}},
    onActivity:()=>markStarted(),
   });
-  const recoveryNote=!resume&&task.sessionId?'\n此前运行过当前项目，请先检查已有工程文件和用户已经回答的问题，从剩余进度继续；不要重复生成已完成的文件或要求用户重复确认。':'';
+  const recoveryNote=!resume&&task.sessionId?'\n此前运行过当前项目：已有工程文件与用户已回答的问题可在工作目录及上下文中查看。':'';
   const prompt=!resume&&task.sessionId&&ctx.fallbackPrompt?await ctx.fallbackPrompt():ctx.prompt;
   const onAbort=()=>client.interrupt();
   ctx.signal?.addEventListener('abort',onAbort,{once:true});

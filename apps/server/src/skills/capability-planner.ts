@@ -1,5 +1,16 @@
 import type {CapabilityReport,CompatibilityCheck,PresetId,SkillManifest} from '../../../../packages/shared/src/types.ts';
 import {assertPreset,type PresetDefinition} from './presets.ts';
+import {access} from 'node:fs/promises';
+import {execFile} from 'node:child_process';
+import {promisify} from 'node:util';
+import {browserPath} from '../../../renderer/src/engine.ts';
+const runTool=promisify(execFile);
+async function localToolNotes(){
+ const notes:string[]=[];
+ for(const [tool,args] of [['ffmpeg',['-version']],['ffprobe',['-version']],['python3',['--version']]] as const){try{await runTool(tool,[...args],{timeout:8000})}catch{notes.push('缺少 '+tool+'：相关可选工具不可用')}}
+ try{await access(browserPath())}catch{notes.push('缺少可用 Chrome/Chromium：浏览器渲染不可用')}
+ return notes;
+}
 
 async function readManifest(skill:any):Promise<SkillManifest>{
   if(typeof skill.describe==='function')return skill.describe();
@@ -27,10 +38,9 @@ export async function planCapabilities({presetId,skills,editors}:{presetId:Prese
  // 平台内置预设（素材创作）：不需要任何 Skill，只用 LLM 本身能力和平台能力；只检查本机工具。
  if(preset.builtin){
   try{
-   const {materialCapabilityCheck}=await import('../material/prompt.ts');
-   const result:any=await materialCapabilityCheck();
+   const notes=await localToolNotes();
    checks.push({id:'builtin',ok:true,detail:'平台内置流程（不需要外部 Skill）'});
-   for(const note of result.notes||[])checks.push({id:'optional:tool',ok:true,detail:note});
+   for(const note of notes)checks.push({id:'optional:tool',ok:true,detail:note});
    return {presetId:id,skillId:'',available:true,checks,generatedAt};
   }catch(error:any){return {presetId:id,skillId:'',available:false,checks:[{id:'builtin',ok:false,detail:error.message}],generatedAt}}
  }

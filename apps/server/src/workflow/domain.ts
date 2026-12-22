@@ -1,4 +1,4 @@
-import {assert, hash} from '../../../../packages/shared/src/contracts.ts';
+import {assert} from '../../../../packages/shared/src/contracts.ts';
 
 export function approvalFor(project: any, stage: string, expectedHash?: string) {
   const revision = stage === 'delivery' ? project.revisions?.production : project.revisions?.[stage];
@@ -10,16 +10,13 @@ export function approvalFor(project: any, stage: string, expectedHash?: string) 
 }
 
 export function invalidateApprovals(project: any, stage: string, stages = ['plan', 'keyframes', 'storyboard', 'delivery']) {
-  const index = stages.indexOf(stage);
-  project.approvals = (project.approvals || []).filter((entry: any) => stages.indexOf(entry.stage) < index);
+  const index = stages.indexOf(checkpointIdFor(stage));
+  if(index<0)return project;
+  project.approvals = (project.approvals || []).filter((entry: any) => {const position=stages.indexOf(checkpointIdFor(entry.stage));return position>=0&&position<index});
   for (const id of stages.slice(index)) if (project.checkpoints?.[id]) {
-    project.checkpoints[id] = {...project.checkpoints[id], status: 'pending', approvedHash: undefined, invalidatedAt: new Date().toISOString()};
+    project.checkpoints[id] = {...project.checkpoints[id], status: 'pending', approvedHash: undefined, interactionId:undefined,expectedHash:undefined, invalidatedAt: new Date().toISOString()};
   }
   return project;
-}
-
-export function revisionFingerprint(artifact: any, files: any[]) {
-  return hash({a: artifact, files});
 }
 
 export function checkpointIdFor(stage: string) { return stage === 'production' ? 'delivery' : stage; }

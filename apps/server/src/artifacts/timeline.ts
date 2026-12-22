@@ -7,6 +7,7 @@ import {totalFrames} from '../../../../packages/timeline-engine/src/timing.ts';
 import {parseSubtitleCues} from '../../../../packages/media-utils/src/index.ts';
 import type {Timeline,TimelineLayer} from '../../../../packages/shared/src/timeline.ts';
 import type {Storyboard} from '../../../../packages/shared/src/types.ts';
+import {safePreviewFile} from './collector.ts';
 
 // Timeline-first rendering. A Skill may either emit its own Remotion project
 // (native fallback) or a storyboard plus an optional timeline sidecar. This
@@ -24,9 +25,10 @@ export interface TimelineProject {
 
 /** Locate a Skill-provided sidecar. Only a `TimelineSidecar` (`version: 1`)
  *  is accepted; anything else is ignored with a warning. */
-export async function readSidecar(cwd:string):Promise<{sidecar:TimelineSidecar|null;warnings:string[]}>{
+export async function readSidecar(cwd:string,relative='timeline.json'):Promise<{sidecar:TimelineSidecar|null;warnings:string[]}>{
  try{
-  const raw=JSON.parse(await readFile(path.join(cwd,'timeline.json'),'utf8'));
+  const safe=await safePreviewFile(cwd,relative);if(!safe)return {sidecar:null,warnings:[]};
+  const raw=JSON.parse(await readFile(safe.file,'utf8'));
   if(Array.isArray(raw.scenes)&&raw.version===undefined){
    return {sidecar:null,warnings:['timeline.json 不是 version 1 的 sidecar（缺 version）；本次按分镜生成结构时间轴']};
   }
@@ -119,9 +121,24 @@ async function motionCandidateWarnings(cwd:string){
  }catch{return []}
 }
 
-export async function buildTimelineProject({cwd,storyboard,assetManifest}:{cwd:string;storyboard:Storyboard;assetManifest?:any}):Promise<TimelineProject>{
+export async function buildTimelineProject({cwd,storyboard,assetManifest,timelineFile='timeline.json'}:{cwd:string;storyboard:Storyboard;assetManifest?:any;timelineFile?:string}):Promise<TimelineProject>{
  const warnings:string[]=[];
- const sidecarInfo=await readSidecar(cwd);
+ // A fully authored portable timeline is already the work; don't flatten it
+ // back into a storyboard-derived placeholder. Validate the actual data and
+ // preserve every real layer and its timing.
+ const safe=await safePreviewFile(cwd,timelineFile);
+ if(safe){
+  let raw:any=null;try{raw=JSON.parse(await readFile(safe.file,'utf8'))}catch{}
+  if(raw?.schemaVersion===1&&raw.fps&&raw.width&&raw.height&&Array.isArray(raw.scenes)){
+   const actual=normalizeTimeline(validateTimeline(raw));
+   if(actual.fps!==storyboard.fps||actual.width!==storyboard.width||actual.height!==storyboard.height||actual.scenes.length!==storyboard.scenes.length||actual.scenes.some((scene,index)=>scene.id!==storyboard.scenes[index]?.id||scene.durationFrames!==storyboard.scenes[index]?.durationFrames))throw new Error('实际时间轴与审核分镜的画幅、帧率或时长不一致，需统一真实作品参数');
+   const reconciled=await reconcileLayers(cwd,actual),timeline=normalizeTimeline(reconciled.timeline);
+   const placeholderScenes=timeline.scenes.filter(scene=>scene.placeholder||!scene.layers?.length).map(scene=>scene.id);
+   for(const scene of storyboard.scenes)scene.implementation={engine:'timeline'};
+   return {timeline,warnings:reconciled.warnings,missingAssets:reconciled.missingAssets,placeholderScenes,subtitles:timeline.subtitles||null};
+  }
+ }
+ const sidecarInfo=await readSidecar(cwd,timelineFile);
  warnings.push(...sidecarInfo.warnings);
  warnings.push(...await motionCandidateWarnings(cwd));
  const narrationAsset=storyboard.narrationAsset||null;

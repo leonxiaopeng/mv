@@ -162,17 +162,6 @@ export function markUpgradedRaster({library,record,svgRecord,set}:{library:any;r
 
 
 
-/** Pick the best record among same-picture records sharing a (provider, url)
- *  key: a vector-sourced PNG preview (fromSvg) beats everything, then SVG >
- *  WebP/PNG > JPEG, then larger dimensions, then approved. */
-export const rankOf=(asset:any)=>{
- let score=0;
- if(asset.metadata?.sourcedSvg)score+=1500;
- else if(asset.mime==='image/svg+xml')score+=1000;else if(asset.mime==='image/webp')score+=400;else if(asset.mime==='image/png')score+=300;else if(asset.mime==='image/gif')score+=200;else score+=100;
- score+=Math.min(100,Math.log2(Math.max(1,Number(asset.quality?.width||asset.width)||1))*5);
- if(asset.status==='approved')score+=50;
- return score;
-};
 export function storeKeyFor(provenance:any){
  return [provenance?.provider||'',provenance?.sourceUrl||provenance?.pageUrl||provenance?.url||provenance?.relativePath||''].join('|');
 }
@@ -228,10 +217,10 @@ export async function enrichLibrary({library}:{library:any}){
 
 /** Build library/cache/index.json for Agents and copy font files there. */
 export async function writeLibraryIndex({library,root}:{library:any;root:string}){
- const index=library.indexEntries({limit:120,statuses:['approved','candidate']});
  // Records that came through a provider or were promoted keep the best copy
  // pointer fresh even when no stage ran between two reads.
  syncBestCopies(library);
+ const index=library.indexEntries({limit:120,statuses:['approved','candidate']});
  const fontsDir=libraryFontsDir(root);
  await mkdir(fontsDir,{recursive:true});
  const fonts:any[]=[];
@@ -316,7 +305,6 @@ export function makePngPrimary({library,svgRecord}:{library:any;svgRecord:any}){
  void svgFile;
  return png;
 }
-export const __test={bestCopyOf};
 /** Derived work shared by stage-end absorption and plan/keyframes sync:
  *  provenance merge, font CSS/woff2, SVG originals for icons, best-copy
  *  pointers and thumbnails. Never touches workflow state. */
@@ -352,7 +340,7 @@ export async function refreshLibraryDerived({library,upgradeIcons=false}:{librar
  *  - fonts and audio the project folder now holds (remotion/public/sfx, …).
  * Workspace-origin sources get `sourceFile` so later tasks can reuse them.
  */
-export async function absorbStageIntoLibrary({library,project,cwd,projectDir,uploadsRoot,job,artifactManifest,onLog=()=>{}}:{library:any;project:any;cwd:string;projectDir:string;uploadsRoot:string;job:any;artifactManifest?:any;onLog?:(text:string)=>void}){
+export async function absorbStageIntoLibrary({library,project,cwd,projectDir,uploadsRoot,job,artifactManifest,onLog=()=>{},upgradeIcons=false}:{library:any;project:any;cwd:string;projectDir:string;uploadsRoot:string;job:any;artifactManifest?:any;onLog?:(text:string)=>void;upgradeIcons?:boolean}){
  if(!library)return null;
  const summary:any={added:0,deduplicated:0,fonts:0,found:0,errors:0};
  const stageConfig=project.config?.[job.stage]||project.config?.production||{};
@@ -371,7 +359,6 @@ export async function absorbStageIntoLibrary({library,project,cwd,projectDir,upl
   // Production folders an Agent writes after checkout/curl: fonts, sfx, bgm
   // and any media the Skill copies into public/. Explicit subdirectories only
   // (new skills may add folders), never remotion/src or node_modules.
-  let localCount=0;
   // The user's upload folder is no longer reachable from a task workspace on
   // its own: found/ assets and the project's fonts/audio are collected from
   // the upload root first (their relative paths keep the upload-folder prefix).
@@ -383,8 +370,8 @@ export async function absorbStageIntoLibrary({library,project,cwd,projectDir,upl
    summary.added+=result.added.length;summary.deduplicated+=result.deduplicated.length;
    for(const asset of [...result.added,...result.deduplicated])if(asset.kind==='font')summary.fonts++;
   }
-  // Font files are also collected from any "fonts" folder under the upload root.
-  for(const sub of ['fonts','images/fonts','style/fonts']){
+  // Scan nested font folders explicitly if the parent hit its media scan cap.
+  for(const sub of ['images/fonts','style/fonts']){
    const dir=path.join(uploadFolder,...sub.split('/'));
    if(!existsSync(dir))continue;
    const result=await library.ingestDirectory({dir,allowedRoot:uploadsRoot,origin:'upload',projectId:project.id,projectTitle:project.title,store:'library',tags:['项目素材'],maxFiles:100});
@@ -397,9 +384,7 @@ export async function absorbStageIntoLibrary({library,project,cwd,projectDir,upl
    const result=await library.ingestDirectory({dir,allowedRoot:projectDir,origin:'upload',projectId:project.id,projectTitle:project.title,store:'project_dir',tags:['项目素材'],source:projectSource,maxFiles:200});
    summary.added+=result.added.length;summary.deduplicated+=result.deduplicated.length;
    for(const asset of [...result.added,...result.deduplicated])if(asset.kind==='font')summary.fonts++;
-   localCount+=result.added.length;
   }
-  void localCount;
   const all:any[]=library.store.libraryAssets();
   for(const asset of all){
    const sources:LibrarySource[]=asset.sources||[];
@@ -413,7 +398,7 @@ export async function absorbStageIntoLibrary({library,project,cwd,projectDir,upl
    if(changed){asset.updatedAt=new Date().toISOString();library.store.libraryAsset(asset)}
   }
   // Prefer the provider's vector original for icons that arrived as raster.
-  await refreshLibraryDerived({library,upgradeIcons:true});
+  await refreshLibraryDerived({library,upgradeIcons});
   if(summary.added||summary.deduplicated||summary.fonts||summary.found)onLog(`\n[素材库] 本次收录：新增 ${summary.added}，去重合并 ${summary.deduplicated}，检索素材 ${summary.found}，字体记录 ${summary.fonts}\n`);
  }catch(error:any){summary.errors++;onLog(`\n[素材库] 入库失败（不影响项目）：${error.message}\n`)}
  return summary;

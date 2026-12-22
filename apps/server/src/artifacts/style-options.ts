@@ -76,14 +76,6 @@ export function styleOption(id:string){return recommendedStyles.find(option=>opt
 export function findStyleOption(project:any,id:string):StyleOption|undefined{
  return styleOption(id)||(project?.customStyles||[]).find((option:any)=>option.id===id);
 }
-export function publicStyleOptions(project?:any){
- const options:StyleOption[]=[...recommendedStyles,...(project?.customStyles||[]).filter((option:any)=>!styleOption(option.id))];
- return options.map(({id,name,description,tags,colors,custom,themeId})=>({
-  id,name,description,tags,colors,themeId:custom?'custom':themeId,custom:!!custom,
-  previewUrl:project?.id?`/style-option-preview/${project.id}/${encodeURIComponent(id)}`:undefined,
- }));
-}
-
 function hex(value:number){return Math.max(0,Math.min(255,Math.round(value))).toString(16).padStart(2,'0')}
 function rgbHex(r:number,g:number,b:number){return `#${hex(r)}${hex(g)}${hex(b)}`}
 function luminance(r:number,g:number,b:number){return (0.299*r+0.587*g+0.114*b)/255}

@@ -1,3 +1,4 @@
+import {writePreviewVideo} from './fixtures/real-preview.mjs';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,mkdir,writeFile,readFile,rm,access} from 'node:fs/promises';
@@ -23,7 +24,7 @@ const storyboard=()=>({schemaVersion:1,fps:12,width:320,height:180,scenes:[
 const html=(color='#3388ff')=>`<!doctype html><meta charset="utf-8"><style>html,body{margin:0;width:320px;height:180px;background:#111}#box{position:absolute;width:40px;height:40px;background:${color}}</style><div id="box"></div><script>window.ready=Promise.resolve(true);window.CUES=[];window.renderAt=t=>{document.querySelector('#box').style.left=(20+Math.round(t*12)*8)+'px'};window.renderAt(0)</script>`;
 const nmt=()=>({entry:'s1.html',scenes:{s1:{entry:'s1.html'},s2:{entry:'s2.html'}},audioTracks:[]});
 
-async function setup(t,{rendererBehavior,agentIssues}={}){
+async function setup(t,{rendererBehavior,agentIssues,completeDraft=false,completeOnContinuation=false,completeOnFeedback=false}={}){
  const dir=await mkdtemp(path.join(os.tmpdir(),'studio-material-draft-'));t.after(()=>rm(dir,{recursive:true,force:true}));
  const store=new Store(dir);t.after(()=>store.db.close());
  const calls=[];const renderCalls=[];
@@ -32,10 +33,16 @@ async function setup(t,{rendererBehavior,agentIssues}={}){
   if(task.stage==='plan'){
    await writeFile(path.join(cwd,'creative-plan.json'),JSON.stringify(plan()));
    await writeFile(path.join(cwd,'creative-script.json'),JSON.stringify(script()));
+   if(completeDraft){
+    await writeFile(path.join(cwd,'storyboard.json'),JSON.stringify(storyboard()));
+    await writeFile(path.join(cwd,'s1.html'),html());await writeFile(path.join(cwd,'s2.html'),html('#ff8833'));
+    await writeFile(path.join(cwd,'studio-artifacts.json'),JSON.stringify({engine:'nmt',storyboard:'storyboard.json',nmt:nmt()}));
+   }
+   await writeFile(path.join(cwd,'draft-issues.json'),JSON.stringify({issues:[{kind:'asset',sceneId:'s2',message:'缺一张产品图',source:'agent'},...(agentIssues||[])]}));
+  }else if((task.intent==='revision'||task.stage==='plan-update')&&(completeOnContinuation||(completeOnFeedback&&task.feedback?.length))){
    await writeFile(path.join(cwd,'storyboard.json'),JSON.stringify(storyboard()));
    await writeFile(path.join(cwd,'s1.html'),html());await writeFile(path.join(cwd,'s2.html'),html('#ff8833'));
    await writeFile(path.join(cwd,'studio-artifacts.json'),JSON.stringify({engine:'nmt',storyboard:'storyboard.json',nmt:nmt()}));
-   await writeFile(path.join(cwd,'draft-issues.json'),JSON.stringify({issues:[{kind:'asset',sceneId:'s2',message:'缺一张产品图',source:'agent'},...(agentIssues||[])]}));
   }
   return {workDir:cwd,summary:'初稿完成'};
  }};
@@ -43,7 +50,7 @@ async function setup(t,{rendererBehavior,agentIssues}={}){
   render:async(cwd,a,output,quality,options={})=>{
    renderCalls.push({quality,partial:options.partial,forceSingleSample:options.forceSingleSample,scenes:a.scenes.map(s=>s.id)});
    if(rendererBehavior)return rendererBehavior({cwd,a,output,quality,options});
-   await mkdir(path.dirname(output),{recursive:true});await writeFile(output,'preview-bytes');
+   await writePreviewVideo(cwd,a,output,quality);
    return {captures:0,reusedScenes:a.scenes.map(s=>s.id),renderedScenes:[]};
   }};
  const w=new Workflow({store,root:path.join(dir,'projects'),uploadsRoot:path.join(dir,'uploads'),agents:{replacement:agent},artifacts:{indexed:new IndexedArtifactAdapter()},renderer,defaults:{storyboard:{agent:'replacement',artifact:'indexed'}}});
@@ -51,7 +58,46 @@ async function setup(t,{rendererBehavior,agentIssues}={}){
  return {w,store,p,calls,renderCalls,dir};
 }
 
-test('素材创作方案：一次执行到达方案审稿，先产出结构化初稿，不等待视频渲染',async t=>{
+test('素材创作方案已有探索性 HTML 工程时发布实时预览，不强制渲染 MP4',async t=>{
+ const {w,store,p,renderCalls}=await setup(t,{completeDraft:true});
+ w.start(p.id);await w.tick();await w.tick();
+ const current=store.get(p.id);
+ assert.equal(current.status,'PLAN_REVIEW',current.error);
+ assert.equal(current.revisions.plan.artifact?.renderEngine,'nmt');
+ assert.equal(current.revisions.plan.draft.preview,null);
+ assert.equal(current.revisions.plan.draft.livePreview.kind,'nmt');
+ assert.equal(current.revisions.plan.draft.livePreview.verified,false,'无浏览器验证环境时不能冒充已验证');
+ assert.equal(renderCalls.length,0);
+ assert.equal(current.checkpoints.plan.status,'pending');
+});
+
+test('素材创作只交可审核方案即等待审批，不因缺少初稿自动续作',async t=>{
+ const {w,store,p,calls}=await setup(t,{completeOnContinuation:true});
+ w.start(p.id);await w.tick();await w.tick();
+ const current=store.get(p.id);
+ assert.equal(current.status,'PLAN_REVIEW',current.error);
+ assert.equal(current.revisions.plan.draft.preview,null);
+ assert.equal(current.revisions.plan.draft.livePreview,null);
+ assert.deepEqual(calls.map(call=>call.task.stage),['plan']);
+ assert.equal(store.next(),undefined);
+});
+
+test('已有三份 JSON 的项目可继续制作初稿，无需重新规划',async t=>{
+ const {w,store,p,calls}=await setup(t,{completeOnFeedback:true});
+ w.start(p.id);await w.tick();await w.tick();
+ const before=store.get(p.id);
+ assert.equal(before.revisions.plan.draft.preview,null);
+ w.submitDraftFeedback(p.id,{text:'沿用现有方案继续制作可审初稿'});
+ await w.tick();
+ const current=store.get(p.id);
+ assert.equal(current.status,'PLAN_REVIEW',current.error);
+ assert.equal(current.revisions.plan.draft.preview,null);
+ assert.equal(current.revisions.plan.draft.livePreview.kind,'nmt');
+ assert.ok(calls.some(call=>call.task.intent==='revision'&&call.task.feedback?.some(item=>item.text.includes('沿用现有方案'))));
+ assert.deepEqual(current.revisions.plan.plan.scenes.map(scene=>scene.narration),before.revisions.plan.plan.scenes.map(scene=>scene.narration));
+});
+
+test('素材创作方案：Agent 只交结构化文件时仍保留问题清单供继续制作',async t=>{
  const {w,store,p,calls,renderCalls}=await setup(t);
  w.start(p.id);await w.tick();await w.tick();
  const x=store.get(p.id);
@@ -59,18 +105,21 @@ test('素材创作方案：一次执行到达方案审稿，先产出结构化�
  const planCall=calls.find(call=>call.task.stage==='plan');
  assert.ok(planCall,'plan Agent 未执行');
  assert.doesNotMatch(planCall.prompt,/SKILL\.md/);
- assert.equal(planCall.options.minimalResources,true,'内建素材创作应精简挂载外部 Skill/插件');
- assert.match(planCall.prompt,/不要中途停下来等待确认|不要使用交互协议/);
- assert.match(planCall.prompt,/renderAt/);
+ assert.notEqual(planCall.options.minimalResources,true,'素材创作应保留执行器已安装的能力');
+ assert.match(planCall.prompt,/可审核的方案与(?:探索性作品|初稿)/);
+ assert.match(planCall.prompt,/在方案获批前不要开始正式整片制作/);
+ assert.match(planCall.prompt,/window\.renderAt/);
  assert.equal(renderCalls.length,0,'方案阶段不应等待视频渲染');
  const draft=x.revisions.plan.draft;
  assert.equal(draft.preview,null);
  assert.equal(draft.playerUrl,null);
  assert.ok(draft.issues.some(issue=>issue.message==='缺一张产品图'&&issue.sceneId==='s2'));
- assert.ok(draft.issues.some(issue=>issue.kind==='voiceover'&&/配音/.test(issue.message)));
- assert.equal(x.revisions.plan.artifact.requireAudio,false);
+ assert.ok(x.assetNeeds.some(need=>need.id==='n_img'&&need.status==='to_retrieve'));
+ assert.equal(draft.issues.some(issue=>issue.kind==='voiceover'),false,'未要求配音不自动添加缺口');
+ assert.equal(x.revisions.plan.artifact,null,'计划不是可播放产物');
  assert.deepEqual(draft.failedScenes,[]);
- assert.ok(x.revisions.plan.artifact.renderEngine==='nmt');
+ assert.equal(x.revisions.plan.artifactManifest,null);
+ assert.equal(draft.livePreview,null);
  assert.equal(x.revisions.plan.hash.length>0,true);
  assert.equal(x.checkpoints.plan.status,'pending');
  assert.equal(store.interactions(p.id).length,0);
@@ -92,17 +141,14 @@ test('素材创作方案：渲染失败延后到方案批准后的完整初稿�
  assert.equal(x.checkpoints.plan.status,'approved');
 });
 
-test('素材创作初稿：每镜生成内容哈希快照，供局部更新定位变化镜头',async t=>{
+test('素材创作方案：不为每镜生成工程快照',async t=>{
  const {w,store,p}=await setup(t);
  w.start(p.id);await w.tick();await w.tick();
  const x=store.get(p.id);
  const snapshots=x.revisions.plan.draft.sceneSnapshots;
- assert.deepEqual(Object.keys(snapshots).sort(),['s1','s2']);
- assert.notEqual(snapshots.s1,snapshots.s2);
- // 初稿产物保存到项目目录，便于审稿页与实时预览。
+ assert.deepEqual(Object.keys(snapshots),[]);
+ // 方案阶段只保存可审核的脚本与问题清单。
  const projectDir=w.projectDirFor(x);
- await access(path.join(projectDir,'storyboard.json'));
- await access(path.join(projectDir,'studio-artifacts.json'));
  await access(path.join(projectDir,'creative-script.json'));
  await access(path.join(projectDir,'draft-issues.json'));
 });
@@ -135,6 +181,16 @@ test('素材创作可选整片风格库：风格快照写入项目，STYLE.md �
  assert.ok(!JSON.stringify(x.template).includes('风格规则正文'));
 });
 
+test('素材创作方案：首次 plan 必须先生成素材清单',async t=>{
+ const {w,store,p,calls}=await setup(t);
+ w.start(p.id);await w.tick();await w.tick();
+ const x=store.get(p.id);
+ assert.equal(x.status,'PLAN_REVIEW',x.error);
+ assert.ok(x.assetManifest&&Array.isArray(x.assetManifest.assets),'新项目跳过 analysis 后仍应生成 asset-manifest');
+ const cwd=calls[0].cwd;
+ await access(path.join(cwd,'skills_producer','context','asset-manifest.json'));
+});
+
 test('素材创作：方案转发只带契约字段，完整原文留档；只改画面描述不改变审批哈希',async t=>{
  const {planDecision} = await import('../packages/shared/src/contracts.ts');
  const {w,store,p}=await setup(t);
@@ -142,9 +198,9 @@ test('素材创作：方案转发只带契约字段，完整原文留档；只�
  const x=store.get(p.id);
  assert.equal(x.status,'PLAN_REVIEW',x.error);
  const projectDir=w.projectDirFor(x);
- const full=JSON.parse(await readFile(path.join(projectDir,'.studio','creative-plan.full.json'),'utf8'));
+ const full=JSON.parse(await readFile(path.join(projectDir,'creative-plan.json'),'utf8'));
  assert.equal(full.scenes[0].visual,'大标题推入');
- assert.equal(JSON.parse(await readFile(path.join(projectDir,'creative-plan.json'),'utf8')).scenes[0].visual,undefined);
+ await assert.rejects(access(path.join(projectDir,'.studio','creative-plan.full.json')),{code:'ENOENT'});
  // 只改镜头实现描述（visual/motion）不改变审批哈希。
  const edited=JSON.parse(JSON.stringify(x.revisions.plan.plan));
  edited.scenes[0].visual='完全不同的动效描述';

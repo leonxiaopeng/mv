@@ -3,7 +3,6 @@ import {stat} from 'node:fs/promises';
 import path from 'node:path';
 import {safeFile} from '../artifacts/collector.ts';
 import {readSfxIndex,setCueInstance,replaceSfxAsset,resolveSfx} from '../material/sfx.ts';
-import {isMaterialPreset} from '../skills/presets.ts';
 import {mimeForFile} from '../../../../packages/shared/src/assets.ts';
 
 const readCues=async(cwd:string)=>{
@@ -42,20 +41,30 @@ export async function projectMaterialSfxRoutes({req,res,parts,store,workflow,lib
  if(req.method!=='POST')return false;
  const input=JSON.parse((await body(req)).toString()||'{}');
  if(operation==='resolve'){json(res,200,await resolveSfx({cwd,query:input.query||'',tags:input.tags||[],library}));return true}
+ const markSoundChanged=(affectedScenes:string[])=>{
+  const stage=project.revisions?.production?'production':project.revisions?.storyboard?'storyboard':project.revisions?.plan?.artifact?'plan':null;
+  if(!stage)return null;
+  const revision=project.revisions[stage];
+  // Sound timing/asset changes within the approved direction affect the
+  // actual preview and delivery, not the already approved plan decision.
+  if(stage!=='plan')workflow.invalidate(project,stage);
+  revision.previewStale=true;revision.reviewVerified=false;
+  revision.soundNeedsRefresh=true;revision.soundAffectedScenes=affectedScenes;
+  if(revision.livePreview)revision.livePreview={...revision.livePreview,stale:true,staleReason:'音效已修改，等待重新合成'};
+  if(revision.draft)revision.draft={...revision.draft,livePreview:revision.livePreview||null};
+  store.save(project);
+  const prior=project.status;
+  return workflow.enqueue(project,'preview-refresh',{reviewStage:stage,previousStatus:prior,soundChanged:true,affectedScenes});
+ };
  if(operation==='cue'){
-  if(store.jobs(id).some((job:any)=>['queued','running'].includes(job.status)))throw new Error('已有任务正在执行，请等待完成后再修改声音');
+  if(store.jobs(id).some((job:any)=>['queued','running','waiting'].includes(job.status)))throw new Error('已有任务正在执行，请等待完成后再修改声音');
   const result=await setCueInstance({cwd,sceneId:String(input.sceneId||''),eventId:input.eventId?String(input.eventId):undefined,sfxId:input.sfxId?String(input.sfxId):undefined,patch:{gainDb:input.gainDb,sourceOffsetSeconds:input.sourceOffsetSeconds,durationFrames:input.durationFrames,plannedFrame:input.plannedFrame,alignment:input.alignment}});
-  // 声音实例变化后失效当前审批（返修必须重新发布审批），由用户重新确认。
-  if(isMaterialPreset(project.preset)&&project.revisions?.plan){
-   const approvedStage=project.revisions.production&&project.checkpoints?.plan?.status==='approved'?'production':'plan';
-   workflow.invalidate(project,approvedStage);
-   project.status=approvedStage==='production'?'PLAN_REVIEW':project.status;
-   store.save(project);
-  }
+  const refresh=markSoundChanged([String(input.sceneId||'')].filter(Boolean));
+  if(refresh)(result as any).refreshJobId=refresh.id;
   json(res,200,result);return true;
  }
  if(operation==='replace'){
-  if(store.jobs(id).some((job:any)=>['queued','running'].includes(job.status)))throw new Error('已有任务正在执行，请等待完成后再替换音效');
+  if(store.jobs(id).some((job:any)=>['queued','running','waiting'].includes(job.status)))throw new Error('已有任务正在执行，请等待完成后再替换音效');
   let file:string|undefined;
   if(input.libraryAssetId&&library&&typeof library.get==='function'){
    const libraryAsset=library.get(String(input.libraryAssetId));
@@ -64,11 +73,7 @@ export async function projectMaterialSfxRoutes({req,res,parts,store,workflow,lib
    file=await safeFile(cwd,input.sourceFile);
   }
   const result=await replaceSfxAsset({cwd,oldSfxId:String(input.sfxId||''),file,meta:input.meta||{},confirm:input.confirm===true,library});
-  if(result.switched&&isMaterialPreset(project.preset)&&project.revisions?.plan){
-   workflow.invalidate(project,'plan');
-   project.status='PLAN_REVIEW';
-   store.save(project);
-  }
+  if(result.switched){const refresh=markSoundChanged((result as any).affectedScenes||[]);if(refresh)(result as any).refreshJobId=refresh.id}
   json(res,200,result);return true;
  }
  throw new Error('未知声音操作');

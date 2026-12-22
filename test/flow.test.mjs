@@ -1,11 +1,14 @@
+import {writePreviewVideo} from './fixtures/real-preview.mjs';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {defaultFlow,flowFor,nextStage,prevStage} from '../apps/server/src/workflow/flow.ts';
+import {defaultFlow,legacyFlow,flowFor,flowForNewProject,nextStage,prevStage} from '../apps/server/src/workflow/flow.ts';
 import {presets,assertPreset} from '../apps/server/src/skills/presets.ts';
 
 test('flow 工具按预设返回审批链，缺省与未知回退默认流',()=>{
- assert.deepEqual(defaultFlow,['plan','keyframes','storyboard','production']);
- assert.deepEqual(flowFor({preset:'talkcraft-complete'}),defaultFlow);
+ assert.deepEqual(defaultFlow,['plan','production']);
+ assert.deepEqual(flowFor({preset:'talkcraft-complete'}),legacyFlow,'历史项目保留原审批链');
+ assert.deepEqual(flowForNewProject({presetId:'talkcraft-complete',config:{creation:{skillIds:['video-talkcraft']}}}),['plan','storyboard','production']);
+ assert.deepEqual(flowFor({preset:'talkcraft-complete',flow:defaultFlow}),defaultFlow,'已固化流程优先');
  assert.deepEqual(flowFor({preset:'custom'}),defaultFlow);
  assert.deepEqual(flowFor({}),defaultFlow);
  assert.deepEqual(flowFor({preset:'onetake-complete'}),['plan','production']);
@@ -22,7 +25,7 @@ test('onetake 预设注册并声明 flow',()=>{
  assert.equal(preset.skillId,'onetake');
  assert.deepEqual(preset.flow,['plan','production']);
  assert.equal(preset.nativeEditor,'generic');
- assert.equal(presets['talkcraft-complete'].flow,undefined);
+ assert.deepEqual(presets['talkcraft-complete'].flow,['plan','storyboard','production']);
  assert.deepEqual(assertPreset('chaipian-remake').flow,['plan','production']);
  assert.equal(assertPreset('chaipian-remake').builtin,true);
 });
@@ -50,7 +53,7 @@ async function setupOnetake(t){
  const manifest={id:'onetake',name:'onetake',version:'test',fingerprint:'test',root:skillRoot,capabilities:Object.fromEntries(['workflow','visual_design','storyboard','motion_recipes','sound_design','asset_guidance','sound_sourcing','native_editor'].map(key=>[key,{available:['workflow','visual_design','storyboard','motion_recipes'].includes(key),sources:['SKILL.md'],detail:'fixture'}])),resources:[],phases:[],checkpoints:[]};
  const skill={id:'onetake',check:async()=>{},describe:async()=>manifest,prepareTask:async(task)=>{prompts.push(task.stage);return ''},validateOutput:validateArtifact,validatePlan,readDirs:async()=>[skillRoot],compRenderer:async()=>({python:'python3',script:path.join(skillRoot,'scripts/render.py')})};
  const renders=[];
- const renderer={check:async()=>{},render:async(cwd,a,output,quality)=>{renders.push({quality,engine:a.renderEngine,compPath:a.compPath});await writeFile(output,'test-only')}};
+ const renderer={check:async()=>{},render:async(cwd,a,output,quality)=>{renders.push({quality,engine:a.renderEngine,compPath:a.compPath});await writePreviewVideo(cwd,a,output,quality)}};
  const w=new Workflow({store,root,uploadsRoot:path.join(root,'uploads'),agents:{replacement:agent},skills:{onetake:skill},artifacts:{indexed:new IndexedArtifactAdapter()},renderer});
  const p=w.create({aspect:'16:9',title:'onetake',brief:'做一个发布短片',preset:'onetake-complete',config:{plan:{agent:'replacement',skill:'onetake',artifact:'indexed'},storyboard:{agent:'replacement',skill:'onetake',artifact:'indexed'},production:{agent:'replacement',skill:'onetake',artifact:'indexed'}}});
  return {w,store,p,renders,prompts,skillRoot};

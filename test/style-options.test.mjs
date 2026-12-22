@@ -1,3 +1,4 @@
+import {writePreviewVideo} from './fixtures/real-preview.mjs';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,mkdir,readFile,writeFile,rm} from 'node:fs/promises';
@@ -6,7 +7,7 @@ import path from 'node:path';
 import {Store} from '../apps/server/src/database/store.ts';
 import {Workflow} from '../apps/server/src/workflow/machine.ts';
 import {IndexedArtifactAdapter} from '../apps/server/src/artifacts/collector.ts';
-import {recommendedStyles,publicStyleOptions,findStyleOption} from '../apps/server/src/artifacts/style-options.ts';
+import {recommendedStyles,findStyleOption} from '../apps/server/src/artifacts/style-options.ts';
 import {renderStylePreviewFrame} from '../apps/server/src/artifacts/style-frames.ts';
 import {validateArtifact,validatePlan} from '../packages/shared/src/contracts.ts';
 import {run} from '../apps/server/src/agents/process.ts';
@@ -25,7 +26,7 @@ async function setup(t){
  }};
  const skillRoot=path.join(root,'fixture-skill');await mkdir(skillRoot,{recursive:true});await writeFile(path.join(skillRoot,'SKILL.md'),'# skill');
  const skill={id:'alternative',check:async()=>{},prepareTask:async()=>'',validateOutput:validateArtifact,validatePlan,readDirs:async()=>[skillRoot]};
- const renderer={check:async()=>{},render:async(cwd,a,output)=>{await mkdir(path.dirname(output),{recursive:true});await writeFile(output,'test-only')}};
+ const renderer={check:async()=>{},render:async(cwd,a,output,quality)=>writePreviewVideo(cwd,a,output,quality)};
  const w=new Workflow({store,root,uploadsRoot:uploads,agents:{replacement:agent},skills:{alternative:skill},artifacts:{indexed:new IndexedArtifactAdapter()},renderer});
  const config=Object.fromEntries(['plan','keyframes','storyboard','production'].map(stage=>[stage,{agent:'replacement',skill:'alternative',artifact:'indexed'}]));
  const p=w.create({aspect:'16:9',title:'橘猫视频',brief:'用橘猫 IP 做讲解',assets:[{name:'cover.png',relativePath:'cover.png',path:image}],config});
@@ -66,8 +67,6 @@ test('上传参考图仍可生成自定义风格选项与风格关键帧预览�
  assert.ok(option.colors.background?.startsWith('#'));
  assert.ok(/^#/.test(option.colors.accent||''));
  assert.ok(findStyleOption(updated,option.id));
- const publicOptions=publicStyleOptions(updated);
- assert.ok(publicOptions.some(item=>item.id===option.id&&item.previewUrl.includes('/style-option-preview/')));
  const previewRevision=store.get(p.id).revisions.plan;
  project.styleReferences=store.get(p.id).styleReferences;
  project.revisions=store.get(p.id).revisions;

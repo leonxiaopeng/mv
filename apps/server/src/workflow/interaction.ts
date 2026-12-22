@@ -4,6 +4,7 @@ import path from 'node:path';
 import {existsSync} from 'node:fs';
 import {safeFile} from '../artifacts/collector.ts';
 import {assert} from '../../../../packages/shared/src/contracts.ts';
+import {approvalFor} from './domain.ts';
 import {analyzeAssets} from '../assets/analyzer.ts';
 import {contextPath,ensureContextDir,contextRel} from './context.ts';
 import {compactAgentAsset,normalizeInteractionQuestions} from './agent-view.ts';
@@ -17,7 +18,7 @@ export function normalizeAgentInteraction(_ctx:any, input:any){
   return null;
 }
 
-export function pauseForInteraction(ctx:any, project:any,job:any,input:any,sessionId?:string){
+export function pauseForInteraction(ctx:any, project:any,job:any,input:any,sessionId?:string,link?:any){
   const raw=ctx.normalizeAgentInteraction(input);
   if(!raw)return false;
   const type=['question','choice','approval','revision_request','clarification'].includes(raw.type)?raw.type:(Array.isArray(raw.questions)&&raw.questions.length?'clarification':'question');
@@ -30,21 +31,12 @@ export function pauseForInteraction(ctx:any, project:any,job:any,input:any,sessi
   const options=(type==='choice'||type==='clarification')?batch.flatMap((q:any)=>q.options||[]):[];
   const now=new Date().toISOString();
   const item={projectId:project.id,taskId:job.id,interactionId,stage:job.stage,type,question:question||'请审核关联产物',options,multiple:Boolean(raw.multiple),...(batch.length?{questions:batch}:{}),...(Array.isArray(raw.artifactRefs)?{artifactRefs:raw.artifactRefs.slice(0,12).map((ref:any)=>String(ref))}:{}),...(raw.source==='platform'?{source:'platform'}:{}),...(raw.platform?{platform:raw.platform}:{}),status:'pending',version:randomUUID(),createdAt:now,updatedAt:now};
+  return ctx.store.transaction(()=>{
+  if(link){const checkpoint=project.checkpoints?.[link.checkpointId];const revision=project.revisions?.[link.checkpointId==='delivery'?'production':link.checkpointId];assert(type==='approval'&&checkpoint?.status==='pending'&&revision?.hash===link.expectedHash&&revision?.jobId===job.id,'关联审批必须对应本轮可审核版本');Object.assign(item,{checkpointId:link.checkpointId,expectedHash:link.expectedHash});Object.assign(checkpoint,{interactionId,expectedHash:link.expectedHash})}
   ctx.store.interaction(item);ctx.store.message({id:randomUUID(),projectId:project.id,taskId:job.id,interactionId:item.interactionId,role:'agent',text:item.question,createdAt:now});
-  job.status='waiting';job.sessionId=sessionId;job.previousStatus=project.status;ctx.store.job(job);project.status='WAITING_INPUT';ctx.store.save(project);
+  job.status='waiting';job.sessionId=sessionId||job.sessionId;job.previousStatus=project.status;ctx.store.job(job);project.status='WAITING_INPUT';ctx.store.save(project);
   return true;
-}
-
-export function pauseForPlatformInteraction(ctx:any, project:any,job:any,input:any){
-  const now=new Date().toISOString(),interactionId=randomUUID();
-  const question=String(input.question||'').trim();assert(question,'平台确认缺少问题');
-  const options=input.type==='choice'?(input.options||[]):[];
-  if(input.type==='choice')assert(Array.isArray(options)&&options.length>0&&options.every((option:any)=>typeof option?.label==='string'&&typeof option?.value==='string'),'平台交互选项无效');
-  const item={projectId:project.id,taskId:job.id,interactionId,stage:job.stage,type:input.type||'question',question,options,artifactRefs:[],multiple:Boolean(input.multiple),source:'platform',...(input.platform?{platform:input.platform}:{}),status:'pending',version:randomUUID(),createdAt:now,updatedAt:now};
-  ctx.store.interaction(item);
-  ctx.store.message({id:randomUUID(),projectId:project.id,taskId:job.id,interactionId,role:'agent',text:question,createdAt:now});
-  job.status='waiting';job.previousStatus=project.status;ctx.store.job(job);
-  project.status='WAITING_INPUT';ctx.store.save(project);
+  });
 }
 
 export async function storyboardFilePath(_ctx:any, cwd:string){
@@ -54,11 +46,6 @@ export async function storyboardFilePath(_ctx:any, cwd:string){
   if(!relative&&existsSync(path.join(cwd,'artifact.json')))relative='artifact.json';
   assert(relative,'未找到 storyboard.json 或产物索引中的 storyboard');
   return safeFile(cwd,relative);
-}
-
-export async function readPlanFile(_ctx:any, cwd:string){
-  try{return JSON.parse(await readFile(path.join(cwd,'creative-plan.json'),'utf8'))}
-  catch{return JSON.parse(await readFile(path.join(cwd,'plan.json'),'utf8'))}
 }
 
 export async function refreshAssetManifest(ctx:any, project:any,projectDir:string){
@@ -106,10 +93,4 @@ export function openCheckpoint(_ctx:any, project:any,stage:string){
   return project.checkpoints[stage];
 }
 
-export function requireCheckpoint(_ctx:any, project:any,stage:string){
-  const checkpoint=project.checkpoints?.[stage];
-  assert(checkpoint&&checkpoint.status==='approved',(checkpoint?.title||stage)+' 尚未批准');
-  const revision=stage==='delivery'?project.revisions.production:project.revisions[stage];
-  assert(revision&&checkpoint.approvedHash===revision.hash,'批准后产物已变化，必须重新审核');
-  return revision;
-}
+export function requireCheckpoint(_ctx:any,project:any,stage:string){return approvalFor(project,stage)}

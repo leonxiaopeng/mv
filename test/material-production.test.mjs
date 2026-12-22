@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,mkdir,writeFile,readFile,rm} from 'node:fs/promises';
+import {mkdtemp,mkdir,writeFile,readFile,rm,access} from 'node:fs/promises';
 import {execFileSync} from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
@@ -45,10 +45,11 @@ async function setup(t,{soundReview=false,onAudioReview,audio=true}={}){
   if(task.stage==='plan'){
    await writeFile(path.join(cwd,'creative-plan.json'),JSON.stringify(plan()));
    await writeFile(path.join(cwd,'creative-script.json'),JSON.stringify(script()));
+   await writeFile(path.join(cwd,'draft-issues.json'),JSON.stringify({issues:[]}));
+  }else if(task.stage==='production'){
    await writeFile(path.join(cwd,'storyboard.json'),JSON.stringify(storyboard()));
    await writeFile(path.join(cwd,'s1.html'),html('第一句文案'));await writeFile(path.join(cwd,'s2.html'),html('第二句文案'));
    await writeFile(path.join(cwd,'studio-artifacts.json'),JSON.stringify({engine:'nmt',storyboard:'storyboard.json',nmt:nmt()}));
-   await writeFile(path.join(cwd,'draft-issues.json'),JSON.stringify({issues:[]}));
   }else if(task.stage==='audio-review'){
    if(onAudioReview)await onAudioReview({task,cwd,prompt,calls});
    else if(soundReview){
@@ -88,7 +89,7 @@ async function toDeliveryReview(w,store,p){
  return x;
 }
 
-test('素材创作成片：复用缓存渲染→确定性质检→成片审核，不调用 Agent 或 earshot',async t=>{
+test('素材创作成片：批准后调用制作 Agent，客观核验真实媒体后进入成片审核',async t=>{
  const {w,store,p,calls,renderCalls}=await setup(t);
  const approved=await toPlanApproved(w,store,p);
  const prodJob=store.next();
@@ -96,24 +97,20 @@ test('素材创作成片：复用缓存渲染→确定性质检→成片审核�
  await w.tick();
  const x=store.get(p.id);
  assert.equal(x.status,'DELIVERY_REVIEW',x.error);
- assert.equal(calls.some(call=>call.task.stage==='production'),false,'production 不应再调用 Agent');
+ assert.equal(calls.some(call=>call.task.stage==='production'),true,'production 应在批准后制作工程');
  const prodRender=renderCalls.at(-1);
  assert.equal(prodRender.quality,'preview');
  assert.equal(prodRender.partial,false);
  assert.equal(prodRender.forceSingleSample,true);
- const qa=x.revisions.production.draft.qa;
- assert.equal(qa.items.find(item=>item.id==='sfx-review').status,'not_checked');
- // 合成测试片两镜画面相同会被视觉 QA 标为重复镜头警告——质检报告如实记录
- assert.ok(['passed','warning'].includes(qa.items.find(item=>item.id==='visual').status));
- assert.equal(qa.items.find(item=>item.id==='av-sync').status,'not_checked');
- const savedQa=JSON.parse(await readFile(path.join(w.projectDirFor(x),'qa-report.json'),'utf8'));
- assert.equal(savedQa.items.length,qa.items.length);
+ const revision=x.revisions.production;
+ assert.equal(revision.reviewVerified,true);
+ assert.equal(revision.quality.currentReviewVideo.verified,true);
+ assert.equal(revision.quality.currentReviewVideo.jobId,revision.jobId);
+ assert.equal(revision.draft.qa,null,'不默认执行额外主观质检');
  assert.equal(x.checkpoints.delivery.status,'pending');
  assert.ok(approved.approvals.some(entry=>entry.stage==='plan'));
- // 实际混音已抽出，供可选音频校准使用
- const mix=JSON.parse(await readFile(path.join(w.projectDirFor(x),'audio','mix-manifest.json'),'utf8'));
- assert.equal(mix.file,'audio/mix.wav');
- assert.ok(mix.sha256);
+ await assert.rejects(access(path.join(w.projectDirFor(x),'audio','mix-manifest.json')),{code:'ENOENT'});
+ await assert.rejects(access(path.join(w.projectDirFor(x),'qa-report.json')),{code:'ENOENT'});
 });
 
 test('素材创作成片：没有 earshot 记录时声音检查标未检查并提示可在成片审核页触发音频校准',async t=>{
@@ -122,32 +119,36 @@ test('素材创作成片：没有 earshot 记录时声音检查标未检查并�
  await w.tick();
  const x=store.get(p.id);
  assert.equal(x.status,'DELIVERY_REVIEW',x.error);
- const sfxReview=x.revisions.production.draft.qa.items.find(item=>item.id==='sfx-review');
+ const {runMaterialQa}=await import('../apps/server/src/material/qa.ts');
+ const qa=await runMaterialQa({cwd:w.projectDirFor(x),artifact:x.revisions.production.artifact,previewFile:path.join(w.projectDirFor(x),x.revisions.production.quality.currentReviewVideo.path)});
+ const sfxReview=qa.items.find(item=>item.id==='sfx-review');
  assert.equal(sfxReview.status,'not_checked');
  assert.match(sfxReview.detail,/未执行|没有/);
  assert.match(sfxReview.detail,/音频校准/);
  // 未提供配音：音画同步未检查，字幕检查仍按页面文字核对
- const av=x.revisions.production.draft.qa.items.find(item=>item.id==='av-sync');
+ const av=qa.items.find(item=>item.id==='av-sync');
  assert.equal(av.status,'not_checked');
- assert.equal(x.revisions.production.draft.qa.items.find(item=>item.id==='subtitles').status,'passed');
+ assert.equal(qa.items.find(item=>item.id==='subtitles').status,'passed');
 });
 
 test('素材创作成片：声音检查记录的实际混音哈希不符时标警告（音频检查后变化需重查）',async t=>{
  const {w,store,p}=await setup(t,{soundReview:true});
- const x=await toDeliveryReview(w,store,p);
+ await toDeliveryReview(w,store,p);
+ w.startAudioReview(p.id);await w.tick();
+ const x=store.get(p.id);assert.equal(x.status,'DELIVERY_REVIEW',x.error);
  const dir=w.projectDirFor(x);
  // 写入声音检查记录，对象为当前实际混音
  const mix=JSON.parse(await readFile(path.join(dir,'audio','mix-manifest.json'),'utf8'));
  const reviewFile=path.join(dir,'audio','sound-review.json');
  await writeFile(reviewFile,JSON.stringify({tool:'earshot',reviewedFile:mix.file,reviewedSha256:mix.sha256,overall:'passed',summary:'通过',tools:['earshot']}));
  const {runMaterialQa}=await import('../apps/server/src/material/qa.ts');
- let qa=await runMaterialQa({cwd:dir,artifact:x.revisions.production.artifact,previewFile:path.join(dir,'.studio-render','preview.mp4')});
+ let qa=await runMaterialQa({cwd:dir,artifact:x.revisions.production.artifact,previewFile:path.join(dir,'previews',x.revisions.production.jobId+'.mp4')});
  assert.equal(qa.items.find(entry=>entry.id==='sfx-review').status,'passed');
  // 篡改声音检查记录的哈希，模拟检查对象不是当前混音
  const review=JSON.parse(await readFile(reviewFile,'utf8'));
  review.reviewedSha256='0'.repeat(64);
  await writeFile(reviewFile,JSON.stringify(review));
- qa=await runMaterialQa({cwd:dir,artifact:x.revisions.production.artifact,previewFile:path.join(dir,'.studio-render','preview.mp4')});
+ qa=await runMaterialQa({cwd:dir,artifact:x.revisions.production.artifact,previewFile:path.join(dir,'previews',x.revisions.production.jobId+'.mp4')});
  const item=qa.items.find(entry=>entry.id==='sfx-review');
  assert.equal(item.status,'warning');
  assert.match(item.detail,/哈希不一致|实际混音/);

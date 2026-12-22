@@ -35,3 +35,45 @@ test('原生首镜 pilot Composition 在返修后续镜头或整片时自动扩�
  assert.match(source,/registerRoot/);
  assert.throws(()=>fullDurationCompositionSource({componentImport:'x',componentExport:'bad-name',compositionId:'S01',durationInFrames:10,fps:30,width:1920,height:1080}),/组件导出名无效/);
 });
+
+import {mkdtemp,mkdir,writeFile,access,rm} from 'node:fs/promises';
+import {execFileSync} from 'node:child_process';
+import path from 'node:path';
+import os from 'node:os';
+import {RemotionRenderer} from '../apps/renderer/src/legacy/renderer.ts';
+
+async function nativeFixture(t,source){
+ const root=await mkdtemp(path.join(os.tmpdir(),'mv-native-sandbox-')),cwd=path.join(root,'source');
+ t.after(()=>rm(root,{recursive:true,force:true}));await mkdir(path.join(cwd,'src'),{recursive:true});await mkdir(path.join(cwd,'public'),{recursive:true});
+ const artifact={fps:12,width:320,height:180,entry:'src/index.tsx',compositionId:'Video',scenes:[{id:'s',startFrame:0,durationFrames:6}],source:{root:'.',entry:'src/index.tsx',compositionId:'Video'}};
+ const put=async content=>writeFile(path.join(cwd,'src/index.tsx'),content);
+ await put(source||`import React from 'react';import {Composition,registerRoot,AbsoluteFill,useCurrentFrame} from 'remotion';const Video=()=> <AbsoluteFill style={{background:'orange'}}>{useCurrentFrame()}</AbsoluteFill>;registerRoot(()=> <Composition id="Video" component={Video} fps={12} width={320} height={180} durationInFrames={6}/>);`);
+ await writeFile(path.join(cwd,'studio-artifacts.json'),JSON.stringify({fps:12,width:320,height:180,durationSeconds:.5,remotion:artifact.source}));
+ return {root,cwd,artifact,put,output:path.join(root,'out.mp4')};
+}
+test('真实登记 Remotion Composition 在任务级沙箱完整导出，无 componentModule',async t=>{
+ if(process.platform!=='darwin')return t.skip('非 macOS 不执行未隔离渲染');
+ const {cwd,artifact,output}=await nativeFixture(t);
+ const renderer=new RemotionRenderer();const result=await renderer.render(cwd,artifact,output,'final',{onLog:chunk=>process.stderr.write(chunk)});
+ const info=JSON.parse(execFileSync('ffprobe',['-v','error','-show_entries','format=duration:stream=width,height','-of','json',output],{encoding:'utf8'}));
+ assert.equal(info.streams[0].width,320);assert.equal(info.streams[0].height,180);assert.equal(Number(info.format.duration),.5);assert.deepEqual(result.warnings,[]);
+});
+
+test('真实 Remotion webpack 任务不能导入工作区外的合成私有资料',async t=>{
+ if(process.platform!=='darwin')return t.skip('非 macOS 不执行未隔离渲染');
+ const {root,cwd,artifact,put,output}=await nativeFixture(t);
+ const outside=path.join(root,'synthetic-private.json');await writeFile(outside,JSON.stringify({message:'SYNTHETIC_ONLY_NOT_PUBLIC'}));
+ await put(`import React from 'react';import {Composition,registerRoot} from 'remotion';import payload from ${JSON.stringify(outside)};const Video=()=> <div>{payload.message}</div>;registerRoot(()=> <Composition id="Video" component={Video} fps={12} width={320} height={180} durationInFrames={6}/>);`);
+ const renderer=new RemotionRenderer();
+ await assert.rejects(renderer.render(cwd,artifact,output,'final'),/synthetic-private|Operation not permitted|Module not found|EACCES|EPERM/i);
+ await assert.rejects(access(output));
+});
+test('取消真实原生导出会使工作进程停止且不发布媒体',async t=>{
+ if(process.platform!=='darwin')return t.skip('非 macOS 不执行未隔离渲染');
+ const {cwd,artifact,output}=await nativeFixture(t);
+ const controller=new AbortController();let started=false;
+ const renderer=new RemotionRenderer();
+ await assert.rejects(renderer.render(cwd,artifact,output,'final',{signal:controller.signal,onLog:chunk=>{if(chunk.includes('[原生渲染] 0%')){started=true;controller.abort()}}}),/取消/);
+ assert.equal(started,true,'任务必须已经进入真实 renderMedia');
+ await assert.rejects(access(output));
+});

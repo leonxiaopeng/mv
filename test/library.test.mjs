@@ -1,12 +1,14 @@
+import {writePreviewVideo} from './fixtures/real-preview.mjs';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,mkdir,writeFile,rm,access} from 'node:fs/promises';
+import {readFile,mkdtemp,mkdir,writeFile,rm,access} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {Store} from '../apps/server/src/database/store.ts';
 import {LibraryManager,classifyLibraryKind} from '../apps/server/src/library/manager.ts';
 import {Workflow} from '../apps/server/src/workflow/machine.ts';
-import {IndexedArtifactAdapter} from '../apps/server/src/artifacts/collector.ts';
+import {IndexedArtifactAdapter,fileHash} from '../apps/server/src/artifacts/collector.ts';
+import {libraryRoutes} from '../apps/server/src/routes/library.ts';
 import {validateArtifact,validatePlan} from '../packages/shared/src/contracts.ts';
 
 async function setupLibrary(t){
@@ -80,7 +82,7 @@ test('任务工作目录自动入库跳过用户输入副本和预览渲染',asy
  assert.equal(store.libraryAssets().length,2);
 });
 
-test('工作流在分镜任务完成后自动把生成素材加入素材库',async t=>{
+test('工作流不自动入库，用户显式收录后候选素材才进入素材库',async t=>{
  const dir=await mkdtemp(path.join(os.tmpdir(),'library-workflow-'));t.after(()=>rm(dir,{recursive:true,force:true}));
  const store=new Store(path.join(dir,'data'));t.after(()=>store.db.close());
  const library=new LibraryManager({store,root:path.join(dir,'data/library')});
@@ -99,7 +101,7 @@ test('工作流在分镜任务完成后自动把生成素材加入素材库',asy
  }};
  const skillRoot=path.join(dir,'fixture-skill');await mkdir(skillRoot,{recursive:true});await writeFile(path.join(skillRoot,'SKILL.md'),'# skill');
  const skill={id:'alternative',check:async()=>{},prepareTask:async()=>'',validateOutput:validateArtifact,validatePlan,readDirs:async()=>[skillRoot]};
- const renderer={check:async()=>{},render:async(cwd,a,output)=>{await mkdir(path.dirname(output),{recursive:true});await writeFile(output,'test-only')}};
+ const renderer={check:async()=>{},render:async(cwd,a,output,quality)=>writePreviewVideo(cwd,a,output,quality)};
  const w=new Workflow({store,root:path.join(dir,'projects'),uploadsRoot:path.join(dir,'uploads'),agents:{replacement:agent},skills:{alternative:skill},artifacts:{indexed:new IndexedArtifactAdapter()},renderer,library});
  const config=Object.fromEntries(['plan','storyboard','production'].map(stage=>[stage,{agent:'replacement',skill:'alternative',artifact:'indexed'}]));
  const p=w.create({title:'test',brief:'test',config});
@@ -112,11 +114,12 @@ test('工作流在分镜任务完成后自动把生成素材加入素材库',asy
  await w.tick();
  const afterStoryboard=store.get(p.id);assert.equal(afterStoryboard.status,'PRODUCTION',afterStoryboard.error);
  assert.equal(afterStoryboard.checkpoints.storyboard.status,'pending');
+ assert.equal(library.list({kind:'image'}).assets.length,0,'创作主路径不得触发全库收录');
+ let summary;
+ assert.equal(await libraryRoutes({req:{method:'POST'},res:{},url:new URL('http://x/api/library/collect'),parts:['api','library','collect'],library,json:(_r,_s,data)=>{summary=data},body:async()=>Buffer.from(JSON.stringify({projectId:p.id})),store,workflow:w,uploadsRoot:w.uploadsRoot}),true);
+ assert.ok(summary.added>=1);
  const assets=library.list({kind:'image'}).assets;
- assert.ok(assets.length>=1,JSON.stringify(store.libraryAssets()));
- assert.ok(assets.some(asset=>asset.kind==='image'&&asset.sources[0].projectId===p.id&&asset.sources[0].stage==='storyboard'));
- const job=store.jobs(p.id).find(item=>item.stage==='storyboard');
- assert.ok(job.libraryIngest.added>=1);
+ assert.ok(assets.some(asset=>asset.kind==='image'&&asset.status==='candidate'&&asset.sources[0].projectId===p.id&&asset.sources[0].stage==='storyboard'));
 });
 
 
@@ -131,4 +134,68 @@ test('相同字体的重复入库保留 quality.best 里的字体族信息（man
  const saved=store.libraryAssets()[0];
  assert.equal(saved.quality.best.family,'DemoSans');
  assert.equal(saved.quality.best.kind,'font');
+});
+
+test('用户认可案例绑定实际作品和版本指纹，仅按选择复用；源码变化立即失效',async t=>{
+ const {dir,store,library}=await setupLibrary(t);
+ const projectDir=path.join(dir,'project');await mkdir(path.join(projectDir,'src'),{recursive:true});
+ const source=path.join(projectDir,'src','motion.tsx');await writeFile(source,'export const motion = 1;');
+ const artifact={fps:12,width:320,height:180,renderEngine:'native',scenes:[{id:'s1',startFrame:0,durationFrames:12,implementation:{engine:'remotion',componentId:'fixture-card',props:{title:'demo'}}}]};
+ await writePreviewVideo(projectDir,artifact,path.join(projectDir,'previews','j1.mp4'));
+ const {previewDigestOf}=await import('../apps/server/src/workflow/revision-hash.ts');
+ const video={kind:'video',verified:true,jobId:'j1',path:'previews/j1.mp4',contentHash:await fileHash(path.join(projectDir,'previews','j1.mp4')),durationSeconds:1};
+ const revision={hash:'revision-confirmed',hashVersion:2,hashInput:{previewDigest:previewDigestOf(video)},quality:{currentReviewVideo:video},jobId:'j1',cwd:projectDir,artifact,artifactManifest:{workDir:projectDir,engine:'native',artifacts:[{path:'src/motion.tsx',sha256:await fileHash(source)}]}};
+ const project={id:'p1',title:'有用的示例',revisions:{production:revision},approvals:[]};
+ const args={project,projectDir,revisionHash:revision.hash,sceneId:'s1',preferences:['字幕少一点'],description:'绿色入场'};
+ await assert.rejects(()=>library.saveCase(args),/许可|授权/);
+ const originalPreview=await readFile(path.join(projectDir,video.path));
+ await writeFile(path.join(projectDir,video.path),'replaced');
+ await assert.rejects(()=>library.saveCase({...args,license:{status:'accepted',note:'fixture'}}),/核验/);
+ await writeFile(path.join(projectDir,video.path),originalPreview);
+ await mkdir(path.join(projectDir,'ai_runtime'),{recursive:true});await writeFile(path.join(projectDir,'ai_runtime','auth.json'),'fixture not shared');
+ const record=await library.saveCase({...args,license:{status:'user_owned',note:'本地合成测试媒体，作者本人'}});assert.equal(record.status,'approved');
+ assert.equal(record.metadata.creativeCase.revisionHash,revision.hash);assert.equal(record.metadata.creativeCase.sceneId,'s1');
+ assert.equal(record.metadata.creativeCase.preview.kind,'video');assert.ok(record.metadata.creativeCase.preview.sha256);
+ assert.equal(library.indexEntries().entries.some(item=>item.id===record.id),false,'案例不会被自动加入常规素材索引');
+ assert.deepEqual(await library.caseReferences([]),[]);
+ const [selected]=await library.caseReferences([record.id]);
+ assert.equal(selected.available,true);assert.notEqual(selected.source.root,projectDir);assert.ok(selected.source.root.startsWith(library.root+path.sep));
+ assert.equal(await readFile(path.join(selected.source.root,'src','motion.tsx'),'utf8'),'export const motion = 1;');
+ await assert.rejects(readFile(path.join(selected.source.root,'ai_runtime','auth.json')),{code:'ENOENT'});
+ assert.deepEqual(selected.preferences,['字幕少一点']);assert.equal(selected.source.params.scenes[0].implementation.props.title,'demo');
+ const candidate=await library.saveComponentCandidate({caseId:record.id,entry:'src/motion.tsx',name:'fixture-card',parameters:{title:'demo'}});
+ assert.equal(candidate.status,'candidate');assert.throws(()=>library.update(candidate.id,{status:'approved'}),/独立测试|维护者/);
+ await writeFile(source,'export const motion = 2;');
+ const [stale]=await library.caseReferences([record.id]);assert.equal(stale.available,false);assert.match(stale.warning,/指纹/);assert.equal(stale.source,undefined);
+ await assert.rejects(()=>library.saveCase({...args,license:{status:'accepted',note:'测试'}}),/指纹/);
+ assert.equal(project.approvals.length,0,'案例认可不是视频成片审批');
+ await library.remove(record.id);
+ await assert.rejects(access(selected.source.root),{code:'ENOENT'});
+});
+
+test('直接可播的已核验视频快照也能登记案例，预览路由绑定内容版本',async t=>{
+ const {dir,store,library}=await setupLibrary(t);
+ const projectDir=path.join(dir,'snapshot-project');await mkdir(projectDir,{recursive:true});
+ const media=path.join(projectDir,'film.mp4');
+ const artifact={fps:12,width:320,height:180,scenes:[{id:'s1',startFrame:0,durationFrames:12}]};
+ await writePreviewVideo(projectDir,artifact,media);
+ await writeFile(path.join(projectDir,'studio-artifacts.json'),JSON.stringify({engine:'preview',preview:'film.mp4'}));
+ const project={id:'p-snapshot',title:'已核验作品',revisions:{}},job={id:'j-snapshot'};
+ const {publishFinalPreview,previewMatchesManifest}=await import('../apps/server/src/artifacts/live-preview.ts');
+ const {previewDigestOf}=await import('../apps/server/src/workflow/revision-hash.ts');
+ const live=await publishFinalPreview({ctx:{},project,job,cwd:projectDir,projectDir});
+ assert.equal(live.verified,true);
+ const manifest=await new IndexedArtifactAdapter().collect(projectDir,'production',{preview:live});
+ assert.equal(previewMatchesManifest(live,manifest),true);
+ project.revisions.production={hash:'rev-snapshot',hashVersion:2,hashInput:{previewDigest:previewDigestOf(live)},jobId:job.id,cwd:projectDir,artifact:{...manifest.storyboard,renderEngine:'preview'},artifactManifest:manifest,livePreview:live};
+ const record=await library.saveCase({project,projectDir,revisionHash:'rev-snapshot',license:{status:'user_owned',note:'合成测试片'}});
+ const [reference]=await library.caseReferences([record.id]);
+ assert.equal(reference.available,true);
+ assert.equal(reference.preview.kind,'snapshot-video');
+ assert.equal(reference.preview.contentHash,live.contentHash);
+ assert.ok(reference.preview.path.startsWith(library.root+path.sep));
+ let status,headers;
+ const handled=await libraryRoutes({req:{method:'GET'},res:{writeHead:(code,values)=>{status=code;headers=values},end:()=>{}},url:new URL('http://local.test/'),parts:['api','library',record.id,'case-preview'],library,store,workflow:{},json:()=>assert.fail('预览预期重定向')});
+ assert.equal(handled,true);assert.equal(status,302);
+ assert.equal(new URL(headers.Location,'http://local.test').searchParams.get('hash'),live.contentHash);
 });

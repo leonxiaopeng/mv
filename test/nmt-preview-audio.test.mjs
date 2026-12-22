@@ -1,0 +1,97 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtemp,mkdir,writeFile,rm,readFile} from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import {execFileSync} from 'node:child_process';
+import * as mixer from '../apps/server/src/artifacts/audio-mix.ts';
+const tone=(file,freq,duration)=>execFileSync('ffmpeg',['-y','-v','error','-f','lavfi','-i',`sine=frequency=${freq}:sample_rate=48000:duration=${duration}`,'-c:a','pcm_s16le',file]);
+async function fixture(t){
+ const cwd=await mkdtemp(path.join(os.tmpdir(),'nmt-audio-preview-'));t.after(()=>rm(cwd,{recursive:true,force:true}));
+ await mkdir(path.join(cwd,'audio/sfx'),{recursive:true});
+ tone(path.join(cwd,'audio/voice.wav'),440,2);tone(path.join(cwd,'audio/sfx/click.wav'),2000,.25);
+ const artifact={fps:20,nmt:{entry:'index.html',audioTracks:[{file:'audio/voice.wav',kind:'voice',gainDb:-24}]},scenes:[{id:'s1',startFrame:0,durationFrames:40}]};
+ const cue={id:'cue',sceneId:'s1',eventId:'hit',plannedFrame:2,sfxId:'click',durationFrames:5,gainDb:0};
+ await writeFile(path.join(cwd,'sound-plan.json'),JSON.stringify({events:[cue]}));
+ await writeFile(path.join(cwd,'audio/sfx-index.json'),JSON.stringify({assets:{click:{file:'audio/sfx/click.wav'}}}));
+ return {cwd,artifact,cue,output:path.join(cwd,'mix.m4a')};
+}
+function energy(pcm,start,end){
+ const n=48000;let sum=0,count=0;for(let i=Math.round(start*n);i<Math.min(Math.round(end*n),pcm.length/2);i++){const x=pcm.readInt16LE(i*2)/32768;sum+=x*x;count++}return Math.sqrt(sum/Math.max(count,1));
+}
+test('实际 CUES 帧（不是规划帧）与真实 voice、SFX 合成音频，不逐帧编码视频',async t=>{
+ const {cwd,artifact,output}=await fixture(t);
+ const plan=await mixer.previewSoundSeeds(cwd,artifact);
+ assert.equal(plan.requiresCues,true);
+ assert.deepEqual(new Set(plan.files),new Set(['sound-plan.json','audio/sfx-index.json','audio/voice.wav','audio/sfx/click.wav']));
+ const actual=[{id:'hit',sceneId:'s1',localFrame:20,frame:20}];
+ const result=await mixer.mixNmtPreviewAudio({cwd,artifact,actual,output});
+ assert.equal(result.audioReady,true,result.warnings?.join(';'));
+ assert.equal(result.tracks,2);assert.equal(result.hasAudio,true);
+ assert.match(result.inputDigest,/^[a-f0-9]{64}$/);assert.match(result.mixDigest,/^[a-f0-9]{64}$/);
+ const probe=JSON.parse(execFileSync('ffprobe',['-v','error','-show_entries','format=duration:stream=codec_type','-of','json',output]));
+ assert.deepEqual(probe.streams.map(s=>s.codec_type),['audio']);
+ assert.ok(Math.abs(Number(probe.format.duration)-2)<.1);
+ const pcm=execFileSync('ffmpeg',['-v','error','-i',output,'-ac','1','-ar','48000','-f','s16le','-']);
+ assert.ok(energy(pcm,1.03,1.19)>5*energy(pcm,.12,.25),'音效真实出现于 CUES 对齐的 1s，不能出现在 plannedFrame 对应 0.1s');
+ assert.ok(energy(pcm,1.4,1.7)>0.001,'背景真实 voice 保留');
+ const planJson=JSON.parse(await readFile(path.join(cwd,'sound-plan.json'),'utf8'));planJson.events[0].gainDb=-6;
+ await writeFile(path.join(cwd,'sound-plan.json'),JSON.stringify(planJson));
+ const updated=await mixer.mixNmtPreviewAudio({cwd,artifact,actual,output});
+ assert.equal(updated.audioReady,true);assert.notEqual(updated.inputDigest,result.inputDigest);assert.notEqual(updated.mixDigest,result.mixDigest);
+});
+test('未声明动作帧或资源缺失的 cue 不能假装混音已就绪；完全无声作品无假 AAC',async t=>{
+ const {cwd,artifact,output}=await fixture(t);
+ const result=await mixer.mixNmtPreviewAudio({cwd,artifact,actual:[],output});
+ assert.equal(result.audioReady,false);assert.equal(result.mixDigest,null);
+ const missing=await mixer.mixNmtPreviewAudio({cwd,artifact,actual:[{id:'hit',sceneId:'s1',frame:20}],output});
+ assert.equal(missing.audioReady,true);
+ await rm(path.join(cwd,'audio/sfx/click.wav'));
+ const broken=await mixer.mixNmtPreviewAudio({cwd,artifact,actual:[{id:'hit',sceneId:'s1',frame:20}],output});
+ assert.equal(broken.audioReady,false);assert.equal(broken.mixDigest,null);await assert.rejects(readFile(output),/ENOENT/);
+ await writeFile(path.join(cwd,'sound-plan.json'),JSON.stringify({events:[]}));
+ const silent=await mixer.mixNmtPreviewAudio({cwd,artifact:{...artifact,nmt:{...artifact.nmt,audioTracks:[]}},actual:[],output});
+ assert.equal(silent.audioReady,true);assert.equal(silent.hasAudio,false);assert.equal(silent.tracks,0);assert.equal(silent.mixDigest,null);
+ await assert.rejects(readFile(output),/ENOENT/);
+});
+
+test('真实隔离 NMT 播放器读取局部镜头 CUES，发布可回播混音并绑定实际文件，缺动作拒绝新候选',async t=>{
+ const {cwd,artifact,cue}=await fixture(t);
+ const {publishCreativePreview,publishFinalPreview,previewMatchesManifest,verifyPublishedPreview}=await import('../apps/server/src/artifacts/live-preview.ts');
+ const {IndexedArtifactAdapter,fileHash}=await import('../apps/server/src/artifacts/collector.ts');
+ const {startPreviewServer}=await import('../apps/server/src/artifacts/preview-server.ts');
+ const project={id:'audio-case',revisions:{}},job={id:'audio-job'};
+ const snapshot=path.join(cwd,'.studio','live-previews',job.id);
+ const previewServer=await startPreviewServer({resolveSnapshot:()=>job.livePreview?{root:snapshot,snapshotFiles:job.livePreview.snapshotFiles,snapshotDigest:job.livePreview.snapshotDigest}:null});t.after(()=>previewServer.close());
+ const ctx={previewServer};
+ const nmt={...artifact.nmt,entry:'s1.html',scenes:{s1:{entry:'s1.html'},s2:{entry:'s2.html'}}};
+ const scenes=[{id:'s1',startFrame:0,durationFrames:20,narration:'',design:'one',assets:[]},{id:'s2',startFrame:20,durationFrames:20,narration:'',design:'two',assets:[]}];
+ const index={engine:'nmt',fps:20,width:160,height:90,nmt,scenes};
+ const html=(withCue)=>`<!doctype html><meta charset="utf-8"><body><div id="scene">实际画面</div><script>window.ready=Promise.resolve();window.renderAt=t=>{document.querySelector('#scene').textContent='实际画面 '+t};window.CUES=${JSON.stringify(withCue?[{id:'hit',localFrame:5}]:[])};</script></body>`;
+ await writeFile(path.join(cwd,'studio-artifacts.json'),JSON.stringify(index));
+ await writeFile(path.join(cwd,'s1.html'),html(false));await writeFile(path.join(cwd,'s2.html'),html(true));
+ await writeFile(path.join(cwd,'sound-plan.json'),JSON.stringify({events:[{...cue,sceneId:'s2'}]}));
+ const args={ctx,project,job,cwd,projectDir:cwd};
+ const interim=await publishCreativePreview(args);
+ assert.equal(interim.verified,false);assert.equal(interim.audioReady,false,'未实际探测 CUES 之前不得伪装混音已就绪');
+ const live=await publishFinalPreview(args);
+ assert.equal(live.audioReady,true,JSON.stringify(live.audioWarnings));assert.equal(live.verified,true,JSON.stringify(live));
+ assert.equal(live.tracks,2);assert.equal(live.audioMixDigest,await fileHash(path.join(snapshot,'player','audio.m4a')));
+ assert.equal(live.snapshotFiles.some(file=>file.path==='player/audio.m4a'&&file.sha256===live.audioMixDigest),true);
+ for(const name of ['sound-plan.json','audio/sfx-index.json','audio/sfx/click.wav','audio/voice.wav'])assert.equal(live.inputFiles.some(file=>file.path===name),true,name);
+ const adapter=new IndexedArtifactAdapter();
+ const manifest=await adapter.collect(cwd,'production',{preview:live});
+ assert.equal(previewMatchesManifest(live,manifest),true);
+ assert.equal(await verifyPublishedPreview(cwd,live),true);
+ assert.equal(manifest.artifacts.some(file=>file.path==='audio/sfx/click.wav'),true);
+ const pcm=execFileSync('ffmpeg',['-v','error','-i',path.join(snapshot,'player','audio.m4a'),'-ac','1','-ar','48000','-f','s16le','-']);
+ assert.ok(energy(pcm,1.28,1.43)>5*energy(pcm,.12,.25),'局部镜头 CUES 5帧应对齐全片1.25秒');
+ assert.ok(energy(pcm,.2,.5)>.001);
+ const cached=await publishFinalPreview(args);
+ assert.equal(cached.audioMixDigest,live.audioMixDigest);assert.equal(cached.publishedAt,live.publishedAt);
+ await writeFile(path.join(cwd,'s2.html'),html(false));
+ const failed=await publishFinalPreview(args);
+ assert.equal(failed.stale,true);
+ assert.equal(failed.attemptedAudioReady,false);
+ assert.equal(previewMatchesManifest(failed,await adapter.collect(cwd,'production')),false);
+});

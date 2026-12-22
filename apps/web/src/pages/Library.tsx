@@ -11,6 +11,8 @@ const formatDuration=(seconds:number)=>{if(!Number.isFinite(seconds))return '';c
 
 function AssetPreview({asset,large=false}:{asset:any;large?:boolean}){
  const src=`/api/library/${asset.id}/file`;
+ if(asset.metadata?.creativeCase)return asset.metadata.creativeCase.preview?.kind==='video'?<video className={large?'library-preview-large':''} src={`/api/library/${asset.id}/case-preview`} controls preload="metadata"/>:<a href={`/api/library/${asset.id}/case-preview`} target="_blank" rel="noreferrer">打开实际案例预览 ↗</a>;
+ if(asset.metadata?.componentCandidate)return <div className="library-icon-fallback">组件候选 · 待工程验证</div>;
  if(asset.kind==='font')return <div className="library-font-sample" style={{fontFamily:`"${asset.metadata?.family||'sans-serif'}"`}}>Aa 字体样张 123</div>;
  if(asset.kind==='image'){
   if(!large&&asset.thumbnail)return <img src={`/api/library/${asset.id}/thumb`} alt={asset.title} loading="lazy"/>;
@@ -28,7 +30,16 @@ export function LibraryPage({onError}:{onError:(e:any)=>void}){
  const [edit,setEdit]=useState<any>({title:'',description:'',tags:''}),[busy,setBusy]=useState(false);
  const [checked,setChecked]=useState<Set<string>>(new Set());
  const [copyProject,setCopyProject]=useState(''),[projects,setProjects]=useState<any[]>([]),[exportResult,setExportResult]=useState<any>(null);
+ const [caseProject,setCaseProject]=useState(''),[caseRevisions,setCaseRevisions]=useState<any[]>([]),[caseHash,setCaseHash]=useState(''),[caseScene,setCaseScene]=useState(''),[caseTitle,setCaseTitle]=useState(''),[caseDescription,setCaseDescription]=useState(''),[casePrefs,setCasePrefs]=useState(''),[caseLicense,setCaseLicense]=useState(''),[libraryNotice,setLibraryNotice]=useState('');
+ const [candidateEntry,setCandidateEntry]=useState(''),[candidateName,setCandidateName]=useState('');
  useEffect(()=>{api('/api/projects').then((list:any)=>setProjects(Array.isArray(list)?list:[])).catch(()=>{})},[]);
+ useEffect(()=>{setCaseRevisions([]);setCaseHash('');setCaseScene('');if(!caseProject)return;let alive=true;api('/api/library/recognizable?projectId='+encodeURIComponent(caseProject)).then(value=>{if(alive){setCaseRevisions(value.revisions||[]);setCaseHash(value.revisions?.[0]?.hash||'')}}).catch(onError);return()=>{alive=false}},[caseProject]);
+ const selectedCaseRevision=caseRevisions.find(item=>item.hash===caseHash);
+ const collect=async()=>{if(!caseProject)return;setBusy(true);try{const result=await api('/api/library/collect',{projectId:caseProject});setLibraryNotice(`收录完成：新增 ${result.added||0}，合并重复 ${result.deduplicated||0}，错误 ${result.errors||0}。`);await load()}catch(e){onError(e)}finally{setBusy(false)}};
+ const refreshIndex=async()=>{setBusy(true);try{const result=await api('/api/library/index',{});setLibraryNotice(`素材索引已整理：${result.usable||0} 条可用素材。`)}catch(e){onError(e)}finally{setBusy(false)}};
+ const saveCase=async()=>{if(!selectedCaseRevision||!caseLicense.trim())return;setBusy(true);try{const result=await api('/api/library/cases',{projectId:caseProject,stage:selectedCaseRevision.stage,revisionHash:caseHash,sceneId:caseScene||null,title:caseTitle.trim()||undefined,description:caseDescription,preferences:casePrefs.split(/\n/).map(item=>item.trim()).filter(Boolean),license:{status:'accepted',note:caseLicense.trim()}});setLibraryNotice('已核验并保存认可案例：'+result.title);setCaseTitle('');setCaseDescription('');setCasePrefs('');setCaseLicense('');await load()}catch(e){onError(e)}finally{setBusy(false)}};
+ const proposeCandidate=async()=>{if(!selected?.metadata?.creativeCase||!candidateName||!candidateEntry)return;setBusy(true);try{const result=await api('/api/library/component-candidates',{caseId:selected.id,name:candidateName,entry:candidateEntry,description:edit.description});setLibraryNotice('已登记组件候选：'+result.title+'；待维护者独立测试与许可核验，不会自动执行。');setCandidateName('');setCandidateEntry('');await load()}catch(e){onError(e)}finally{setBusy(false)}};
+
  const copyToProject=async()=>{
   if(!selected||!copyProject)return;setBusy(true);
   try{const result=await api(`/api/library/${selected.id}/export`,{projectId:copyProject});setExportResult(result);await load()}catch(e){onError(e)}finally{setBusy(false)}
@@ -45,7 +56,7 @@ export function LibraryPage({onError}:{onError:(e:any)=>void}){
   }catch(e){onError(e)}finally{setLoading(false)}
  };
  useEffect(()=>{const timer=setTimeout(load,180);return()=>clearTimeout(timer)},[kind,status,query]);
- const open=(asset:any)=>{setSelected(asset);setEdit({title:asset.title||'',description:asset.description||'',tags:(asset.tags||[]).join(', ')})};
+ const open=(asset:any)=>{setCandidateEntry('');setCandidateName('');setSelected(asset);setEdit({title:asset.title||'',description:asset.description||'',tags:(asset.tags||[]).join(', ')})};
  const applyUpdate=async(extra:any={})=>{
   if(!selected)return;setBusy(true);
   try{
@@ -90,9 +101,22 @@ export function LibraryPage({onError}:{onError:(e:any)=>void}){
  };
  return <div className="library-page">
   <div className="analysis-head library-head">
-   <div><span className="eyebrow">ASSET LIBRARY</span><h2>素材库</h2><p className="muted">持续积累每个项目创作过程中检索、下载和生成的图片/logo、视频、音乐、音效与字体。新入库素材先进入“待审核”，后续任务会自动读取公共素材库索引优先复用，可在此审核或复制到项目。</p></div>
+   <div><span className="eyebrow">ASSET LIBRARY</span><h2>素材库</h2><p className="muted">手动收录真实创作素材、认可案例与动效候选。素材审核与共享索引整理不再阻塞创作；新任务只读取所选案例与偏好。</p></div>
    <div className="library-total"><strong>{counts.total||0}</strong><span>个素材</span></div>
   </div>
+  <details className="panel"><summary>收录项目素材 / 保存认可案例</summary><p className="muted">收录将已生成素材登记为待审核候选，不启动 AI；保存案例须明确确认复用授权，并绑定实际作品版本与源码。</p>
+   <label className="field-label">来源项目<select value={caseProject} onChange={e=>setCaseProject(e.target.value)}><option value="">选择项目…</option>{projects.map(item=><option key={item.id} value={item.id}>{item.title||item.id}</option>)}</select></label>
+   <button disabled={!caseProject||busy} onClick={()=>void collect()}>收录已有项目素材</button> <button className="secondary" disabled={busy} onClick={()=>void refreshIndex()}>整理共享素材索引</button>
+   {caseProject&&<><label className="field-label">认可作品<select value={caseHash} onChange={e=>{setCaseHash(e.target.value);setCaseScene('')}}><option value="">请选择可用作品</option>{caseRevisions.map(item=><option value={item.hash} key={item.hash}>{item.stage==='production'?'成片':'首镜'} · {item.engine} · {String(item.hash).slice(0,10)}</option>)}</select></label>
+    {selectedCaseRevision&&<><label className="field-label">案例范围<select value={caseScene} onChange={e=>setCaseScene(e.target.value)}><option value="">整片</option>{selectedCaseRevision.scenes.map((scene:any)=><option value={scene.id} key={scene.id}>{scene.id} · {scene.design||''}</option>)}</select></label>
+    <label className="field-label">案例标题（可选）<input value={caseTitle} onChange={e=>setCaseTitle(e.target.value)}/></label>
+    <label className="field-label">认可的视觉 / 创作经验<textarea rows={2} value={caseDescription} onChange={e=>setCaseDescription(e.target.value)}/></label>
+    <label className="field-label">认可的个人偏好（每行一条，可选）<textarea rows={2} value={casePrefs} onChange={e=>setCasePrefs(e.target.value)} placeholder="例如：字幕简洁，开场3秒呈现重点；以后逐项选择"/></label>
+    <label className="field-label">复用授权（必填）<input value={caseLicense} onChange={e=>setCaseLicense(e.target.value)} placeholder="说明对作品及引用素材的复用权；如有仅限非商业用途请注明"/></label>
+    <button disabled={busy||!caseLicense.trim()} onClick={()=>void saveCase()}>确认认可并保存为案例</button></>}
+   </>}
+   {libraryNotice&&<p role="status">{libraryNotice}</p>}
+  </details>
   <div className="library-stats">
    <div className="library-stat"><span className="eyebrow">APPROVED</span><strong className="ok">{counts.byStatus?.approved||0}</strong><small>已审核可复用</small></div>
    <div className="library-stat"><span className="eyebrow">CANDIDATE</span><strong className="warn">{counts.byStatus?.candidate||0}</strong><small>等待审核</small></div>
@@ -129,7 +153,7 @@ export function LibraryPage({onError}:{onError:(e:any)=>void}){
        <small className="library-source">{asset.provenance?.provider||asset.sources?.[0]?.provider||asset.sources?.[0]?.projectTitle||asset.sources?.[0]?.origin||'未知来源'}</small>
       </div>
      </div>)}</div>
-    :<div className="panel library-empty"><span className="library-empty-icon">◈</span><h3>素材库还是空的</h3><p className="muted">项目完成分镜或制作任务后，任务工作目录里新生成的图片、视频、音乐、音效会自动作为“待审核”素材进入这里。同一文件会按内容哈希自动去重。</p></div>}
+    :<div className="panel library-empty"><span className="library-empty-icon">◈</span><h3>素材库还是空的</h3><p className="muted">在上方选择已完成项目手动收录素材。相同内容按指纹去重；认可案例单独登记。</p></div>}
    </div>
    <aside className="library-detail">
     {selected?<section className="panel">
@@ -145,7 +169,7 @@ export function LibraryPage({onError}:{onError:(e:any)=>void}){
      <label className="field-label">标签<input value={edit.tags} onChange={e=>setEdit({...edit,tags:e.target.value})} placeholder="用逗号分隔，例如：开场, 科技, 节奏"/></label>
      <div className="library-detail-actions">
       <button disabled={busy} onClick={()=>applyUpdate()}>保存修改</button>
-      {selected.status!=='approved'?<button disabled={busy} onClick={()=>applyUpdate({status:'approved'})}>审核通过</button>:<button className="secondary" disabled={busy} onClick={()=>applyUpdate({status:'candidate'})}>移回待审核</button>}
+      {selected.metadata?.componentCandidate?<span className="muted">候选等待维护者独立测试、许可核验及工程登记</span>:selected.status!=='approved'?<button disabled={busy} onClick={()=>applyUpdate({status:'approved'})}>审核通过</button>:<button className="secondary" disabled={busy} onClick={()=>applyUpdate({status:'candidate'})}>移回待审核</button>}
       {selected.status!=='rejected'&&<button className="secondary" disabled={busy} onClick={()=>applyUpdate({status:'rejected'})}>拒绝</button>}
      </div>
      <details open><summary>来源与元信息</summary>
@@ -157,13 +181,16 @@ export function LibraryPage({onError}:{onError:(e:any)=>void}){
       {selected.metadata?.codec&&<p className="muted">编码：{selected.metadata.codec}{selected.metadata.sampleRate?` · ${selected.metadata.sampleRate}Hz`:''}{selected.metadata.channels?` · ${selected.metadata.channels}声道`:''}</p>}
       {(selected.sources||[]).map((source:any,index:number)=><p key={index} className="library-provenance"><strong>{originLabels[source.origin]||source.origin}</strong> · {source.projectTitle||source.projectId||'—'} {source.stage?`· ${source.stage}`:''} {source.sceneId?`· ${source.sceneId}`:''}<br/><small className="muted">{source.relativePath||''}{source.skillId?` · ${source.skillId}`:''}{source.agentId?` · ${source.agentId}`:''}</small></p>)}
      </details>
-     <div style={{display:'flex',gap:8,alignItems:'center',marginTop:8,flexWrap:'wrap'}}>
+     {selected.metadata?.creativeCase&&<details><summary>案例版本 / 动效候选</summary><p className="muted">作品版本 {selected.metadata.creativeCase.revisionHash} · {selected.metadata.creativeCase.engine}</p><p>{selected.metadata.creativeCase.preferences?.join('；')}</p>
+     <label className="field-label">候选源码<select value={candidateEntry} onChange={e=>setCandidateEntry(e.target.value)}><option value="">选择实际源文件</option>{selected.metadata.creativeCase.source.files.filter((item:any)=>/\.(tsx?|jsx?|js|mjs|html|css)$/.test(item.path)).map((item:any)=><option key={item.path} value={item.path}>{item.path}</option>)}</select></label>
+     <label className="field-label">组件 ID<input value={candidateName} onChange={e=>setCandidateName(e.target.value)} placeholder="my-motion-card"/></label><button disabled={!candidateEntry||!candidateName||busy} onClick={()=>void proposeCandidate()}>登记动效组件候选</button></details>}
+     {!selected.metadata?.creativeCase&&!selected.metadata?.componentCandidate&&<div style={{display:'flex',gap:8,alignItems:'center',marginTop:8,flexWrap:'wrap'}}>
       <select aria-label="选择项目" value={copyProject} onChange={e=>{setCopyProject(e.target.value);setExportResult(null)}}>
        <option value="">选择项目…</option>
        {projects.map((project:any)=><option key={project.id} value={project.id}>{project.title||project.id}</option>)}
       </select>
       <button disabled={busy||!copyProject} onClick={copyToProject}>复用到此项目</button>
-     </div>
+     </div>}
      {exportResult&&<p className="muted">已复制到：{exportResult.asset?.relativePath}</p>}
      <button className="link library-delete" onClick={remove} disabled={busy}>从素材库删除</button>
     </section>:<section className="panel library-detail-empty"><span className="eyebrow">DETAIL</span><h3>选择一个素材</h3><p className="muted">点击左侧卡片查看预览、来源与元信息，可以审核通过、拒绝或修改标签；卡片右上角可删除，勾选后可批量删除。</p></section>}

@@ -1,11 +1,11 @@
 import {mkdir,writeFile,readFile} from 'node:fs/promises';
 import path from 'node:path';
 import {existsSync} from 'node:fs';
-import {assert,hash,validateScript,validateCreativePlan,mergeLockedNarration,scriptNarrationChanged,planContract,planDecision} from '../../../../packages/shared/src/contracts.ts';
+import {assert,hash,validateScript,validateCreativePlan,mergeLockedNarration,scriptNarrationChanged,planDecision} from '../../../../packages/shared/src/contracts.ts';
 import {hasRecordedNarration} from './script.ts';
 import {scopeScriptParagraph} from './agent-view.ts';
 import {flowFor} from './flow.ts';
-import {isMaterialPreset} from '../skills/presets.ts';
+import {hashPlanRevision} from './revision-hash.ts';
 
 // Dynamic creative script operations: read state, persist, edit and ingest
 // agent-written creative-script.json with locked narration.
@@ -17,10 +17,7 @@ export function scriptState(ctx:any, project:any){const script=ctx.scriptFor(pro
 export async function writePlanFiles(_ctx:any, projectDir:string,cwd:string|null,plan:any){
   // Keep the full Skill-native plan for audit, but only write contract fields
   // into the task workspace so later stages never inherit descriptions as spec.
-  const archiveDir=path.join(projectDir,'.studio');
-  await mkdir(archiveDir,{recursive:true});
-  await writeFile(path.join(archiveDir,'creative-plan.full.json'),JSON.stringify(plan,null,2));
-  const text=JSON.stringify(planContract(plan),null,2);
+  const text=JSON.stringify(plan,null,2);
   await writeFile(path.join(projectDir,'creative-plan.json'),text);
   if(cwd&&existsSync(cwd)&&path.resolve(cwd)!==path.resolve(projectDir))await writeFile(path.join(cwd,'creative-plan.json'),text);
 }
@@ -33,7 +30,7 @@ export async function persistScript(ctx:any, project:any,projectDir:string,scrip
   // latest script. An already approved plan snapshot is never silently edited.
   if(revision&&project.checkpoints?.plan?.status!=='approved'){
    const plan={...revision.plan,script};
-   project.revisions.plan={...revision,plan,hash:hash(planDecision(plan))};
+   project.revisions.plan={...revision,plan,...hashPlanRevision(project,plan,script)};
    await ctx.writePlanFiles(projectDir,revision.cwd||null,plan);
   }
 }
@@ -47,11 +44,13 @@ export async function editScript(ctx:any, id:string,incoming:any){
    throw new Error('已有录音的真实口播内容需保留：不能修改口播原文与时间范围，可调整画面文字、关键词、素材匹配与表达建议');
   }
   const projectDir=ctx.projectDirFor(project);await mkdir(projectDir,{recursive:true});
+  const changed=hash(script)!==hash(previous);
+  if(changed&&previous&&scriptNarrationChanged(previous,script)&&project.revisions?.plan){ctx.invalidate(project,'plan');delete project.outputJob;project.status='PLAN_REVIEW';for(const stage of flowFor(project).slice(1))if(project.revisions[stage]){project.revisionHistory||=[];project.revisionHistory.push({stage,revision:project.revisions[stage]});delete project.revisions[stage]}}
   await ctx.persistScript(project,projectDir,script);
   ctx.store.save(project);
   await ctx.syncWorkspace(projectDir,project,()=>{});
   // 素材创作：脚本改了，受影响的分镜/动画/字幕/音效需要自动识别并局部更新。
-  if(isMaterialPreset(project.preset)&&project.revisions.plan&&hash(script)!==hash(previous)){
+  if(project.revisions.plan&&hash(script)!==hash(previous)){
    ctx.submitDraftFeedback?.(id,{text:'用户直接修改了创作脚本，请只更新受影响镜头与声音',scriptEdited:true});
   }
   return {...ctx.scriptState(project),project};
@@ -77,6 +76,7 @@ export async function ingestStageScript(ctx:any, project:any,cwd:string,projectD
   }
   validateScript(next);
   if(hash(next)===hash(previous))return false;
+  if(previous&&scriptNarrationChanged(previous,next)&&project.revisions?.plan&&project.checkpoints?.plan?.status==='approved'){ctx.invalidate(project,'plan');project.status='PLAN_REVIEW';for(const stage of flowFor(project).slice(1))if(project.revisions[stage]){project.revisionHistory||=[];project.revisionHistory.push({stage,revision:project.revisions[stage]});delete project.revisions[stage]}}
   await ctx.persistScript(project,projectDir,next);
   ctx.store.save(project);
   if(preserved)onLog('\n[创作脚本] 已保留已有录音的真实口播原文与时间范围，仅采纳视觉表达等修订。\n');
@@ -109,7 +109,7 @@ export async function ingestStagePlan(ctx:any, project:any, cwd:string, projectD
   if(typeof skill?.validatePlan==='function')plan=skill.validatePlan(plan);
   if(hash(planDecision(plan))===hash(planDecision(existing.plan)))return {changed:false,requiresReapproval:false};
   const approved=project.checkpoints?.plan?.status==='approved';
-  project.revisions.plan={...existing,plan,hash:hash(planDecision(plan))};
+  project.revisions.plan={...existing,plan,...hashPlanRevision(project,plan,project.script||plan.script||null)};
   if(Array.isArray(plan.assets?.needs))project.assetNeeds=plan.assets.needs;
   if(plan.script&&!project.script){project.script=plan.script;project.scriptUpdatedAt=new Date().toISOString();await writeFile(path.join(projectDir,'creative-script.json'),JSON.stringify(plan.script,null,2))}
   await writePlanFiles(ctx,projectDir,cwd,plan);

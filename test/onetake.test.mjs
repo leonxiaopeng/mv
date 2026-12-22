@@ -4,6 +4,7 @@ import {mkdtemp,mkdir,writeFile,rm} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {OnetakeAdapter} from '../apps/server/src/skills/onetake.ts';
+import {buildCreativePrompt} from '../apps/server/src/workflow/creative-context.ts';
 import {loadRegistry} from '../apps/server/src/config/registry.ts';
 
 const onetakeFiles=['SKILL.md','lib/motion.js','lib/ui_kit.js','looks/looks.json','templates/comp.html','scripts/render.py','scripts/probe.py','scripts/stills.py','scripts/verify_promo.py','scripts/analyze_ref.py','scripts/music_map.py','scripts/sfx_palette.py','references/rhythm.md','references/reference-deconstruction.md','references/motion-library.md','references/composition.md'];
@@ -29,28 +30,20 @@ test('onetake 适配器定位真实文件、声明能力与独立检查点，并
  assert.equal(comp.python,'python3');
  assert.equal(comp.script,path.join(root,'scripts/render.py'));
 });
-test('onetake 任务书按阶段要求 comp 产物且不套用 Remotion 规则',async t=>{
- const root=await onetakeFixture(t);
- const adapter=new OnetakeAdapter({root});
- const plan=await adapter.prepareTask({id:'j1',stage:'plan',brief:'做一个发布短片',assets:['a.mp4']});
- assert.match(plan,/SKILL\.md/);
- assert.match(plan,/creative-plan\.json/);
- assert.match(plan,/ontake|概念|节拍|onetake/i);
- assert.doesNotMatch(plan,/Remotion/);
- assert.doesNotMatch(plan,/motionRefs/);
- const prod=await adapter.prepareTask({id:'j2',stage:'production',brief:'做一个发布短片',assets:['a.mp4'],approvedPlan:{scenes:[{id:'b1',purpose:'开场',narration:'',visual:'点变成字',durationSeconds:3}]}});
- assert.match(prod,/comp\.html/);
- assert.match(prod,/studio-artifacts\.json/);
- assert.match(prod,/render\.py/);
- assert.match(prod,/render\.py 生成草稿并完成其原生验收.*高清 --final 由审批后的交付执行/);
- assert.match(prod,/一镜到底|整片/);
- assert.doesNotMatch(prod,/window\.__motion/);
- assert.doesNotMatch(prod,/Remotion/);
- const repair=await adapter.prepareTask({id:'j3',stage:'production',brief:'x',feedback:[{stage:'plan',text:'把第三拍提前',at:'2026-12-19T00:00:00Z'}],approvedPlan:{scenes:[]}});
- assert.match(repair,/返修|修改意见/);
- assert.match(repair,/comp\.html/);
- const conv=await adapter.prepareTask({id:'j4',stage:'conversation',brief:'x',assets:[]});
- assert.match(conv,/creative-script\.json/);
+test('统一提示按实际 OneTake Skill 入口和用户所选 comp 目标提供最小边界',async t=>{
+ const root=await onetakeFixture(t),adapter=new OnetakeAdapter({root});
+ const build=(task)=>buildCreativePrompt({ctx:{store:{messages:()=>[]}},project:{id:'p',brief:'做一个发布短片'},job:{stage:task.stage},cwd:root,prepared:{primarySkill:adapter,secondarySkills:[]},task:{...task,skillManifest:[{id:adapter.id,root}]},contextFile:'skills_producer/context/task.json'});
+ const plan=await build({stage:'plan',assets:['a.mp4']});
+ assert.match(plan,/SKILL\.md/);assert.match(plan,/在方案获批前不要开始正式整片制作/);
+ assert.doesNotMatch(plan,/Remotion|motionRefs/);
+ const prod=await build({stage:'production',renderTarget:'comp'});
+ assert.match(prod,/comp 入口.*render\.py/);
+ assert.match(prod,/未获成片批准前不执行高清导出/);
+ assert.match(prod,/作品登记方式（可选/);
+ assert.doesNotMatch(prod,/window\.__motion|Remotion/);
+ const repair=await build({stage:'production',intent:'revision',renderTarget:'comp',feedback:[{text:'把第三拍提前'}]});
+ assert.match(repair,/其他已确认内容不变/);assert.match(repair,/把第三拍提前/);
+ assert.match(repair,/comp 入口/);
 });
 test('onetake 注册到适配器配置',async()=>{
  const registry=await loadRegistry('config/adapters.json');

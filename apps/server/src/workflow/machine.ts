@@ -1,5 +1,5 @@
 import path from 'node:path';
-import {hash,validatePlan} from '../../../../packages/shared/src/contracts.ts';
+import {hash} from '../../../../packages/shared/src/contracts.ts';
 import {projectDirectoryName} from '../artifacts/workspace.ts';
 import {runJob} from './job-runner.ts';
 import {watchLiveWorkbench,runWorkbenchApply} from './workbench-apply.ts';
@@ -7,7 +7,9 @@ import {runReviewRepair} from './review-repair.ts';
 import {migrateProjectDirectories,prepareAgentAssets,create,enqueue,start,approve,revise,replan,invalidate,retry,postMessage,postScriptParagraph,submitDraftFeedback,answerInteraction,supplyNeed,saveEditor,cancel,remove,addStyleReference,startAudioReview} from './project-ops.ts';
 import {scriptFor,scriptState,writePlanFiles,persistScript,editScript,ingestStageScript,ingestStagePlan} from './script-ops.ts';
 import {initReview,sanitizeReviewShapes,createReviewNote,dispatchReviewNote,respondReviewNote,setReviewShotStatus,refreshPreview,rollbackReviewVersion,reviewMutableFiles,saveVersionChanges,restoreSceneVersionFiles,setReviewVersion,syncWorkbench,reviewCodeFiles,reviewPipeline} from './review-notes.ts';
-import {normalizeAgentInteraction,pauseForInteraction,pauseForPlatformInteraction,storyboardFilePath,readPlanFile,refreshAssetManifest,refreshAssetManifestFile,writeAgentManifest,openCheckpoint,requireCheckpoint} from './interaction.ts';
+import {normalizeAgentInteraction,pauseForInteraction,storyboardFilePath,refreshAssetManifest,refreshAssetManifestFile,writeAgentManifest,openCheckpoint,requireCheckpoint} from './interaction.ts';
+import {verifyRevisionHash} from './revision-hash.ts';
+import {effectiveCreationConfig} from './creative-context.ts';
 
 // Creative stage → public state and checkpoint. The platform only knows three
 // user gates (plan, storyboard/first-shot, delivery). Every Skill-specific
@@ -15,7 +17,7 @@ import {normalizeAgentInteraction,pauseForInteraction,pauseForPlatformInteractio
 // checkpoints, not hardcoded here.
 
 export class Workflow {
- store:any;root:string;uploadsRoot:string;providers:any;agents:any;skills:any;editors:any;renderer:any;prepareWorkspace:any;defaults:any;artifacts:any;library:any;breakdown:any;liveWorkbenches:Map<string,any>;busy=false;current:any;abort:any;
+ store:any;root:string;uploadsRoot:string;providers:any;agents:any;skills:any;editors:any;renderer:any;prepareWorkspace:any;defaults:any;artifacts:any;library:any;breakdown:any;previewServer:any;liveWorkbenches:Map<string,any>;busy=false;current:any;abort:any;
  constructor({store,root,agents,skills,editors={},renderer,artifacts={},prepareWorkspace=async(_cwd:string)=>{},defaults=null,uploadsRoot=path.resolve(root,'../data/uploads'),providers=null,library=null,breakdown=null}:any){
   Object.assign(this,{store,root,uploadsRoot,agents,skills,editors,renderer,artifacts,prepareWorkspace,defaults,providers,library,breakdown});
   this.liveWorkbenches=new Map();
@@ -58,7 +60,7 @@ export class Workflow {
  postScriptParagraph(id:string,{index,paragraphId,sceneId,instruction}:{index:number;paragraphId?:string;sceneId?:string;instruction:string}){return postScriptParagraph(this, id, {index,paragraphId,sceneId,instruction})}
  submitDraftFeedback(id:string,input:any){return submitDraftFeedback(this, id, input)}
  answerInteraction(id,interactionId,version,answer){return answerInteraction(this, id, interactionId, version, answer)}
- editorFor(project:any){return Object.values(this.editors).find((editor:any)=>editor.forSkills?.includes(project.config?.production?.skill)) as any}
+ editorFor(project:any){const skills=effectiveCreationConfig(project).skillIds||[];return Object.values(this.editors).find((editor:any)=>Array.isArray(editor.forSkills)&&editor.forSkills.some((id:string)=>skills.includes(id))) as any}
  liveWorkbenchFor(id:string){return this.liveWorkbenches?.get(id)||null}
  // SKILL.md ⑤-2: the workbench link/dev-server must be opened once the
  // skeleton exists. Agent sandboxes may only write the task directory, so the
@@ -120,11 +122,9 @@ export class Workflow {
  async runReviewRepair(project:any,job:any,onLog:(text:string)=>void,projectDir:string){return runReviewRepair(this, project, job, onLog, projectDir)}
  async tick(){return runJob(this)}
  normalizeAgentInteraction(input:any){return normalizeAgentInteraction(this, input)}
- pauseForInteraction(project:any,job:any,input:any,sessionId?:string){return pauseForInteraction(this, project, job, input, sessionId)}
- pauseForPlatformInteraction(project:any,job:any,input:any){return pauseForPlatformInteraction(this, project, job, input)}
+ pauseForInteraction(project:any,job:any,input:any,sessionId?:string,link?:any){return pauseForInteraction(this, project, job, input, sessionId,link)}
  async addStyleReference(id:string,image:any){return addStyleReference(this, id, image)}
  async storyboardFilePath(cwd:string){return storyboardFilePath(this, cwd)}
- async readPlanFile(cwd:string){return readPlanFile(this, cwd)}
  // Analyze every uploaded file, extract real frames, keep the manifest at the
  // project root, and keep the agent-visible copy free of controller paths.
  async refreshAssetManifest(project:any,projectDir:string){return refreshAssetManifest(this, project, projectDir)}
@@ -135,6 +135,5 @@ export class Workflow {
  openCheckpoint(project:any,stage:string){return openCheckpoint(this, project, stage)}
  requireCheckpoint(project:any,stage:string){return requireCheckpoint(this, project, stage)}
  async fingerprint(_cwd:string,artifact:any,manifest:any){const collector=this.artifacts[manifest.adapterId];await collector.verify(manifest);return hash({a:artifact,files:manifest.artifacts})}
+ async verifyRevision(revision:any){return verifyRevisionHash(this,revision)}
 }
-
-export const __test={validatePlan};

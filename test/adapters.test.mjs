@@ -5,6 +5,7 @@ import {existsSync} from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import {NativeSkillAdapter} from '../apps/server/src/skills/native.ts';
+import {buildCreativePrompt} from '../apps/server/src/workflow/creative-context.ts';
 import {TalkcraftAdapter} from '../apps/server/src/skills/talkcraft.ts';
 import {ShotcraftAdapter} from '../apps/server/src/skills/shotcraft.ts';
 import {TableVideoAdapter} from '../apps/server/src/skills/table-video.ts';
@@ -15,10 +16,14 @@ import {sandboxProfile} from '../apps/server/src/agents/sandbox.ts';
 import {toolCacheEnvironment} from '../apps/server/src/agents/sandbox.ts';
 const spec={id:'fixture-skill',env:'FIXTURE_SKILL_PATH',candidates:['/nonexistent/skill'],required:['SKILL.md','references/rules.md'],intro:'测试 Skill'};
 async function fixture(t){const root=await mkdtemp(path.join(os.tmpdir(),'skill-'));t.after(()=>rm(root,{recursive:true,force:true}));await mkdir(path.join(root,'references'),{recursive:true});await writeFile(path.join(root,'SKILL.md'),'# skill');await writeFile(path.join(root,'references/rules.md'),'# rules');return root}
-test('原生 Skill 适配器定位真实目录并生成阶段任务',async t=>{const root=await fixture(t);const adapter=new NativeSkillAdapter(spec,{root});const check=await adapter.check();assert.equal(check.path,root);assert.deepEqual(check.stages,['plan','keyframes','storyboard','production']);assert.deepEqual(await adapter.readDirs(),[root]);const prompt=await adapter.prepareTask({id:'j1',stage:'production',brief:'说明',assets:['a.wav'],approvedStoryboard:{scenes:[]}});assert.match(prompt,/references\/rules\.md|SKILL\.md/);assert.match(prompt,/整片所有镜头/);assert.match(prompt,/storyboard\.json/);assert.doesNotMatch(prompt,/不安装|禁止.*node_modules/);assert.match(prompt,/高清交付须经成片审批/);assert.match(prompt,/原生流程、工具和目录/);const repairPrompt=await adapter.prepareTask({id:'j2',stage:'production',sceneId:'s1',brief:'说明',assets:['a.wav'],approvedStoryboard:{scenes:[]}});assert.match(repairPrompt,/单镜返修/);assert.match(repairPrompt,/其他镜头/);const artifact={schemaVersion:1,fps:30,width:1920,height:1080,entry:'src/index.tsx',compositionId:'Video',scenes:[{id:'s1',startFrame:0,durationFrames:30,narration:'',design:'',assets:[],implementation:{engine:'remotion',componentId:'S1'}}]};assert.equal(adapter.validateOutput(artifact,'production'),artifact)});
+const promptFor=async(adapter,task,resumable=false)=>{
+ const root=await adapter.locate();
+ return buildCreativePrompt({ctx:{store:{messages:()=>[]}},project:{id:'p',brief:task.brief||'制作视频',script:task.script||null},job:{stage:task.stage},cwd:root,prepared:{primarySkill:adapter,secondarySkills:[]},task:{...task,skillManifest:[{id:adapter.id,root}]},contextFile:'skills_producer/context/task.json',resumable});
+};
+test('原生 Skill 适配器定位真实目录并生成阶段任务',async t=>{const root=await fixture(t);const adapter=new NativeSkillAdapter(spec,{root});const check=await adapter.check();assert.equal(check.path,root);assert.deepEqual(check.stages,['plan','keyframes','storyboard','production']);assert.deepEqual(await adapter.readDirs(),[root]);const prompt=await promptFor(adapter,{id:'j1',stage:'production',brief:'说明',assets:['a.wav'],approvedStoryboard:{scenes:[]}});assert.match(prompt,/references\/rules\.md|SKILL\.md/);assert.match(prompt,/已批准范围|已批准方案/);assert.doesNotMatch(prompt,/storyboard\.json|不安装|禁止.*node_modules/);assert.match(prompt,/未获成片批准前不执行高清导出/);assert.match(prompt,/原生方法、工具、目录/);assert.equal((prompt.match(/Skill 入口：/g)||[]).length,1);assert.equal((prompt.match(/当前授权：/g)||[]).length,1);assert.match(prompt,/平台控制代码、数据库、审批记录[^。]*只读/);const repairPrompt=await promptFor(adapter,{id:'j2',stage:'production',sceneId:'s1',brief:'说明',assets:['a.wav'],approvedStoryboard:{scenes:[]}});assert.match(repairPrompt,/本次重点镜头：s1/);assert.match(repairPrompt,/保持其他镜头不变/);const artifact={schemaVersion:1,fps:30,width:1920,height:1080,entry:'src/index.tsx',compositionId:'Video',scenes:[{id:'s1',startFrame:0,durationFrames:30,narration:'',design:'',assets:[],implementation:{engine:'remotion',componentId:'S1'}}]};assert.equal(adapter.validateOutput(artifact,'production'),artifact)});
 test('任务提示不内嵌完整素材清单，也不再用平台预算覆盖 Skill 流程',async t=>{
  const root=await fixture(t);const adapter=new NativeSkillAdapter(spec,{root});
- const prompt=await adapter.prepareTask({id:'j1',stage:'plan',brief:'说明',assets:['a.wav'],analysis:{marker:'SHOULD_NOT_EMBED'},assetManifest:{marker:'SHOULD_NOT_EMBED'},conversation:[{role:'user',text:'SHOULD_NOT_EMBED'}]});
+ const prompt=await promptFor(adapter,{id:'j1',stage:'plan',brief:'说明',assets:['a.wav'],analysis:{marker:'SHOULD_NOT_EMBED'},assetManifest:{marker:'SHOULD_NOT_EMBED'},conversation:[{role:'user',text:'SHOULD_NOT_EMBED'}]});
  assert.ok(!prompt.includes('SHOULD_NOT_EMBED'));
  assert.match(prompt,/SKILL\.md/);
  assert.match(prompt,/creative-plan\.json/);
@@ -28,17 +33,16 @@ test('任务提示不内嵌完整素材清单，也不再用平台预算覆盖 S
  assert.doesNotMatch(prompt,/工具预算/);
  assert.doesNotMatch(prompt,/素材多样性自检/);
 });
-test('关键帧阶段允许 Skill 按原生方法制作，首镜阶段仅给交付契约',async t=>{
+test('历史关键帧/首镜任务仍尊重已批准范围，不强制额外产物格式',async t=>{
  const root=await fixture(t);const adapter=new NativeSkillAdapter(spec,{root});
- const keyframes=await adapter.prepareTask({id:'j-key',stage:'keyframes',brief:'说明',assets:['a.wav']});
+ const keyframes=await promptFor(adapter,{id:'j-key',stage:'keyframes',brief:'说明',assets:['a.wav']});
  assert.doesNotMatch(keyframes,/不写 TSX|不创建.*工程|不安装/);
- assert.match(keyframes,/storyboard\.json/);
- assert.doesNotMatch(keyframes,/studio-artifacts\.json/);
+ assert.match(keyframes,/已批准范围|已批准方案/);assert.doesNotMatch(keyframes,/storyboard\.json/);
+ assert.match(keyframes,/作品登记方式（可选/);
  assert.match(keyframes,/SKILL\.md/);
- const pilot=await adapter.prepareTask({id:'j-shot',stage:'storyboard',brief:'说明',assets:['a.wav']});
- assert.match(pilot,/首镜实现/);
- assert.match(pilot,/storyboard\.json/);
- assert.match(pilot,/studio-artifacts\.json/);
+ const pilot=await promptFor(adapter,{id:'j-shot',stage:'storyboard',brief:'说明',assets:['a.wav']});
+ assert.match(pilot,/已批准范围|已批准方案/);
+ assert.match(pilot,/作品登记方式（可选/);
 });
 test('原生 Skill 能力清单只报告本地真实存在的文件',async t=>{
  const root=await fixture(t);
@@ -144,26 +148,25 @@ test('Shotcraft 官方模板配色主题从 Skill 真实文件读取',async t=>{
  assert.equal(themes[0].colors.accent,'#2563eb');
 });
 
-test('Talkcraft 阶段任务要求原生 Remotion、SHOTBOOK 与真实卡片来源',async t=>{
+test('Talkcraft 原生能力仍声明 Remotion 与 SHOTBOOK，任务书不重复 Skill 方法',async t=>{
  const root=await fixture(t);const adapter=new TalkcraftAdapter({root});
  assert.equal(adapter.nativeWorkflow.engine,'native');
  assert.equal(adapter.nativeWorkflow.requiresShotbook,true);
- const plan=await adapter.prepareTask({id:'p',stage:'plan',brief:'说明',assets:[]});
+ const plan=await promptFor(adapter,{id:'p',stage:'plan',brief:'说明',assets:[]});
  assert.match(plan,/SKILL\.md/);
  assert.match(plan,/creative-plan\.json/);
  assert.doesNotMatch(plan,/工具预算/);
- assert.doesNotMatch(plan,/工作台.*由平台托管|studio-artifacts\.json/);
- const key=await adapter.prepareTask({id:'k',stage:'keyframes',brief:'说明',assets:[]});
- assert.match(key,/SHOTBOOK/);
- assert.match(key,/storyboard\.json/);
- assert.match(key,/SHOTBOOK/);
- const shot=await adapter.prepareTask({id:'s',stage:'storyboard',brief:'说明',assets:[]});
- assert.match(shot,/首镜实现/);
- assert.match(shot,/原生文件/);
- assert.match(shot,/motionSources/);
- const prod=await adapter.prepareTask({id:'r',stage:'production',brief:'说明',assets:[]});
- assert.match(prod,/motionSources/);
- assert.match(prod,/studio-artifacts\.json/);
+ assert.doesNotMatch(plan,/工作台.*由平台托管/);assert.match(plan,/作品登记方式（可选/);
+ const key=await promptFor(adapter,{id:'k',stage:'keyframes',brief:'说明',assets:[]});
+ assert.match(key,/SKILL\.md/);assert.match(key,/已批准范围|已批准方案/);
+ assert.doesNotMatch(key,/SHOTBOOK|storyboard\.json/);
+ const shot=await promptFor(adapter,{id:'s',stage:'storyboard',brief:'说明',assets:[]});
+ assert.match(shot,/已批准范围|已批准方案/);
+ assert.doesNotMatch(shot,/motionSources|首镜实现|SHOTBOOK/);
+ const prod=await promptFor(adapter,{id:'r',stage:'production',brief:'说明',assets:[],renderTarget:'native'});
+ assert.match(prod,/原生 Remotion 工程/);
+ assert.match(prod,/真实 composition 入口/);
+ assert.doesNotMatch(prod,/motionSources|SHOTBOOK/);assert.match(prod,/作品登记方式（可选/);
 });
 
 test('Codex 默认模型如实读取 ~/.codex/config.toml，无法读取时回退 CLI 默认',async t=>{
@@ -178,9 +181,10 @@ test('连续会话仍获得当前阶段契约，完整任务数据通过文件�
  const root=await fixture(t);
  const adapter=new NativeSkillAdapter(spec,{root});
  const task={stage:'production',brief:'制作短片',contextFile:'skills_producer/context/task.json',script:{text:'VERY_LONG_CONTEXT'},approvedPlan:{description:'VERY_LONG_CONTEXT'}};
- const prompt=await adapter.prepareResumeTask(task);
+ const prompt=await promptFor(adapter,task,true);
  assert.match(prompt,/继续当前项目会话/);
- assert.match(prompt,/studio-artifacts\.json/);
+ assert.match(prompt,/已批准范围|已批准方案/);
+ assert.doesNotMatch(prompt,/studio-artifacts\.json/);
  assert.match(prompt,/skills_producer\/context\/task\.json/);
  assert.doesNotMatch(prompt,/VERY_LONG_CONTEXT|不安装|禁止.*node_modules/);
  assert.ok(prompt.length<1200);

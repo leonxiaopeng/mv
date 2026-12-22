@@ -4,8 +4,8 @@ import {mkdtemp,mkdir,writeFile,rm} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {checkMaterialDraft} from '../apps/server/src/material/check.ts';
-import {autoNarrationTrack} from '../apps/server/src/material/draft.ts';
-import {materialCreatePrompt} from '../apps/server/src/material/prompt.ts';
+import {autoNarrationTrack} from '../apps/server/src/workflow/material-ops.ts';
+import {buildCreativePrompt} from '../apps/server/src/workflow/creative-context.ts';
 
 const html=`<!doctype html><meta charset="utf-8"><script>window.ready=Promise.resolve(true);window.CUES=[];window.renderAt=t=>{}</script>`;
 
@@ -90,22 +90,29 @@ test('口播音轨自动推导：从 narrationAsset 补 voice 音轨且不重复
  assert.equal(explicit.nmt.audioTracks[0].gainDb,-3);
 });
 
-test('素材创作任务书：包含自检脚本与先落盘再打磨的工作方式，且不引导读平台源码',()=>{
- const prompt=materialCreatePrompt({id:'j1',stage:'plan',brief:'做一支素材视频',preset:'chaipian-remake',aspect:'16:9',renderTarget:'nmt'},false);
- assert.match(prompt,/check-material-draft\.mjs/);
- assert.match(prompt,/先落盘可运行的最小初稿/);
- assert.match(prompt,/不要先研究其他项目、拆片或平台源码/);
- assert.match(prompt,/平台会自动把它作为 voice 音轨加入 NMT 混音/);
- assert.match(prompt,/scaffold\//);
- assert.match(prompt,/直接依据 public\/assets\/ 里的用户素材与口播开始创作/);
+test('无 Skill 的统一提示：只规定真实 NMT 协议，计划脚本可选且不禁止研究',async()=>{
+ const project={id:'p',brief:'做一支素材视频',preset:'chaipian-remake'};
+ const ctx={store:{messages:()=>[]}};
+ const job={stage:'plan'};
+ const task={intent:'plan',stage:'plan',renderTarget:'nmt',feedback:[]};
+ const prepared={primarySkill:null,skillIds:[],soundDirs:[],styleContext:null,secondarySkills:[]};
+ const prompt=await buildCreativePrompt({ctx,project,job,cwd:'/not-a-project',prepared,task,contextFile:'skills_producer/context/task.json'});
+ assert.match(prompt,/没有参考材料/);assert.match(prompt,/public\/assets\//);
+ assert.match(prompt,/window\.renderAt/);assert.match(prompt,/可选/);
+ assert.doesNotMatch(prompt,/先落盘可运行的最小初稿|不要.*寻找参考|scaffold\//);
+ const generic=await buildCreativePrompt({ctx,project,job,cwd:'/not-a-project',prepared,task:{...task,renderTarget:null},contextFile:'skills_producer/context/task.json'});
+ assert.doesNotMatch(generic,/当前渲染目标为 NMT HTML/);
 });
 
-
-test('素材创作任务书：无参考时明确直接用用户素材口播，不需要拆片/参考',()=>{
- const prompt=materialCreatePrompt({id:'j1',stage:'plan',brief:'用我的素材',preset:'chaipian-remake',aspect:'16:9',renderTarget:'nmt'},false);
- assert.match(prompt,/没有参考：直接以用户提供的素材/);
- assert.match(prompt,/不要因为缺少参考而停顿或向用户索要参考/);
- assert.doesNotMatch(prompt,/没有参考视频\/拆片：直接依据用户素材与文字需求创作/);
+test('复制到项目的自检脚本可从任意项目目录独立运行',async t=>{
+ const root=await mkdtemp(path.join(os.tmpdir(),'material-check-script-'));t.after(()=>rm(root,{recursive:true,force:true}));
+ await writeValidDraft(root);
+ await mkdir(path.join(root,'skills_producer','context'),{recursive:true});
+ const {materialCheckScript}=await import('../apps/server/src/material/check-script.ts');
+ await writeFile(path.join(root,'skills_producer','context','check-material-draft.mjs'),materialCheckScript);
+ const {execFileSync}=await import('node:child_process');
+ const out=execFileSync(process.execPath,['skills_producer/context/check-material-draft.mjs'],{cwd:root,encoding:'utf8'});
+ assert.match(out,/\[素材校验\] 通过/);
 });
 
 test('scaffold 示例工程能通过自检',async t=>{

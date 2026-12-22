@@ -1,5 +1,6 @@
 import path from 'node:path';
 import fs from 'node:fs';
+import os from 'node:os';
 import {createHash} from 'node:crypto';
 import type {Timeline} from '../../../packages/shared/src/timeline.ts';
 import {mimeForFile} from '../../../packages/shared/src/assets.ts';
@@ -81,6 +82,8 @@ export function serveBundle({bundleDir,publicDir}:{bundleDir:string;publicDir:st
      if(!file.startsWith(path.resolve(bundleDir)+path.sep))throw new Error('越界');
     }
     if(!fs.existsSync(file)||fs.statSync(file).isDirectory()){res.writeHead(404,{'Content-Type':'text/plain'});res.end('Not found');return}
+    const actualFile=fs.realpathSync(file),allowedRoot=fs.realpathSync(url.pathname.startsWith('/public/')?publicDir:bundleDir);
+    if(!actualFile.startsWith(allowedRoot+path.sep)){res.writeHead(404);res.end('Not found');return}
     res.writeHead(200,{'Content-Type':mimeFor(file),'Cache-Control':'no-store'});
     fs.createReadStream(file).pipe(res);
    }catch(e:any){res.writeHead(400,{'Content-Type':'text/plain'});res.end(e.message)}
@@ -103,21 +106,25 @@ export interface TimelineRenderInput {
   quality:'pilot'|'preview'|'final';
   frameRange?:[number,number];
   cacheDir?:string;
+  signal?:AbortSignal;
 }
 
 /** Render a timeline through the shared composition. Physical checks
  *  (fps/size/duration) run after the render in renderer.ts. */
-export async function renderTimeline({projectDir,timeline,output,quality,frameRange,cacheDir}:TimelineRenderInput):Promise<BundleResult>{
+export async function renderTimeline({projectDir,timeline,output,quality,frameRange,cacheDir,signal}:TimelineRenderInput):Promise<BundleResult>{
+ if(signal?.aborted)throw new Error('用户取消');
  const publicDir=path.join(projectDir,'public');
  if(!fs.existsSync(publicDir))throw new Error('项目缺少 public 目录（素材必须放在 public/assets 下）');
  const bundle=await ensureBundle(cacheDir||defaultCacheDir());
  const server=await serveBundle({bundleDir:bundle.outDir,publicDir});
+ const {selectComposition,renderMedia,makeCancelSignal}=runtimeRequire('@remotion/renderer');
+ const {cancelSignal,cancel}=makeCancelSignal();const abort=()=>cancel();signal?.addEventListener('abort',abort,{once:true});
  try{
-  const {selectComposition,renderMedia}=runtimeRequire('@remotion/renderer');
+  if(signal?.aborted)throw new Error('用户取消');
   const inputProps={timeline};
   const browserExecutable=browserPath();
   const chromium=chromiumOptions(projectDir);
-  const composition=await selectComposition({serveUrl:server.url,id:engineCompositionId,inputProps,browserExecutable,chromiumOptions:chromium});
+  const composition=await selectComposition({serveUrl:server.url,id:engineCompositionId,inputProps,browserExecutable,chromiumOptions:chromium,cancelSignal});
   const expectedFrames=timeline.scenes.reduce((n,scene)=>n+scene.durationFrames,0);
   if(composition.fps!==timeline.fps||composition.width!==timeline.width||composition.height!==timeline.height||composition.durationInFrames!==expectedFrames){
    throw new Error(`Composition 与时间轴的画幅、帧率或时长不一致（${composition.width}x${composition.height}@${composition.fps} ${composition.durationInFrames} 帧）`);
@@ -126,17 +133,16 @@ export async function renderTimeline({projectDir,timeline,output,quality,frameRa
   await renderMedia({
    composition,serveUrl:server.url,inputProps,browserExecutable,chromiumOptions:chromium,codec:'h264',outputLocation:output,
    ...(frameRange?{frameRange}:{}),
-   scale:quality==='final'?1:0.5,crf:quality==='final'?18:28,concurrency:1,
+   scale:quality==='final'?1:0.5,crf:quality==='final'?18:28,concurrency:Math.max(1,Math.min(4,(os.availableParallelism?.()||os.cpus().length)-2)),cancelSignal,
   });
   return bundle;
- }finally{await server.close()}
+ }finally{signal?.removeEventListener('abort',abort);await server.close()}
 }
 
 /** Interactive Player for timeline revisions: bundle the same composition into
  *  cwd/player so the existing /player/<project>/<job>/ route serves it, with
  *  staticBase pointing at the route's public folder. */
-export async function buildTimelinePlayer({projectDir,timeline}:{projectDir:string;timeline:Timeline}){
- const playerDir=path.join(projectDir,'player');
+export async function buildTimelinePlayer({projectDir,timeline,playerDir=path.join(projectDir,'player'),publicBase='./public'}:{projectDir:string;timeline:Timeline;playerDir?:string;publicBase?:string}){
  await fs.promises.mkdir(playerDir,{recursive:true});
  // The compiled timeline is kept beside the player build; timeline.json in the
  // project root belongs to the Skill (sidecar input), so it is never overwritten.
@@ -152,10 +158,11 @@ import timeline from ${JSON.stringify(timelineFile)};
 const player:any=React.createRef();
 window.addEventListener('message',(event)=>{if(event.source===parent&&event.data?.type==='seek')player.current?.seekTo(event.data.frame)});
 const total=timeline.scenes.reduce((n:number,s:any)=>n+s.durationFrames,0);
+(window as any).__studioPreview={ready:()=>Boolean(player.current),seek:(frame:number)=>player.current?.seekTo(frame),frame:()=>player.current?.getCurrentFrame(),play:()=>player.current?.play(),pause:()=>player.current?.pause(),mediaConfig:{fps:timeline.fps,width:timeline.width,height:timeline.height,durationSeconds:total/timeline.fps}};
 createRoot(document.getElementById('root')!).render(<Player ref={player} component={TimelineVideo} inputProps={{timeline}} durationInFrames={total} fps={timeline.fps} compositionWidth={timeline.width} compositionHeight={timeline.height} controls style={{width:'100%',height:'100vh'}}/>);
 `);
  const {build}=runtimeRequire('esbuild');
  await build({entryPoints:[entry],bundle:true,outfile:path.join(playerDir,'app.js'),nodePaths:[runtimeModules],jsx:'automatic',define:{'process.env.NODE_ENV':'"production"'}});
- await fs.promises.writeFile(path.join(playerDir,'index.html'),'<!doctype html><style>body{margin:0;background:#10131a}</style><div id="root"></div><script>window.remotion_staticBase=location.pathname.slice(0,location.pathname.lastIndexOf("/"))+"/public";</script><script src="app.js"></script>');
+ await fs.promises.writeFile(path.join(playerDir,'index.html'),`<!doctype html><style>body{margin:0;background:#10131a}</style><div id="root"></div><script>window.remotion_staticBase=new URL(${JSON.stringify(publicBase)},location.href).pathname;</script><script src="app.js"></script>`);
  return {playerDir,timelineFile};
 }

@@ -11,6 +11,10 @@ import {motionLibraryFor} from '../workflow/motion-cards.ts';
 import {hasReferenceBreakdown,referenceAlignmentRows} from '../breakdown/reference.ts';
 import {phaseStatus} from '../workflow/phase-status.ts';
 import {flowFor} from '../workflow/flow.ts';
+import {effectiveCreationConfig} from '../workflow/creative-context.ts';
+import {previewPlayerUrl} from '../artifacts/preview-server.ts';
+import {assetFingerprint} from '../assets/manifest.ts';
+import {hashPlanRevision} from '../workflow/revision-hash.ts';
 
 const trimRevision=(revision:any)=>{
  if(!revision||typeof revision!=='object')return revision;
@@ -41,7 +45,11 @@ const projectSkillWorkflow=async(project:any,skills:Record<string,any>={})=>{
   checkpoints:manifest.checkpoints||[],
  };
 };
-const publicProject=(project:any,{jobs=[],uploadsRoot=null,liveWorkbench=null,skillWorkflow=null,agents=[]}:any={})=>{
+const publicLivePreview=(projectId:string,jobs:any[])=>{
+ const job=[...jobs].reverse().find((entry:any)=>entry?.livePreview?.contentHash);
+ return job?.livePreview?{jobId:job.id,...job.livePreview}:null;
+};
+const publicProject=(project:any,{jobs=[],uploadsRoot=null,liveWorkbench=null,skillWorkflow=null,agents=[],previewServer=null}:any={})=>{
  // The provider-only path of a material record is a controller detail; the UI
  // only needs the project-relative path and analysis result. Expose the upload
  // folder itself so users can see where confirmed material is stored.
@@ -50,13 +58,15 @@ const publicProject=(project:any,{jobs=[],uploadsRoot=null,liveWorkbench=null,sk
  const uploadDir=project.sourceFolder&&uploadsRoot?path.join(String(uploadsRoot),...String(project.sourceFolder).split('/')):null;
  const revisions=Object.fromEntries(Object.entries(project.revisions||{}).map(([stage,revision]:any)=>[stage,trimRevision(revision)]));
  const revisionHistory=(project.revisionHistory||[]).map((entry:any)=>({...entry,revision:trimRevision(entry.revision)}));
- return {...project,flow:flowFor(project),agents,script,narrationLocked:hasRecordedNarration(project,script),assetManifest:manifest,uploadDir,revisions,revisionHistory,jobs:trimJobs(jobs),liveWorkbench:liveWorkbench||project.liveWorkbench||null,skillWorkflow};
+ const live=publicLivePreview(project.id,jobs);
+ if(live&&previewServer)live.url=previewPlayerUrl(previewServer,project.id,live.jobId,live.contentHash);
+ return {...project,flow:flowFor(project),config:project.config,creation:effectiveCreationConfig(project),agents,script,narrationLocked:hasRecordedNarration(project,script),assetManifest:manifest,uploadDir,revisions,revisionHistory,jobs:trimJobs(jobs),liveWorkbench:liveWorkbench||project.liveWorkbench||null,skillWorkflow,livePreview:live,firstPlayableAt:jobs.find((job:any)=>job.firstPlayableAt?.at)?.firstPlayableAt?.at||null};
 };
 
 // Project-scoped API. Everything user-visible about plans, assets and
 // checkpoints goes through here so the frontend never reads raw project bodies
 // for decisions.
-export async function projectRoutes({req,res,parts,store,workflow,json,body,base,skills,editors}:any){
+export async function projectRoutes({req,res,parts,store,workflow,json,body,base,skills,editors,previewServer=null}:any){
  if(parts[0]!=='api'||parts[1]!=='projects'||!parts[2])return false;
  const id=parts[2],operation=parts.slice(3).join('/');
  const projectDir=(project:any)=>typeof workflow.projectDirFor==='function'?workflow.projectDirFor(project):path.join(base,'projects',project.id);
@@ -70,7 +80,7 @@ export async function projectRoutes({req,res,parts,store,workflow,json,body,base
    const value=JSON.stringify({
     status:project.status,checkpoints:project.checkpoints,scriptUpdatedAt:project.scriptUpdatedAt,
     revisions:Object.fromEntries(Object.entries(project.revisions||{}).map(([stage,revision]:any)=>[stage,`${revision?.jobId||''}:${revision?.hash||''}:${revision?.previewStale?'stale':''}`])),
-    jobs:jobs.map((job:any)=>[job.id,job.status,(job.log||'').length,job.activityRev||0]),messages:messages.length,interactions:interactions.map((item:any)=>[item.interactionId,item.status]),outputJob:project.outputJob||null,review
+    jobs:jobs.map((job:any)=>[job.id,job.status,(job.log||'').length,job.activityRev||0,job.livePreview?.contentHash||'',job.livePreview?.publishedAt||null,job.livePreview?.stale===true,job.livePreview?.attemptedContentHash||null]),messages:messages.length,interactions:interactions.map((item:any)=>[item.interactionId,item.status]),outputJob:project.outputJob||null,review,livePreview:publicLivePreview(project?.id,jobs)?.contentHash||null
    });
    return {value,project};
   };
@@ -96,22 +106,22 @@ export async function projectRoutes({req,res,parts,store,workflow,json,body,base
    }else json(res,200,{supported:false,compatible:false,manifestHasEditor,editorId:editor?.id||null,label:editor?.label||null,live,report:manifestHasEditor===false?'当前 Skill 没有原生编辑器；使用通用 Remotion 预览与审核':editor?'当前项目还没有可检查的工程':'当前项目没有可检查的原生工程'});
    return true;
   }
-  if(operation==='creative-plan'){const scriptState=workflow.scriptState?workflow.scriptState(project):{script:project.script||project.revisions.plan?.plan?.script||null,narrationLocked:false,updatedAt:project.scriptUpdatedAt||null};json(res,200,project.revisions.plan?{plan:project.revisions.plan.plan,revision:{hash:project.revisions.plan.hash,jobId:project.revisions.plan.jobId,evidence:project.revisions.plan.evidence,styleFrames:project.revisions.plan.styleFrames||[],styleApplied:project.revisions.plan.styleApplied||null,createdAt:project.revisions.plan.createdAt},script:scriptState.script,narrationLocked:scriptState.narrationLocked,scriptUpdatedAt:scriptState.updatedAt,manifest:publicProject(project,{uploadsRoot:workflow.uploadsRoot}).assetManifest,needs:project.assetNeeds||[],checkpoint:project.checkpoints?.plan||null,reference:hasReferenceBreakdown(project.referenceBreakdown)?{meta:project.referenceBreakdown.meta,alignment:referenceAlignmentRows(project.revisions.plan.plan,project.referenceBreakdown)}:null}:{plan:null,script:scriptState.script,narrationLocked:scriptState.narrationLocked,scriptUpdatedAt:scriptState.updatedAt,manifest:publicProject(project,{uploadsRoot:workflow.uploadsRoot}).assetManifest,});return true}
+  if(operation==='creative-plan'){const scriptState=workflow.scriptState?workflow.scriptState(project):{script:project.script||project.revisions.plan?.plan?.script||null,narrationLocked:false,updatedAt:project.scriptUpdatedAt||null};const plan=project.revisions.plan?.plan||null;json(res,200,plan?{plan,summary:plan.summary||plan.understanding?.summary||null,revision:{hash:project.revisions.plan.hash,jobId:project.revisions.plan.jobId,evidence:project.revisions.plan.evidence,styleFrames:project.revisions.plan.styleFrames||[],styleApplied:project.revisions.plan.styleApplied||null,createdAt:project.revisions.plan.createdAt,livePreview:project.revisions.plan.livePreview||null},script:scriptState.script,narrationLocked:scriptState.narrationLocked,scriptUpdatedAt:scriptState.updatedAt,manifest:publicProject(project,{uploadsRoot:workflow.uploadsRoot,previewServer}).assetManifest,needs:project.assetNeeds||[],checkpoint:project.checkpoints?.plan||null,reference:hasReferenceBreakdown(project.referenceBreakdown)?{meta:project.referenceBreakdown.meta,alignment:referenceAlignmentRows(plan,project.referenceBreakdown)}:null}:{plan:null,script:scriptState.script,narrationLocked:scriptState.narrationLocked,scriptUpdatedAt:scriptState.updatedAt,manifest:publicProject(project,{uploadsRoot:workflow.uploadsRoot,previewServer}).assetManifest,});return true}
   if(operation==='script'){json(res,200,workflow.scriptState?workflow.scriptState(project):{script:project.script||project.revisions.plan?.plan?.script||null,narrationLocked:false,updatedAt:project.scriptUpdatedAt||null});return true}
   if(operation==='motion-library'){json(res,200,await motionLibraryFor(project,skills||{}));return true}
   if(operation==='review/pipeline'){json(res,200,workflow.reviewPipeline(project));return true}
   if(operation==='conversation'){json(res,200,{messages:store.messages(id),interactions:store.interactions(id)});return true}
-  if(operation==='assets'){json(res,200,publicProject(project,{uploadsRoot:workflow.uploadsRoot}).assetManifest);return true}
+  if(operation==='assets'){json(res,200,publicProject(project,{uploadsRoot:workflow.uploadsRoot,previewServer}).assetManifest);return true}
   if(operation==='capabilities'){const presetId=project.preset&&project.preset!=='custom'?project.preset:null;if(!presetId)json(res,200,project.capabilityReport||null);else json(res,200,await planCapabilities({presetId,skills,editors}));return true}
   if(operation.startsWith('asset-frame/')){const filename=operation.slice('asset-frame/'.length);const manifest=project.assetManifest;const allowed=(manifest?.assets||[]).flatMap((asset:any)=>asset.keyframes||[]).some((file:string)=>path.basename(file)===filename);if(!allowed)throw new Error('关键帧不属于当前项目');const file=contextPath(projectDir(project),path.join('keyframes',filename));res.writeHead(200,{'Content-Type':'image/jpeg','Cache-Control':'private, max-age=600'});res.end(await readFile(file));return true}
   if(!operation){
   const skillWorkflow=await projectSkillWorkflow(project,skills||{});
-  const payload=publicProject(project,{jobs:store.jobs(id),uploadsRoot:workflow.uploadsRoot,liveWorkbench:workflow.liveWorkbenchFor?.(id)||null,skillWorkflow,agents:Object.keys(workflow.agents||{})});
+  const payload=publicProject(project,{jobs:store.jobs(id),uploadsRoot:workflow.uploadsRoot,liveWorkbench:workflow.liveWorkbenchFor?.(id)||null,skillWorkflow,agents:Object.keys(workflow.agents||{}),previewServer});
   if(payload.review)payload.review={...payload.review,pipeline:workflow.reviewPipeline(project)};
   json(res,200,payload);
   return true;
  }
- const generic=operation==='artifacts'?Object.values(project.revisions).map((revision:any)=>revision.artifactManifest):operation==='storyboard'?project.revisions.storyboard:operation==='keyframes'?project.revisions.keyframes:operation==='plan'?project.revisions.plan:operation==='jobs'?trimJobs(store.jobs(id)):publicProject(project,{jobs:store.jobs(id),uploadsRoot:workflow.uploadsRoot,liveWorkbench:workflow.liveWorkbenchFor?.(id)||null});
+ const generic=operation==='artifacts'?Object.values(project.revisions).map((revision:any)=>revision.artifactManifest):operation==='storyboard'?project.revisions.storyboard:operation==='keyframes'?project.revisions.keyframes:operation==='plan'?project.revisions.plan:operation==='jobs'?trimJobs(store.jobs(id)):publicProject(project,{jobs:store.jobs(id),uploadsRoot:workflow.uploadsRoot,liveWorkbench:workflow.liveWorkbenchFor?.(id)||null,previewServer});
  if(generic?.review)generic.review={...generic.review,pipeline:workflow.reviewPipeline(project)};
  json(res,200,generic);
   return true;
@@ -152,6 +162,23 @@ export async function projectRoutes({req,res,parts,store,workflow,json,body,base
   else throw new Error('未知镜头版本操作');
   json(res,200,result);return true;
  }
+ const approvalStage:Record<string,string>={'plan/approve':'plan','keyframes/approve':'keyframes','storyboard/approve':'storyboard','final/approve':'production'};
+ const requestedApproval=operation==='approve'?String(input.stage||''):approvalStage[operation];
+ if(requestedApproval){
+  const project=store.get(id),revision=project.revisions?.[requestedApproval];
+  if(!revision||revision.hash!==input.hash)throw new Error('产物版本已变化，请刷新后重新审核');
+  if(store.jobs(id).some((job:any)=>['queued','running'].includes(job.status)))throw new Error('已有任务正在执行，不能批准未完成版本');
+  if(requestedApproval==='plan'&&revision.hashInput?.plan){
+   for(const asset of project.assetManifest?.assets||[]){
+    if(!asset.path||!asset._fingerprint?.startsWith('sha256:'))continue;
+    const current=await assetFingerprint(asset.path,asset);
+    if(current.fingerprint!==asset._fingerprint)throw new Error('素材已变化，请重新规划并审核方案');
+   }
+   if(hashPlanRevision(project,revision.plan,revision.script??project.script).hash!==revision.hash)throw new Error('方案输入已变化，请刷新或重新规划');
+  }else if(['storyboard','production'].includes(requestedApproval)&&revision.hashVersion===2&&revision.reviewVerified!==undefined){
+   await workflow.verifyRevision(revision);
+  }
+ }
  switch(operation){
   case 'preview/refresh':result=workflow.refreshPreview(id,input);break;
   case 'audio-review/run':result=workflow.startAudioReview(id);break;
@@ -170,12 +197,12 @@ export async function projectRoutes({req,res,parts,store,workflow,json,body,base
   case 'plan/approve':{
    const planProject=store.get(id);
    if(planProject.revisions?.plan?.styleFrames?.length&&input.styleConfirmed!==true)throw new Error('请先查看并确认风格帧与视觉方向，再批准创作方案');
-   result=workflow.approve(id,'plan',input.hash,{confirmOpenNeeds:input.confirmOpenNeeds===true});break;
+   result=workflow.approve(id,'plan',input.hash,{confirmOpenNeeds:input.confirmOpenNeeds===true,confirmRenderIssues:input.confirmRenderIssues===true});break;
   }
   case 'keyframes/approve':result=workflow.approve(id,'keyframes',input.hash);break;
   case 'storyboard/approve':result=workflow.approve(id,'storyboard',input.hash);break;
-  case 'final/approve':result=workflow.approve(id,'production',input.hash);break;
-  case 'approve':result=workflow.approve(id,input.stage,input.hash);break;
+  case 'final/approve':result=workflow.approve(id,'production',input.hash,{confirmPreviewOnly:input.confirmPreviewOnly===true});break;
+  case 'approve':result=workflow.approve(id,input.stage,input.hash,{confirmOpenNeeds:input.confirmOpenNeeds===true,confirmRenderIssues:input.confirmRenderIssues===true,confirmPreviewOnly:input.confirmPreviewOnly===true});break;
   case 'revisions':case 'revise':result=workflow.revise(id,input.stage,input.feedback,{sceneId:input.sceneId,visualNotes:input.visualNotes,assets:input.assets});break;
   case 'script':case 'script/save':case 'script/edit':result=await workflow.editScript(id,input.script??input);break;
   case 'script/paragraph':result=workflow.postScriptParagraph(id,input);break;

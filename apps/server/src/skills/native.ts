@@ -6,7 +6,6 @@ import {createRequire} from 'node:module';
 import {validateArtifact,validatePlan} from '../../../../packages/shared/src/contracts.ts';
 import type {MotionRecipe,SkillCheckpoint,SkillManifest,SkillPhase,SkillResource} from '../../../../packages/shared/src/types.ts';
 import {capability,composeManifest,detectCapability,exists} from './detect.ts';
-import {skillTaskPrompt} from './task-prompt.ts';
 import {chromeCandidates,toolModulePaths} from '../runtime/paths.ts';
 
 const localRequire=createRequire(import.meta.url);
@@ -106,8 +105,6 @@ export class NativeSkillAdapter {
     if(!this.spec.motionRecipes)throw new Error('该 Skill 没有可浏览的动效库');
     return this.spec.motionRecipes(await this.locate());
   }
-  async prepareTask(task:any){return skillTaskPrompt(task,await this.locate())}
-  async prepareResumeTask(task:any){return skillTaskPrompt(task,await this.locate(),'any',true)}
   async readDirs(){return [await this.locate()]}
   validateOutput(result:any,stage:string){return validateArtifact(result,stage)}
   validatePlan(result:any){return validatePlan(result)}

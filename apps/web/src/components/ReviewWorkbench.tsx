@@ -448,7 +448,7 @@ export function ReviewWorkbench({project,revision,stage,stageLabel,action,histor
  const lockedNow=locked||viewingOld;
 
  return <div className="nmt-review">
-  {revision.artifact?.nmt&&<a href={`/player/${project.id}/${revision.jobId}/index.html`} target="_blank" rel="noreferrer">打开 HTML 实时预览（整片 / 镜头定位 / 片段播放）</a>}
+  {revision.artifact?.nmt&&<a href={`/player/${project.id}/${revision.jobId}/index.html${revision.livePreview?.contentHash?'?hash='+encodeURIComponent(revision.livePreview.contentHash):''}`} target="_blank" rel="noreferrer">打开 HTML 实时预览（整片 / 镜头定位 / 片段播放）</a>}
   <div className="nmt-top">
    <strong>审片台</strong>
    <span className="nmt-stage">{stageLabel||(stage==='storyboard'?'分镜与首镜样片':'成片审片')}</span>

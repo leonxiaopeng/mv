@@ -1,3 +1,4 @@
+import {writePreviewVideo} from './fixtures/real-preview.mjs';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,mkdir,readFile,writeFile,rm} from 'node:fs/promises';
@@ -20,7 +21,7 @@ async function setup(t,{planScenes,planFile='creative-plan.json'}={}){
  }};
  const skillRoot=path.join(root,'fixture-skill');await mkdir(skillRoot,{recursive:true});await writeFile(path.join(skillRoot,'SKILL.md'),'# fixture skill');
  const skill={id:'alternative',check:async()=>{},prepareTask:async()=>'',validateOutput:validateArtifact,validatePlan,readDirs:async()=>[skillRoot]};
- const renderer={check:async()=>{},render:async(cwd,a,output)=>writeFile(output,'test-only')};
+ const renderer={check:async()=>{},render:async(cwd,a,output,quality)=>writePreviewVideo(cwd,a,output,quality)};
  const w=new Workflow({store,root,uploadsRoot:path.join(root,'uploads'),agents:{replacement:agent},skills:{alternative:skill},artifacts:{indexed:new IndexedArtifactAdapter()},renderer});
  const config=Object.fromEntries(['plan','storyboard','production'].map(s=>[s,{agent:'replacement',skill:'alternative',artifact:'indexed'}]));
  const p=w.create({aspect:'9:16',title:'test',brief:'test',config});
@@ -143,7 +144,7 @@ test('替换 Agent 和 Skill 后完整执行；四次人工审批；重复审批
  const hash=x.revisions.storyboard.hash;
  w.approve(p.id,'storyboard',hash);w.approve(p.id,'storyboard',hash);
  assert.equal(store.jobs(p.id).filter(job=>['queued','running'].includes(job.status)).length,1);
- assert.equal(store.jobs(p.id).length,5);
+ assert.equal(store.jobs(p.id).length,4);
  await w.tick();x=store.get(p.id);
  assert.equal(x.status,'DELIVERY_REVIEW');
  w.approve(p.id,'production',x.revisions.production.hash);
@@ -178,19 +179,20 @@ test('逐镜返修携带新增素材与额外画面要求，并保留上一版�
  assert.equal(x.revisions.storyboard,undefined);
  assert.equal(x.checkpoints.keyframes,undefined);
  await w.tick();x=store.get(p.id);
- assert.equal(x.status,'PRODUCTION',x.error);
- assert.equal(store.next().stage,'storyboard');
+ assert.equal(x.status,'PLAN_REVIEW',x.error);
+ assert.equal(x.checkpoints.plan.status,'pending','新增素材需重新确认方案');
+ assert.equal(store.next(),undefined);
  assert.ok(received.assets.includes('new.png'));
  assert.equal(received.feedback.at(-1).visualNotes,'画面展示口播未提到的示意图');
  assert.ok(x.revisionHistory.some(entry=>entry.revision.jobId===old.jobId));
  assert.equal(x.revisions.storyboard,undefined);
- assert.ok(x.revisions.keyframes);
+ assert.equal(x.revisions.keyframes,undefined);
 });
 test('批准分镜后一次完成整片制作，最终渲染整片预览',async t=>{
  const scenes=[artifact().scenes[0],{...artifact().scenes[0],id:'two',startFrame:60,implementation:{engine:'remotion',componentId:'Two'}}];
  const {w,store,p,agent}=await setup(t,{planScenes:()=>({...plan(),scenes:[{id:'one',purpose:'开场',narration:'示例',visual:'推进',durationSeconds:2},{id:'two',purpose:'收束',narration:'示例',visual:'收束',durationSeconds:2}]})});
  const calls=[],renders=[];
- w.renderer.render=async(cwd,a,output,quality)=>{renders.push(quality);await writeFile(output,'test-only')};
+ w.renderer.render=async(cwd,a,output,quality)=>{renders.push(quality);await writePreviewVideo(cwd,a,output,quality)};
  agent.execute=async(task,{cwd})=>{
   if(task.stage==='plan')await writeFile(path.join(cwd,'creative-plan.json'),JSON.stringify({...plan(),scenes:[{id:'one',purpose:'开场',narration:'示例',visual:'推进',durationSeconds:2},{id:'two',purpose:'收束',narration:'示例',visual:'收束',durationSeconds:2}]}));
   else{calls.push({stage:task.stage,sceneId:task.sceneId,repairOnly:task.repairOnly,visible:task.approvedStoryboard?.scenes.map(s=>s.id)});await mkdir(path.join(cwd,'src'),{recursive:true});await writeFile(path.join(cwd,'src/index.tsx'),'animated');await writeFile(path.join(cwd,'artifact.json'),JSON.stringify({...artifact(),scenes}))}
@@ -289,7 +291,7 @@ test('重试沿用失败任务的工作目录和阶段',async t=>{
  w.retry(p.id);await w.tick();
  assert.equal(store.get(p.id).status,'PLAN_REVIEW');
  assert.equal(attempts,2);
- assert.equal(store.jobs(p.id).filter(job=>job.stage==='analysis').length,1);
+ assert.equal(store.jobs(p.id).filter(job=>job.stage==='plan').length,2);
 });
 test('重试时旧分镜目录缺失也不会因复制旧产物失败',async t=>{
  const {w,store,p,agent}=await setup(t);
@@ -353,7 +355,7 @@ test('运行中用户消息排队并在当前任务结束后交给 Agent',async 
   if(task.stage==='conversation'){chatSeen=ctx.prompt.includes('改成蓝色');return {workDir:ctx.cwd,summary:'已记录风格要求'}}
   return {workDir:ctx.cwd};
  };
- w.start(p.id);await w.tick();const running=w.tick();await started;
+ w.start(p.id);const running=w.tick();await started;
  w.postMessage(p.id,'改成蓝色');assert.equal(store.messages(p.id).at(-1).status,'queued');
  release();await running;
  assert.equal(store.get(p.id).status,'PLAN_REVIEW');
@@ -487,7 +489,7 @@ test('已批准方案的哈希变化后不能继续制作',async t=>{
  store.save(project);
  await w.tick();
  assert.equal(store.get(p.id).status,'FAILED');
- assert.match(store.get(p.id).error,/创作方案已变化/);
+ assert.match(store.get(p.id).error,/方案(?:版本)?已变化/);
 });
 test('Skill 读取记录不完整时标注未核实但不阻断审核',async t=>{
  for(const [transcriptReads,verified] of [['SKILL.md',true],['references/other.md',false]]){
@@ -523,18 +525,14 @@ test('素材分析记录客观信息与 AI 推断分开，并保留关键帧',as
  store.save(project);
  w.start(p.id);await w.tick();
  const analyzed=store.get(p.id);
+ assert.equal(analyzed.status,'PLAN_REVIEW',analyzed.error);
  assert.equal(analyzed.assetManifest.schemaVersion,1);
  const record=analyzed.assetManifest.assets.find(asset=>asset.relativePath==='notes.md');
  assert.equal(record.type,'document');
  assert.equal(record.analysisStatus,'probed');
  assert.match(record.metadata.textPreview,/提纲/);
- assert.equal(record.inference,null);
- await w.tick();
- const x=store.get(p.id);
- assert.equal(x.status,'PLAN_REVIEW',x.error);
- const inferred=x.assetManifest.assets.find(asset=>asset.relativePath==='notes.md');
- assert.equal(inferred.description,'讲解用的提纲');
- assert.equal(inferred.inference.by,'agent');
+ assert.equal(record.inference.text,'讲解用的提纲');
+ assert.equal(record.inference.by,'agent');
 });
 test('创作方案里未登记的动效卡 ID 保留原文并标注待审核',async t=>{
  const {w,store,p}=await setup(t,{planScenes:()=>({...plan(),scenes:[{id:'one',purpose:'开场',narration:'示例',visual:'推进',durationSeconds:2,motion:[{kind:'motion_recipe',id:'not-a-real-card'}]}]})});
@@ -700,4 +698,103 @@ test('同一阶段失败后可以连续重试，不再被平台重试上限卡�
  agent.execute=original;
  w.retry(p.id);await w.tick();await w.tick();
  assert.equal(store.get(p.id).status,'PLAN_REVIEW',store.get(p.id).error);
+});
+
+test('实时 HTML 候选不能掩盖 collector 正式收集失败，也不能晋升为可审批成片',async t=>{
+ const {w,store,p,agent}=await setup(t);
+ await approveStoryboard(w,store,p);
+ const execute=agent.execute;
+ agent.execute=async(task,ctx)=>{
+  if(task.stage!=='production')return execute(task,ctx);
+  await writeFile(path.join(ctx.cwd,'candidate.html'),'<html><body>真实但未登记完整工程的预览</body></html>');
+  await writeFile(path.join(ctx.cwd,'studio-artifacts.json'),JSON.stringify({html:'candidate.html',storyboard:'../not-allowed.json'}));
+  return {workDir:ctx.cwd};
+ };
+ await w.tick();
+ const latest=store.get(p.id),productionJob=store.jobs(p.id).find(job=>job.stage==='production');
+ assert.equal(latest.status,'FAILED',latest.error);
+ assert.ok(productionJob.livePreview,'应保留可查看的实时候选，而不是伪造正式版本');
+ assert.equal(latest.revisions.production,undefined);
+ assert.equal(latest.approvals.some(entry=>entry.stage==='production'),false);
+ assert.equal(store.next(),undefined);
+});
+
+test('V2 审批输入绑定实际工程摘要，hashInput 与清单/sourceDigest 不一致时禁止高清导出',async t=>{
+ const {w,store,p}=await setup(t);
+ await toDelivery(w,store,p);
+ const project=store.get(p.id),revision=project.revisions.production;
+ const {revisionHashV2}=await import('../apps/server/src/workflow/revision-hash.ts');
+ assert.equal(revision.hashVersion,2);
+ revision.hashInput.sourceDigest='bad-digest';
+ revision.hash=revisionHashV2(revision.hashInput);
+ store.save(project);
+ let renderedFinal=false;
+ const render=w.renderer.render;
+ w.renderer.render=async(...args)=>{if(args[3]==='final')renderedFinal=true;return render(...args)};
+ try{w.approve(p.id,'production',revision.hash)}catch(error){assert.match(String(error),/摘要|哈希|版本|发生变化|审核/)}
+ await w.tick();
+ assert.equal(renderedFinal,false);
+ const latest=store.get(p.id);
+ assert.notEqual(latest.status,'COMPLETED');
+ assert.equal(latest.outputJob,undefined);
+});
+
+test('只有已验证且绑定当前 job 的网页预览才能明确确认仅预览交付，并且不排高清导出',async t=>{
+ const {w,store,p}=await setup(t);
+ await toDelivery(w,store,p);
+ const project=store.get(p.id),revision=project.revisions.production;
+ const projectDir=w.projectDirFor(project),cwd=path.join(projectDir,'html-delivery');await mkdir(cwd,{recursive:true});
+ await writeFile(path.join(cwd,'index.html'),'<html><body><h1>真实网页演示</h1><div style="width:160px;height:90px;background:green"></div></body></html>');
+ await writeFile(path.join(cwd,'studio-artifacts.json'),JSON.stringify({engine:'html',html:'index.html',width:320,height:180,fps:12,durationSeconds:2}));
+ const {startPreviewServer}=await import('../apps/server/src/artifacts/preview-server.ts');
+ const previewServer=await startPreviewServer({resolveSnapshot:()=>path.join(projectDir,'.studio','live-previews',revision.jobId)});t.after(()=>previewServer.close());
+ const {publishFinalPreview,previewMatchesManifest}=await import('../apps/server/src/artifacts/live-preview.ts');
+ const {sourceDigestOf,previewDigestOf,revisionHashV2}=await import('../apps/server/src/workflow/revision-hash.ts');
+ const currentJob=store.jobs(p.id).find(job=>job.id===revision.jobId);
+ const live=await publishFinalPreview({ctx:{previewServer},project,job:currentJob,cwd,projectDir});
+ assert.equal(live.verified,true,'合法网页演示必须真实浏览器核验');
+ const manifest=await new IndexedArtifactAdapter().collect(cwd,'production',{preview:live});
+ assert.equal(manifest.engine,'html');assert.equal(previewMatchesManifest(live,manifest),true);
+ Object.assign(revision,{cwd,artifact:{...manifest.storyboard,renderEngine:'html'},artifactManifest:manifest,exportable:false,previewOnly:true,reviewVerified:true,quality:null});
+ revision.hashInput={...revision.hashInput,sourceDigest:sourceDigestOf(manifest),previewDigest:previewDigestOf(live),mediaConfig:{fps:manifest.storyboard.fps,width:manifest.storyboard.width,height:manifest.storyboard.height}};
+ revision.sourceDigest=revision.hashInput.sourceDigest;revision.previewDigest=revision.hashInput.previewDigest;revision.hash=revisionHashV2(revision.hashInput);
+ revision.livePreview={...live,verified:false};
+ store.save(project);
+ assert.throws(()=>w.approve(p.id,'production',revision.hash,{confirmPreviewOnly:true}));
+ revision.livePreview={...live,snapshotJobId:'wrong-job'};
+ store.save(project);
+ assert.throws(()=>w.approve(p.id,'production',revision.hash,{confirmPreviewOnly:true}));
+ revision.livePreview={...live,stale:true};store.save(project);
+ assert.throws(()=>w.approve(p.id,'production',revision.hash,{confirmPreviewOnly:true}),/核验/);
+ revision.livePreview=live;store.save(project);
+ currentJob.livePreview={...live,stale:true};store.job(currentJob);
+ assert.throws(()=>w.approve(p.id,'production',revision.hash,{confirmPreviewOnly:true}),/核验/);
+ currentJob.livePreview=live;store.job(currentJob);
+ assert.throws(()=>w.approve(p.id,'production',revision.hash),/仅交付|导出|预览/);
+ w.approve(p.id,'production',revision.hash,{confirmPreviewOnly:true});
+ const delivered=store.get(p.id);
+ assert.equal(delivered.status,'COMPLETED');
+ assert.equal(delivered.checkpoints.delivery.status,'approved');
+ assert.equal(delivered.approvals.some(entry=>entry.stage==='production'&&entry.hash===revision.hash),true);
+ assert.equal(delivered.outputJob,undefined);
+ assert.equal(store.jobs(p.id).some(job=>job.stage==='export'),false);
+});
+
+test('正式成片不能使用上一有效快照审批新版本，除非有当前已核验审核媒体',async t=>{
+ const {w,store,p}=await setup(t);
+ await toDelivery(w,store,p);
+ const project=store.get(p.id),revision=project.revisions.production;
+ revision.livePreview={kind:'nmt',verified:true,stale:true,snapshotJobId:revision.jobId,contentHash:'old-content'};
+ const currentReviewVideo=revision.quality.currentReviewVideo;delete revision.quality.currentReviewVideo;
+ store.save(project);
+ assert.throws(()=>w.approve(p.id,'production',revision.hash),/上一有效预览|核验/);
+ const latest=store.get(p.id);
+ assert.equal(latest.checkpoints.delivery.status,'pending');
+ assert.equal(latest.approvals.some(entry=>entry.stage==='production'),false);
+ assert.equal(store.jobs(p.id).some(job=>job.stage==='export'),false);
+ latest.revisions.production.quality.currentReviewVideo=currentReviewVideo;
+ store.save(latest);
+ w.approve(p.id,'production',revision.hash);
+ assert.equal(store.get(p.id).checkpoints.delivery.status,'approved','当前独立核验视频允许审批，即使旧播放器快照过期');
+ assert.equal(store.next()?.stage,'export');
 });

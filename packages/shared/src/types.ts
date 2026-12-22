@@ -22,6 +22,8 @@ export interface AgentInteraction {
  /** Optional batch of distinct questions asked in one turn. Legacy records only carry question/options. */
  questions?: AgentQuestion[];
  artifactRefs:string[];projectId:string;taskId:string;stage:string;
+ /** Explicit same-object confirmation, distinct from ordinary questions. */
+ approvalScope?:'plan'|'storyboard'|'delivery';checkpointId?:string;expectedHash?:string;
  status:'pending'|'answered'|'invalidated';version:string;createdAt:string;updatedAt:string;
  answer?:string|string[]|Record<string,string|string[]>;
 }
@@ -114,11 +116,11 @@ export interface VideoPlan {
   openQuestions?:string[];
 }
 export type AnyPlan = VideoPlan | CreativePlan;
-export interface VideoTask {renderTarget?:'nmt'|'native';id:string;stage:Stage;sceneId?:string;targetSceneId?:string;focusScene?:VideoScene;skillId?:string;brief:string;assets:string[];approvedPlan?:AnyPlan;approvedStoryboard?:Storyboard;script?:PlanScript|null;feedback:{stage:Stage;text:string;at:string;sceneId?:string|null;visualNotes?:string;assets?:string[]}[];model?:string;assetManifest?:AssetManifest;skillManifest?:SkillManifest;preset?:ProductionPreset;planTemplate?:string}
-export interface AgentResult {workDir:string;summary?:string;interaction?:Partial<AgentInteraction>;sessionId?:string}
+export interface VideoTask {renderTarget?:'nmt'|'native'|'comp'|'timeline'|null;skillIds?:string[];id:string;stage:Stage;sceneId?:string;targetSceneId?:string;focusScene?:VideoScene;skillId?:string;brief:string;assets:string[];approvedPlan?:AnyPlan;approvedStoryboard?:Storyboard;script?:PlanScript|null;feedback:{stage:Stage;text:string;at:string;sceneId?:string|null;visualNotes?:string;assets?:string[]}[];model?:string;assetManifest?:AssetManifest;skillManifest?:SkillManifest;preset?:ProductionPreset;planTemplate?:string}
+export interface AgentResult {workDir:string;summary?:string;interaction?:Partial<AgentInteraction>;sessionId?:string;usage?:Record<string,unknown>}
 export interface ExecutionContext {cwd:string;prompt:string;signal:AbortSignal;onLog:(text:string)=>void;readDirs?:string[];onEvent?:(event:ActivityEventInput)=>void}
 export interface AgentAdapter {id:string;check():Promise<unknown>;execute(task:VideoTask,context:ExecutionContext):Promise<AgentResult>}
-export interface SkillAdapter {id:string;check():Promise<unknown>;prepareTask(task:VideoTask):Promise<string>;readDirs?():Promise<string[]>;validateOutput(result:Storyboard,stage:Stage):Storyboard;validatePlan?(result:AnyPlan):AnyPlan;describe?():Promise<SkillManifest>;motionLibrary?():Promise<MotionRecipe[]>;motionPreview?(id:string):Promise<{file:string;mime:string}>;motionAsset?(parts:string[]):Promise<{file:string;mime:string}>;phases?():Promise<SkillPhase[]>;compatibility?(target:SkillManifest):Promise<CompatibilityReport>}
+export interface SkillAdapter {id:string;check():Promise<unknown>;readDirs?():Promise<string[]>;validateOutput(result:Storyboard,stage:Stage):Storyboard;validatePlan?(result:AnyPlan):AnyPlan;describe?():Promise<SkillManifest>;motionLibrary?():Promise<MotionRecipe[]>;motionPreview?(id:string):Promise<{file:string;mime:string}>;motionAsset?(parts:string[]):Promise<{file:string;mime:string}>;phases?():Promise<SkillPhase[]>;compatibility?(target:SkillManifest):Promise<CompatibilityReport>}
 export interface RenderManifest {artifact:Storyboard;cwd:string;jobId:string;hash:string;provenance:{agentId:string;skillId:string};createdAt:string}
 export interface RendererAdapter {id:string;check():Promise<unknown>;render(cwd:string,artifact:Storyboard,output:string,quality?:'pilot'|'preview'|'final'):Promise<void>;styleFrames?(video:string,firstSceneFrames:number,fps:number,outputDir:string):Promise<string[]>}
 export interface VideoEditorAdapter {id:string;forSkills:string[];check():Promise<unknown>;checkCompatibility(projectDir:string):Promise<{compatible:boolean;report:string}>;open(projectId:string,projectDir:string):Promise<{url:string;token:string}>;collectChanges(projectDir:string):Promise<{path:string;size:number}[]>;close(projectId:string):Promise<void>;renderPreview?(project:any):Promise<string>;verify?(projectId:string,token:string,project:any):unknown}

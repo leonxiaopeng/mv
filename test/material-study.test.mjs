@@ -1,9 +1,10 @@
+import {realpath} from 'node:fs/promises';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,mkdir,readFile,writeFile,rm,access} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import {runReferenceStudy,injectReferenceStudy,materialReferenceNote} from '../apps/server/src/breakdown/study.ts';
+import {runReferenceStudy,injectReferenceStudy,materialReferenceNote,prepareProjectReference} from '../apps/server/src/breakdown/study.ts';
 
 test('参考预处理：确定性脚本生成切点/截帧/逐字稿并注入只读上下文，不复制原片',async t=>{
  const root=await mkdtemp(path.join(os.tmpdir(),'mat-study-'));t.after(()=>rm(root,{recursive:true,force:true}));
@@ -53,4 +54,20 @@ test('参考预处理：无字幕且 Whisper 不可用时写入空逐字稿并�
  assert.deepEqual(study.transcript,[]);
  assert.ok(study.warnings.some(warning=>/Whisper/.test(warning)));
  assert.deepEqual(JSON.parse(await readFile(path.join(dir,'逐字稿.json'),'utf8')),[]);
+});
+
+test('直接参考在创作准备时冻结原片及字幕、只注入已有研究，无自动转录/截帧/拆片',async t=>{
+ const root=await mkdtemp(path.join(os.tmpdir(),'mat-study-lazy-'));t.after(()=>rm(root,{recursive:true,force:true}));
+ const dir=path.join(root,'breakdown'),cwd=path.join(root,'project');await mkdir(dir);await mkdir(cwd);
+ await writeFile(path.join(dir,'original.mp4'),'original');await writeFile(path.join(dir,'original.srt'),'1\n00:00:00,000 --> 00:00:01,500\n原字幕\n');
+ await writeFile(path.join(dir,'changed.mp4'),'different new reference');
+ const referenceSource={id:'ref',title:'冻结参考',videoFile:'original.mp4',subtitleFile:'original.srt'};
+ const project={referenceSource};let calls=0;
+ const breakdown={read:async()=>({id:'ref',videoFile:'changed.mp4'}),dirFor:()=>dir,runCommand:async()=>{calls++;throw Error('不可调用')},skillRoot:path.join(root,'missing-skill')};
+ const result=await prepareProjectReference({project,cwd,breakdown});assert.ok(result.injected);assert.equal(calls,0);assert.deepEqual(result.readDirs,[await realpath(dir)]);assert.match(referenceSource._fingerprint,/^[a-f0-9]{64}$/);
+ const meta=JSON.parse(await readFile(path.join(result.studyPath,'meta.json'),'utf8'));assert.equal(meta.sourceVideoPath,await realpath(path.join(dir,'original.mp4')));assert.equal(meta.available.cuts,false);assert.equal(meta.available.transcript,true);
+ assert.deepEqual(JSON.parse(await readFile(path.join(result.studyPath,'transcript.json'),'utf8')),[{start:0,end:1.5,text:'原字幕'}]);
+ await assert.rejects(()=>access(path.join(result.studyPath,'cuts.json')));await assert.rejects(()=>access(path.join(result.studyPath,'original.mp4')));
+ const repeated=await prepareProjectReference({project,cwd,breakdown});assert.ok(repeated.injected);assert.equal(calls,0);
+ await writeFile(path.join(dir,'original.mp4'),'mutated');const changed=await prepareProjectReference({project,cwd,breakdown});assert.equal(changed.injected,false);assert.match(changed.warnings.join(' '),/已变更/);assert.equal(calls,0);
 });

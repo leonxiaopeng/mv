@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {normalizeInteractionQuestions,isInteractionAnswered,scopeScriptParagraph,findParagraphIndex} from '../apps/server/src/workflow/agent-view.ts';
+import {normalizeInteractionQuestions,scopeScriptParagraph,findParagraphIndex} from '../apps/server/src/workflow/agent-view.ts';
 import {sanitizeReviewShapes} from '../apps/server/src/workflow/review-notes.ts';
 import {flowFor} from '../apps/server/src/workflow/flow.ts';
 import {phaseStatus} from '../apps/server/src/workflow/phase-status.ts';
@@ -23,9 +23,7 @@ test('normalizeInteractionQuestions 归一化单选、多选与自由问题',()=
  assert.equal(multi[1].kind,'question');
  assert.equal(multi[2].kind,'question');
  assert.equal(multi[2].id,'q3');
- const answered=isInteractionAnswered({questions:multi},{q1:['a','b'],q2:'x',q3:'y'});
- assert.equal(answered,true);
- assert.equal(isInteractionAnswered({questions:multi},{q1:'a',q2:'x',q3:'y'}),false);
+
 });
 
 test('scopeScriptParagraph 只采纳目标段落，其余段落保持原样',()=>{
@@ -67,7 +65,7 @@ test('sanitizeReviewShapes 过滤非法形状并裁剪坐标与数量',()=>{
 });
 
 test('flowFor 对未知或缺失预设回退默认流程',()=>{
- assert.deepEqual(flowFor({preset:'unknown'}),['plan','keyframes','storyboard','production']);
+ assert.deepEqual(flowFor({preset:'unknown'}),['plan','production']);
  assert.deepEqual(flowFor({preset:'onetake-complete'}),['plan','production']);
  assert.deepEqual(flowFor({preset:'chaipian-remake'}),['plan','production']);
 });
@@ -92,13 +90,13 @@ test('phaseStatus 按预设 flow 推导阶段状态：onetake 不因缺少首镜
  // plan 批准后 onetake 的 compose（platform=production）应可进入；不出现 keyframes/storyboard 待办
  const planApproved={...onetake,revisions:{plan:{hash:'h'}},checkpoints:{plan:{status:'approved'}}};
  assert.equal(phaseStatus(planApproved,{platform:'production'}),'active');
- assert.equal(phaseStatus(planApproved,{platform:'storyboard'}),'done');
- assert.equal(phaseStatus(planApproved,{platform:'keyframes'}),'done');
+ assert.equal(phaseStatus(planApproved,{platform:'storyboard'}),'pending');
+ assert.equal(phaseStatus(planApproved,{platform:'keyframes'}),'pending');
  const produced={...planApproved,revisions:{...planApproved.revisions,production:{hash:'p'}},status:'DELIVERY_REVIEW'};
  assert.equal(phaseStatus(produced,{platform:'production'}),'active');
- assert.equal(phaseStatus({...produced,checkpoints:{...produced.checkpoints,delivery:{status:'approved'}},status:'COMPLETED'},{platform:'export'}),'done');
+ assert.equal(phaseStatus({...produced,checkpoints:{...produced.checkpoints,delivery:{status:'approved'}},status:'COMPLETED',outputJob:'exported'},{platform:'export'}),'done');
  // 默认流程的 keyframes/storyboard 行为保持不变
- const dflt={preset:'talkcraft-complete',revisions:{plan:{hash:'h'}},checkpoints:{plan:{status:'approved'}}};
- assert.equal(phaseStatus(dflt,{platform:'keyframes'}),'pending');
+ const dflt={preset:'custom',revisions:{plan:{hash:'h'}},checkpoints:{plan:{status:'approved'}}};
  assert.equal(phaseStatus(dflt,{platform:'storyboard'}),'pending');
+ assert.equal(phaseStatus(dflt,{platform:'keyframes'}),'pending');
 });

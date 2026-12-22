@@ -50,10 +50,22 @@ export async function createProjectInput({input,uploadsRoot,presets,skills,break
   if(!entry)throw new Error('所选风格不存在于本机风格库：'+input.template.styleLibrary+'/'+String(input.template.style.id||''));
   input.template={...input.template,style:styleSnapshot(entry)};
  }
+ const selectedSkills=input.config?.creation?.skillIds??input.skillIds;
+ if(selectedSkills!==undefined&&(!Array.isArray(selectedSkills)||selectedSkills.some((id:any)=>typeof id!=='string'||!id.trim())))throw new Error('Skill ID 无效');
+ const renderTarget=input.config?.creation?.renderTarget??input.template?.renderTarget;
+ if(renderTarget&&!['native','nmt','comp','timeline'].includes(renderTarget))throw new Error('未知渲染目标');
+ const refs=input.creativeReferences;
+ if(refs!==undefined){
+  if(!refs||typeof refs!=='object'||Array.isArray(refs))throw new Error('创作案例配置无效');
+  const list=(value:any,limit:number)=>{if(value===undefined)return [];if(!Array.isArray(value)||value.some(item=>typeof item!=='string'))throw new Error('创作案例与偏好必须为字符串列表');return [...new Set<string>(value.map(item=>item.trim().slice(0,limit)).filter(Boolean))].slice(0,30)};
+  input.creativeReferences={caseIds:list(refs.caseIds,100),preferences:list(refs.preferences,300)};
+  if(input.creativeReferences.caseIds.some((id:string)=>!/^[\w-]+$/.test(id)))throw new Error('案例 ID 无效');
+ }
  if(input.creationMode){
   const presetId=input.preset||input.config?.preset;
   const preset=presetId&&presetId!=='custom'?presets[presetId]:null;
-  const modes=await skillModes(skills,preset?.skillId||'');
+  const primary=Array.isArray(selectedSkills)?selectedSkills[0]||'':preset?.skillId||'';
+  const modes=await skillModes(skills,primary);
   if(modes.length){
    const chosen=modes.find((mode:any)=>mode.id===input.creationMode);
    if(!chosen)throw new Error('未知创作模式：'+input.creationMode);

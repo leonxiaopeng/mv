@@ -30,7 +30,8 @@ export function AgentConversation({project}:{project:any}){
  useEffect(()=>{if(!['ANALYZING','PLANNING','PRODUCTION','WAITING_INPUT','REVISION_REQUIRED'].includes(project.status))return;let live=true;const timer=setInterval(()=>{api(`/api/projects/${project.id}/conversation`).then(value=>{if(live)setData(value)}).catch(()=>{})},2500);return()=>{live=false;clearInterval(timer)}},[project.id,project.status]);
  const send=async()=>{if(busy||!text.trim())return;setBusy(true);setError('');try{await api(`/api/projects/${project.id}/conversation/message`,{text});setText('');setFeedback('消息已提交');setData(await api(`/api/projects/${project.id}/conversation`))}catch(e:any){setError(e.message)}finally{setBusy(false)}};
  const answer=async(item:any,value:any)=>{if(busy)return;setBusy(true);setError('');try{await api(`/api/projects/${project.id}/conversation/answer`,{interactionId:item.interactionId,version:item.version,answer:value});setFeedback('回答已提交，任务将自动继续');setData(await api(`/api/projects/${project.id}/conversation`))}catch(e:any){setError(e.message)}finally{setBusy(false)}};
- const pending=(data.interactions||[]).filter((item:any)=>item.status==='pending');
+ const linkedPending=(data.interactions||[]).filter((item:any)=>item.status==='pending'&&item.checkpointId&&item.expectedHash);
+ const pending=(data.interactions||[]).filter((item:any)=>item.status==='pending'&&!(item.checkpointId&&item.expectedHash));
  const activeModal=pending.find((item:any)=>!dismissed.includes(item.interactionId))||null;
  const overlay=activeModal?'question':drawerOpen?'conversation':null;
  useEffect(()=>{
@@ -97,7 +98,7 @@ export function AgentConversation({project}:{project:any}){
  </>;
  const pendingSummary=(item:any)=>interactionQuestions(item)?.map(q=>q.question).filter(Boolean).join('；')||item.question||'请确认';
  return <>
-  <div className={`collaboration-bar ${pending.length?'has-pending':''}`}><span className="collaboration-icon" aria-hidden="true">✦</span><div className="collaboration-detail"><strong>{pending.length?'需要你的决定':'创作协作'}</strong><p role="status">{pending.length?pendingSummary(pending[0]):feedback||'与 Agent 讨论创作、补充要求、查看进展'}</p></div>{pending.length>0&&<button className="collaboration-answer" type="button" onClick={()=>setDismissed(current=>current.filter(id=>id!==pending[0].interactionId))}>回答问题 <span>{pending.length}</span></button>}<button ref={launcherRef} type="button" className="secondary collaboration-launch" onClick={()=>setDrawerOpen(true)}>打开对话 <span aria-hidden="true">↗</span></button></div>
+  <div className={`collaboration-bar ${pending.length?'has-pending':''}`}><span className="collaboration-icon" aria-hidden="true">✦</span><div className="collaboration-detail"><strong>{pending.length?'需要你的决定':linkedPending.length?'请审核当前作品':'创作协作'}</strong><p role="status">{pending.length?pendingSummary(pending[0]):linkedPending.length?'该请求已与当前作品版本的人工审批合并，请使用审核页的批准或返修按钮。':feedback||'与 Agent 讨论创作、补充要求、查看进展'}</p></div>{pending.length>0&&<button className="collaboration-answer" type="button" onClick={()=>setDismissed(current=>current.filter(id=>id!==pending[0].interactionId))}>回答问题 <span>{pending.length}</span></button>}<button ref={launcherRef} type="button" className="secondary collaboration-launch" onClick={()=>setDrawerOpen(true)}>打开对话 <span aria-hidden="true">↗</span></button></div>
   {activeModal&&createPortal(<div className="interaction-modal-backdrop studio-overlay" onMouseDown={e=>{if(e.target===e.currentTarget)dismiss(activeModal)}}>
    <div ref={modalRef} className="interaction-modal" role="dialog" aria-modal="true" aria-labelledby="interaction-modal-title">
     <div className="interaction-modal-head">

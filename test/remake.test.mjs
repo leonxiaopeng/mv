@@ -1,3 +1,4 @@
+import {writePreviewVideo} from './fixtures/real-preview.mjs';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,mkdir,readFile,writeFile,rm,access} from 'node:fs/promises';
@@ -8,7 +9,7 @@ import {Workflow} from '../apps/server/src/workflow/machine.ts';
 import {IndexedArtifactAdapter} from '../apps/server/src/artifacts/collector.ts';
 import {validateArtifact,validatePlan,hash} from '../packages/shared/src/contracts.ts';
 import {buildReferenceSnapshot,injectReferenceBreakdown,referenceBreakdownNote,referenceAlignmentRows,validateReferenceShifts} from '../apps/server/src/breakdown/reference.ts';
-import {assertPreset,presetGuidanceNote} from '../apps/server/src/skills/presets.ts';
+import {assertPreset} from '../apps/server/src/skills/presets.ts';
 import {aspectFromSize} from '../packages/shared/src/assets.ts';
 
 // 真实的拆片成果（NMT-video-factory/chaipian/video-001）作为只读夹具；文件不在时跳过
@@ -38,7 +39,7 @@ async function setup(t,{referenceBreakdown,planScenes}={}){
  const skillRoot=path.join(root,'fixture-skill');await mkdir(skillRoot,{recursive:true});await writeFile(path.join(skillRoot,'SKILL.md'),'# fixture skill');
  // 预设 chaipian-remake 的能力门禁按预设声明的 Skill id 查找，因此夹具 Skill 也注册成 video-talkcraft。
  const skill={id:'video-talkcraft',check:async()=>{},prepareTask:async()=>'',validateOutput:validateArtifact,validatePlan,describe:async()=>({id:'video-talkcraft',name:'video-talkcraft',version:'fixture',root:skillRoot,capabilities:Object.fromEntries(['workflow','storyboard','motion_recipes','visual_design'].map(key=>[key,{available:true,sources:['SKILL.md'],detail:'fixture'}])),resources:[],phases:[],checkpoints:[]}),readDirs:async()=>[skillRoot],motionLibrary:async()=>[]};
- const renderer={check:async()=>{},render:async(cwd,a,output)=>writeFile(output,'test-only')};
+ const renderer={check:async()=>{},render:async(cwd,a,output,quality)=>writePreviewVideo(cwd,a,output,quality)};
  const w=new Workflow({store,root,uploadsRoot:path.join(root,'uploads'),agents:{replacement:agent},skills:{'video-talkcraft':skill},artifacts:{indexed:new IndexedArtifactAdapter()},editors:{'talkcraft-workbench':{id:'talkcraft-workbench',forSkills:['video-talkcraft']}},renderer});
  const config=Object.fromEntries(['plan','storyboard','production'].map(s=>[s,{agent:'replacement',skill:'video-talkcraft',artifact:'indexed'}]));
  const p=referenceBreakdown!==undefined?w.create({aspect:'16:9',title:'remake',brief:'复刻拆片',preset:'custom',config,referenceBreakdown}):null;
@@ -90,9 +91,6 @@ test('素材创作预设：平台内置、NMT 唯一渲染、两步审批链',t=
  assert.deepEqual(preset.requires,['workflow','visual_design','storyboard','asset_guidance']);
  assert.deepEqual(preset.flow,['plan','production']);
  assert.doesNotMatch(preset.guidance.join('；'),/Talkcraft 自带动效卡/);
- assert.match(presetGuidanceNote('chaipian-remake'),/【预设要求】.*不要中途停下来逐步确认/);
- assert.equal(presetGuidanceNote('custom'),'');
- assert.equal(presetGuidanceNote(null),'');
 });
 
 test('按参考原片尺寸推导默认画幅，歧义尺寸不猜',t=>{
@@ -212,14 +210,15 @@ test('拆片复刻：对齐表按方案镜头生成，带参考镜的做法、�
  assert.deepEqual(rows[1].referenceScenes,[]);
 });
 
-test('素材创作：无拆片也能进入方案审核，并注入声音资源分工',async t=>{
+test('素材创作：无拆片也能进入方案审核，并准备声音工具',async t=>{
  const {w,store,calls,config}=await setup(t);
  const p=w.create({title:'我的素材',brief:'从照片创作',preset:'chaipian-remake',config});
  w.start(p.id);await w.tick();await w.tick();
  const current=store.get(p.id);
  assert.equal(current.status,'PLAN_REVIEW',current.error);
  assert.equal(current.referenceBreakdown,null);
- assert.match(calls[0].prompt,/没有参考：直接以用户提供的素材/);
+ assert.match(calls[0].prompt,/没有参考材料/);
+ assert.match(calls[0].prompt,/creative-script\.json/);
  assert.match(calls[0].prompt,/sound-tools\.json/);
  assert.doesNotMatch(calls[0].prompt,/【拆片复刻 · 只读参考】/);
  const resources=JSON.parse(await readFile(path.join(calls[0].cwd,'skills_producer/context/sound-tools.json'),'utf8'));

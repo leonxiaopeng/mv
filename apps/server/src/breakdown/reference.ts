@@ -122,7 +122,7 @@ export function referenceBreakdownNote(reference: ReferenceBreakdownSnapshot | n
   const meta = reference.meta || ({} as ReferenceBreakdownMeta);
   const scenes = reference.scenes || [];
   const frame = meta.width && meta.height ? `原片 ${meta.width}×${meta.height}${meta.aspect ? `（约 ${meta.aspect}）` : ''}；` : '';
-  return `\n【拆片复刻 · 只读参考】用户选用了「${meta.title}」（${scenes.length} 镜）。${frame}拆片逐镜摘要与统计见 skills_producer/context/reference-breakdown/镜头表.json、镜头表.md、统计.md、总结.md。先以用户素材设计叙事，借鉴结构与节奏，可重排、合并、拆分、删减或新增镜头，不要求逐镜复刻；禁止在成片中使用原片的画面、文字和声音；新片文字依据用户素材和创作要求；已有口播时与实际口播匹配，未提供口播或音频时由 Skill 规划新配音、配乐或无口播方案，交用户审核。成片画面比例按项目设置（task.aspect），参考原片比例只作结构依据。方案 scenes[].referenceShift 登记参考镜头、relation（match/merge/split/insert/drop）及非 match 的原因。\n`;
+  return `\n【拆片复刻 · 只读参考】用户选用了「${meta.title}」（${scenes.length} 镜）。${frame}拆片逐镜摘要与统计见 skills_producer/context/reference-breakdown/镜头表.json、镜头表.md、统计.md、总结.md。参考材料仅用于研究，原片的画面、文字和声音不进入成片（禁止在成片中使用原片画面、文字和声音）；成片使用用户素材与创作要求，画面比例按项目设置（task.aspect），参考原片比例只作结构依据。已有口播时按实际口播匹配；未提供口播或音频时由 Skill 规划新配音、配乐或无口播方案。方案 scenes[].referenceShift 是平台对齐表消费的字段：登记参考镜头、relation（match/merge/split/insert/drop）及非 match 的原因。\n`;
 }
 
 export function hasReferenceBreakdown(reference: any): reference is ReferenceBreakdownSnapshot {

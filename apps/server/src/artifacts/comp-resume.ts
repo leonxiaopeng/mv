@@ -25,7 +25,7 @@ async function muxOnlyAudio(manifest:any,artifact:any){
 export async function compRenderKey(manifest:any,artifact:any,quality:string){
  const mux=await muxOnlyAudio(manifest,artifact);
  const files=(manifest.artifacts||[]).filter(file=>file.path!==mux&&path.basename(file.path)!=='.DS_Store');
- return hash({files:manifestDigest({artifacts:files}),comp:artifact.compPath,audio:artifact.compAudio||null,fps:artifact.fps,width:artifact.width,height:artifact.height,quality,renderer:await fileHash(artifact.compRenderer.script)});
+ return hash({version:2,files:manifestDigest({artifacts:files}),comp:artifact.compPath,audio:artifact.compAudio||null,fps:artifact.fps,width:artifact.width,height:artifact.height,quality,renderer:await fileHash(artifact.compRenderer.script)});
 }
 // onetake's render.py auto_workers() derives free memory from vm_stat's
 // free+inactive+speculative pages. On macOS with a running desktop/IDE that

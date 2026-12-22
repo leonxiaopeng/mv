@@ -9,7 +9,7 @@ const expand=(value:string)=>value.startsWith('~/')?path.join(os.homedir(),value
 const exists=async(file:string,mode=constants.R_OK)=>{try{await access(file,mode);return true}catch{return false}};
 
 /** Resource discovery is advisory. A broken optional tool never stops production. */
-export async function prepareSoundTools(cwd:string,registryFile=process.env.STUDIO_SOUND_TOOLS_REGISTRY||defaultRegistry){
+export async function prepareSoundTools(cwd:string,registryFile=process.env.STUDIO_SOUND_TOOLS_REGISTRY||defaultRegistry,libraryIndex:string|null=null){
  const warnings:string[]=[];let config:any={tools:[]};
  try{config=JSON.parse(await readFile(registryFile,'utf8'));if(config.schemaVersion!==1||!Array.isArray(config.tools))throw new Error('格式无效')}
  catch(error:any){warnings.push('音效注册表不可用，继续制作：'+error.message);config={tools:[]}}
@@ -27,22 +27,17 @@ export async function prepareSoundTools(cwd:string,registryFile=process.env.STUD
   }catch(error:any){warnings.push(`音效工具 ${tool?.id||'?'} 已降级：${error.message}`);return {id:tool?.id,available:false,validation:'not-run',error:error.message}}
  }));
  const dir=path.join(cwd,'skills_producer/context');await mkdir(dir,{recursive:true});
- let library:any={entries:[]};try{library=JSON.parse(await readFile(path.join(dir,'library-index.json'),'utf8'))}catch{}
- const entries=(library.entries||[]).filter((e:any)=>['sfx','audio','music'].includes(e.kind));
- await writeFile(path.join(dir,'sound-library.json'),JSON.stringify({schemaVersion:1,entries,searchTool:'asset-finder.mjs',note:'先检索共享库及已安装工具的音效目录，选中后复制/取得任务内文件；仅无合适候选时生成，记录查询、候选及不采用原因'},null,2));
  await writeFile(path.join(dir,'sound-tools.json'),JSON.stringify({
-  schemaVersion:1,tools,warnings,preferences:config.preferences||{},fallback:config.fallback||['reuse-local','omit-optional-sfx','report-unchecked'],
+  schemaVersion:1,tools,warnings,libraryIndex,preferences:config.preferences||{},fallback:config.fallback||['reuse-local','omit-optional-sfx','report-unchecked'],
   cueShape:{fps:30,events:[{id:'s01-door',sceneId:'s01',eventId:'contact',plannedFrame:30,description:'关门',file:'audio/door.wav',source:{kind:'library',id:'asset-id',url:'source',license:'license',parameters:{}}}]},
   actualShape:{events:[{id:'contact',sceneId:'s01',localFrame:25}]},
   outputs:['sound-plan.json','motion-events.json','audio/sound-review.json'],resolvedCues:'.runtime/sound/sfx-cues.json',
   rules:[
-   '脚本/分镜阶段可提前规划音效意图；真实画面完成后用实际事件时间修正，未确认事件不凭规划帧直接混音',
-   '先检索 sound-library.json、共享素材库与工具内置目录；只有无合适音效时生成，保留查询、候选及不采用原因',
-   '工具角色和优先级均来自注册表，可按项目修改，不将任何 Skill 名称写成流程必需条件',
-   '保留稳定音效 ID、sceneId、源文件/URL/许可、生成参数、触发帧与对齐方式；仅更新本次变更镜头的音效，其他事件及源文件保留',
-   '工具不可用时复用已有音效、换可用工具或省略可选音效继续制作；报告降级和未检查项，不得冒充检查通过',
-   '只写当前任务目录；工具安装目录只读，输出传绝对路径',
-   '交片检查同步、真实感与混音；检查不等于用户批准；禁止自动上传音频，外部审听服务另需用户授权'
+   '工具角色、偏好与降级策略来自本文件（可由用户修改配置）；工具是否可用以 available 为准，validation 仅为 not-run，不代表通过',
+   '平台按 sceneId 与事件帧解析声音事件并合成混音；sound-plan.json 中的事件记录 id、sceneId、source（文件/库/工具与许可）、参数与帧',
+   '未执行或无法执行的检查记为未检查，不作为通过；工具的降级与缺失如实记录',
+   '只写当前任务目录；工具安装目录只读，输出使用绝对路径',
+   '禁止自动上传音频；外部审听或上传需用户明确授权'
   ]
  },null,2));
  return tools.filter(tool=>tool.available).map(tool=>tool.root);

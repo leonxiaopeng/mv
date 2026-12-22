@@ -3,7 +3,6 @@ import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {NativeSkillAdapter,type NativeSkillSpec} from './native.ts';
 import {skillCandidateDirs} from '../runtime/paths.ts';
-import {skillTaskPrompt} from './task-prompt.ts';
 
 const required=['SKILL.md','lib/motion.js','lib/ui_kit.js','looks/looks.json','templates/comp.html','scripts/render.py','scripts/probe.py','scripts/stills.py','scripts/verify_promo.py','scripts/analyze_ref.py','scripts/music_map.py','scripts/sfx_palette.py','references/rhythm.md','references/reference-deconstruction.md','references/motion-library.md','references/composition.md'];
 
@@ -58,6 +57,4 @@ export class OnetakeAdapter extends NativeSkillAdapter{
     result.notes=notes;
     return result;
   }
-  async prepareTask(task:any){return skillTaskPrompt(task,await this.locate(),'comp')}
-  async prepareResumeTask(task:any){return skillTaskPrompt(task,await this.locate(),'comp',true)}
 }

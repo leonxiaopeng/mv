@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,mkdir,writeFile,rm,readFile} from 'node:fs/promises';
+import {mkdtemp,mkdir,writeFile,rm,readFile,stat,utimes} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {analyzeAsset,analyzeAssets,mergePlanInferences,missingAssetNotes} from '../apps/server/src/assets/analyzer.ts';
@@ -186,4 +186,16 @@ test('素材路径与文件类型工具函数',()=>{
  assert.equal(licenseNeedsReview('pending_review'),true);
  assert.equal(licenseNeedsReview('clear'),false);
  assert.equal(sanitizeName('a b/c.png'),'a-b-c.png');
+});
+
+import {assetManifestFor} from '../apps/server/src/assets/manifest.ts';
+test('创作素材清单使用真实内容指纹，保留已缓存分析且识别同大小恢复 mtime 的修改',async t=>{
+ const root=await temp(t),file=path.join(root,'notes.md');await writeFile(file,'abc');
+ const project={assets:[{name:'notes.md',relativePath:'notes.md',path:file}]};
+ const first=await assetManifestFor(project);assert.match(first.assets[0]._fingerprint,/^sha256:[a-f0-9]{64}$/);assert.equal(first.assets[0].metadata.textPreview,'abc');assert.equal(project.analysis,first);await assert.rejects(()=>stat(path.join(root,'skills_producer')));
+ first.assets[0].description='已认可说明';
+ const same=await assetManifestFor(project);assert.equal(same._fingerprint,first._fingerprint);assert.equal(same.assets[0].description,'已认可说明');
+ const info=await stat(file);await writeFile(file,'xyz');await utimes(file,info.atime,info.mtime);
+ const next=await assetManifestFor(project);assert.notEqual(next._fingerprint,first._fingerprint);assert.notEqual(next.assets[0]._fingerprint,first.assets[0]._fingerprint);assert.equal(next.assets[0].metadata.textPreview,'xyz');assert.equal(next.assets[0].description,'');
+ project.assets=[];const empty=await assetManifestFor(project);assert.equal(empty.assets.length,0);assert.notEqual(empty._fingerprint,next._fingerprint);
 });

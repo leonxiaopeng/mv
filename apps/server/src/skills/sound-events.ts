@@ -30,8 +30,12 @@ export async function prepareSoundEvents(cwd:string,artifact:any,{actual,changed
  const read=async(file:string,fallback:any)=>{try{return JSON.parse(await readFile(await safeFile(cwd,file),'utf8'))}catch{return fallback}};
  const plan=await read('sound-plan.json',null);
  const previous=await read('.runtime/sound/sfx-cues.json',await read('audio/sfx-cues.json',{events:[]}));
- const planned=plan?.events||artifact.scenes.flatMap((s:any)=>(s.soundEvents||[]).map((e:any)=>({...e,sceneId:s.id})));
- if(!planned.length)return {events:previous.events||[],warnings:[]};
+ const embedded=artifact.scenes.flatMap((s:any)=>(s.soundEvents||[]).map((e:any)=>({...e,sceneId:s.id})));
+ const legacy=!plan&&!embedded.length?await read('audio/sfx-cues.json',null):null;
+ const planned=Array.isArray(plan?.events)?plan.events:embedded.length?embedded:Array.isArray(legacy?.events)?legacy.events:[];
+ // An intentionally removed cue plan is not permission to replay derived
+ // runtime cues from an earlier render, including a replaced mix.
+ if(!planned.length){await mkdir(path.join(cwd,'.runtime/sound'),{recursive:true});await writeFile(path.join(cwd,'.runtime/sound/sfx-cues.json'),JSON.stringify({schemaVersion:1,fps:artifact.fps,events:[],warnings:[]},null,2));return {events:[],warnings:[]}}
  const motion=actual||((await read('motion-events.json',{events:[]})).events||[]);
  // 素材创作：cue 可引用共享音效资源（sfxId → audio/sfx-index.json），
  // 资源文件只在项目内保存一份。渲染前补齐 cue 的 file 与状态。
