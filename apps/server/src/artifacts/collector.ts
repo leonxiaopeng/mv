@@ -10,7 +10,17 @@ const excluded=new Set(['node_modules','.git','player','.studio-render','.studio
 const injected=new Set(['motion-registry.json','asset-manifest.json','keyframes','isolation.sb','agent-transcript.log','approved-plan.json','creative-plan.json','plan.json','approved-storyboard.json','creative-script.json','asset-finder.mjs','.asset-finder.json','found-assets.json','manifest.json','render-manifest.json','sound-tools.json','sound-library.json','library-index.json','check-material-draft.mjs','task.json','asset-finder.json','page-capture.mjs','sfx-source.py']);
 export const injectedContextFiles=injected;
 export async function fileHash(filename:string){const sum=createHash('sha256');for await(const chunk of createReadStream(filename))sum.update(chunk);return sum.digest('hex')}
-export async function safeFile(root:string,relative:string){assert(typeof relative==='string'&&relative.length&&!path.isAbsolute(relative),'产物路径必须为相对路径');const file=path.resolve(root,relative);assert(file.startsWith(path.resolve(root)+path.sep),'产物路径越界');const resolved=await realpath(file);assert(resolved.startsWith(await realpath(root)+path.sep),'产物符号链接越界');assert((await lstat(file)).isFile(),'产物必须是普通文件');return file}
+export async function safeFile(root:string,relative:string){
+ assert(typeof relative==='string'&&relative.length&&!path.isAbsolute(relative),'产物路径必须为相对路径');
+ const file=path.resolve(root,relative);
+ assert(file.startsWith(path.resolve(root)+path.sep),'产物路径越界');
+ const resolved=await realpath(file);
+ assert(resolved.startsWith(await realpath(root)+path.sep),'产物符号链接越界');
+ // A symlink whose target stays inside the workspace is legitimate: user
+ // material is linked into public/assets instead of being copied.
+ assert((await stat(file)).isFile(),'产物必须是普通文件');
+ return file;
+}
 
 const posix=(value:string)=>value.replace(/\\/g,'/');
 const privateDirs=new Set(['node_modules','codex-state','claude-state','review','__pycache__']);
@@ -56,6 +66,10 @@ async function listFiles(root:string,relative='',out:string[]=[],maxDepth=8,dept
    try{resolved=await realpath(path.join(root,child))}catch{throw new Error('产物中存在无效符号链接：'+child)}
    const canonicalRoot=await realpath(root);
    assert(resolved===canonicalRoot||resolved.startsWith(canonicalRoot+path.sep),'产物符号链接越界：'+child);
+   // A link to a file inside the workspace is an in-place material reference:
+   // collect the file's bytes like any other artifact. Directory links are
+   // scaffolds and are not artifacts.
+   if((await stat(resolved)).isFile())out.push(child);
    continue;
   }
   if(item.isDirectory())await listFiles(root,child,out,maxDepth,depth+1);

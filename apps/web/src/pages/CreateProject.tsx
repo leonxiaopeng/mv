@@ -1,6 +1,6 @@
-import React,{useEffect,useRef,useState} from 'react';
-import {api,uploadFolder,folderFiles,uploadReferenceVideo} from '../api/client';
-import {assetKind,aspectFromSize} from '../../../../packages/shared/src/assets';
+import React,{useEffect,useState} from 'react';
+import {api,uploadReferenceVideo} from '../api/client';
+import {aspectFromSize} from '../../../../packages/shared/src/assets';
 const kindNames={audio:'音频',video:'视频',image:'图片',subtitle:'字幕',code:'代码',document:'文稿 / 文档',other:'其他文件'};
 const aspectLabel=(value:string)=>value==='9:16'?'竖屏':value==='1:1'?'方形':value==='16:9'?'横屏':'';
 // Reference breakdown records created before videoInfo was captured only have
@@ -20,9 +20,11 @@ const defaults={aspect:'16:9'};
 // Presets are optional shortcuts. Skills, references, style and renderer are independent inputs.
 const mediaUrl=(id:string,file:string)=>`/breakdown-media/${id}/${file.split('/').map(encodeURIComponent).join('/')}`;
 export function CreateProject({capabilities,capabilitiesLoading=false,onCreate,onError,projects=[],referenceId,onReferenceConsumed}:{capabilities:any;capabilitiesLoading?:boolean;onCreate:(id:string)=>void;onError:(e:any)=>void;projects?:any[];referenceId?:string|null;onReferenceConsumed?:()=>void}){
- const [busy,setBusy]=useState(false),[files,setFiles]=useState<File[]>([]),[progress,setProgress]=useState('');
+ const [busy,setBusy]=useState(false),[progress,setProgress]=useState('');
  const [submitError,setSubmitError]=useState('');
- const [uploadProgress,setUploadProgress]=useState<{done:number;total:number}|null>(null);
+ // Picked on this computer by the local controller: the folder itself is the
+ // project workspace, so nothing is uploaded or copied.
+ const [sourceDir,setSourceDir]=useState<string>(''),[scan,setScan]=useState<any>(null),[picking,setPicking]=useState(false);
  const [preset,setPreset]=useState('custom'),[title,setTitle]=useState(DEFAULT_TITLE),[brief,setBrief]=useState(DEFAULT_BRIEF);
  const [aspect,setAspect]=useState(defaults.aspect);
  const [agent,setAgent]=useState('');
@@ -45,7 +47,6 @@ export function CreateProject({capabilities,capabilitiesLoading=false,onCreate,o
  const [referenceVideoFile,setReferenceVideoFile]=useState<File|null>(null);
  const [referenceSubtitleFile,setReferenceSubtitleFile]=useState<File|null>(null);
  const [referenceVideoRecord,setReferenceVideoRecord]=useState<any>(null);
- const picker=useRef<HTMLInputElement>(null);
  const loadReferences=async()=>{
   setReferencesLoading(true);setReferenceError('');
   try{
@@ -59,7 +60,6 @@ export function CreateProject({capabilities,capabilitiesLoading=false,onCreate,o
  };
  useEffect(()=>{void loadReferences();api('/api/library/cases').then(data=>setCases(Array.isArray(data.cases)?data.cases:[])).catch(()=>{})},[]);
 
- useEffect(()=>{const input=picker.current;if(!input)return;input.webkitdirectory=true;input.multiple=true;input.setAttribute('directory','')},[]);
  const agents=(capabilities.adapters||[]).filter((c:any)=>c.kind==='agent');
  const availableAgents=agents.filter((item:any)=>item.ok);
  const chosenAgent=availableAgents.find((item:any)=>item.id===agent)||availableAgents[0];
@@ -96,8 +96,9 @@ export function CreateProject({capabilities,capabilitiesLoading=false,onCreate,o
  const styleMatched=(styleLibrary.styles||[]).filter((item:any)=>(!styleCategory||item.category===styleCategory)&&[item.name,item.nameCn,item.id,item.category,item.categoryEn,item.line,item.lineCn,(item.uses||[]).join(' ')].join(' ').toLowerCase().includes(styleQuery.trim().toLowerCase()));
  const visibleStyles=styleMatched.slice(0,styleLimit);
  const selectedStyleLibraryInfo=styleLibrary.libraries.find((library:any)=>library.id===selectedStyle?.library)||null;
- const selected=folderFiles(files),folder=selected[0]?.webkitRelativePath.split('/')[0]||'';
- const counts=selected.reduce((result,file)=>{const kind=assetKind(file.name);result[kind]=(result[kind]||0)+1;return result},{} as Record<string,number>);
+ const folder=scan?.name||'';
+ const counts:Record<string,number>=scan?Object.fromEntries(Object.entries(scan.byKind||{}).map(([kind,files]:any)=>[kind,(files as any[]).length])):{};
+ const fileNames:string[]=scan?Object.values(scan.byKind||{}).flat() as string[]:[];
  const defaultRemakeTitle=selectedReference&&!referenceVideoFile?`${selectedReference.title} · 素材创作`:'';
  const projectTitle=title.trim()||defaultRemakeTitle;
  const effectiveBrief=brief.trim()||((remakeMode||referenceVideoFile||selectedReference)?`以我的素材和口播为创作依据${referenceVideoFile?'，参考视频只借鉴做法与节奏':selectedReference?`，参考拆片「${selectedReference.title}」只借鉴结构与节奏`:''}，生成可审核的创作方案与可预览作品。` :'');
@@ -111,10 +112,15 @@ export function CreateProject({capabilities,capabilitiesLoading=false,onCreate,o
  const ready=readiness.every(item=>item.done);
  const nextStep=readiness.find(item=>!item.done);
  const showError=(error:any)=>{const message=typeof error==='string'?error:String(error?.message||error);setSubmitError(message);onError(error)};
- const choose=(event:React.ChangeEvent<HTMLInputElement>)=>{const picked=Array.from(event.target.files||[]);event.target.value='';if(!picked.length)return;setSubmitError('');onError('');
-  if(!picked.some(file=>file.webkitRelativePath)){setFiles([]);showError(Error('浏览器按单个文件返回了素材，没有读取整个文件夹。请使用 Chrome、Edge 或 Safari 重新选择素材文件夹。'));return}
-  if(!folderFiles(picked).length){setFiles(picked);showError(Error('该文件夹里没有可用素材（隐藏文件和依赖目录会被忽略）'));return}
-  setFiles(picked)};
+ const chooseFolder=async()=>{
+  setSubmitError('');onError('');setPicking(true);
+  try{
+   const result=await api('/api/folders/pick',{});
+   if(result?.cancelled)return;
+   setSourceDir(result.path);setScan(result.scan);
+   if(!result.scan?.files)showError(Error('所选文件夹里没有可用素材（隐藏文件和依赖目录会被忽略）；仍可继续，产物会写在该文件夹。'));
+  }catch(e){showError(e)}finally{setPicking(false)}
+ };
  const submit=async event=>{
   event.preventDefault();
   if(busy)return;
@@ -124,7 +130,6 @@ export function CreateProject({capabilities,capabilitiesLoading=false,onCreate,o
   setBusy(true);
   try{
    const data=new FormData(event.currentTarget);
-   const assets=await uploadFolder(files,(done,total,name)=>{setUploadProgress({done,total});setProgress(`正在导入 ${done} / ${total}${name?' · '+name:''}`)});
    // A same-name project is never silently overwritten: the user either reuses
    // it or the name is versioned.
    let finalTitle=projectTitle;
@@ -140,10 +145,10 @@ export function CreateProject({capabilities,capabilitiesLoading=false,onCreate,o
    if(referenceVideoFile){setBusy(true);setProgress('正在上传参考视频…');referenceVideoRecord=await uploadReferenceVideo(referenceVideoFile,referenceSubtitleFile,null);setReferenceVideoRecord(referenceVideoRecord)}
    if(renderTarget)template={...template,renderTarget};
    const uploadedRef=referenceVideoRecord;
-   const project=await api('/api/projects',{title:finalTitle,brief:effectiveBrief,assets,sourceFolder:assets[0]?.relativePath.split('/')[0]||folder||undefined,config,preset:activePreset,aspect,creationMode:creationMode||undefined,template,...(uploadedRef?{referenceVideoId:uploadedRef.id}:{}),referenceBreakdownId:!referenceVideoFile?selectedReference?.id:undefined,creativeReferences:{caseIds,preferences:[...new Set([...preferences,...extraPreference.split(/\n/).map(value=>value.trim()).filter(Boolean)])]}});
+   const project=await api('/api/projects',{title:finalTitle,brief:effectiveBrief,...(sourceDir?{sourceDir}:{}),config,preset:activePreset,aspect,creationMode:creationMode||undefined,template,...(uploadedRef?{referenceVideoId:uploadedRef.id}:{}),referenceBreakdownId:!referenceVideoFile?selectedReference?.id:undefined,creativeReferences:{caseIds,preferences:[...new Set([...preferences,...extraPreference.split(/\n/).map(value=>value.trim()).filter(Boolean)])]}});
    await api(`/api/projects/${project.id}/start`,{});
    onCreate(project.id);
-  }catch(e){showError(e)}finally{setBusy(false);setProgress('');setUploadProgress(null)}
+  }catch(e){showError(e)}finally{setBusy(false);setProgress('')}
  };
  return <div className="create-workspace">
   <div className="create-heading"><div><h2>创建视频项目</h2><p>从一个想法开始。定义内容、挑选制作方式，再交给 AI 一起创作。</p></div><span className="create-draft"><i/>创作准备</span></div>
@@ -243,10 +248,10 @@ export function CreateProject({capabilities,capabilitiesLoading=false,onCreate,o
    </>}
   </div>
   <details className="create-section"><summary>已认可的创作案例与偏好（可选）</summary><p className="muted">仅将当前明确选择的案例与偏好交给创作执行器，历史项目的全部记录不会自动注入。</p>{cases.map(item=><div key={item.id}><label><input type="checkbox" checked={caseIds.includes(item.id)} disabled={!item.available&&!caseIds.includes(item.id)} onChange={e=>{if(e.target.checked)setCaseIds(ids=>[...ids,item.id]);else {setCaseIds(ids=>ids.filter(id=>id!==item.id));setPreferences(values=>values.filter(value=>!(item.preferences||[]).includes(value)))}}}/> {item.title}{!item.available?"（"+(item.warning||"来源已不可用")+"）":""}</label>{caseIds.includes(item.id)&&(item.preferences||[]).map((value:string)=><label key={value}><input type="checkbox" checked={preferences.includes(value)} onChange={e=>setPreferences(values=>e.target.checked?[...new Set([...values,value])]:values.filter(item=>item!==value))}/>{value}</label>)}</div>)}{!cases.length&&<p className="muted">尚无已认可案例，可在素材库中保存。</p>}<label className="create-field">本项目的明确偏好<textarea rows={2} value={extraPreference} onChange={e=>setExtraPreference(e.target.value)} placeholder="可按行填写；不自动应用到其他项目"/></label></details>
-  <section className="create-section folder-picker" id="create-assets"><div className="create-section-head"><h3>{remakeMode?'我的素材':'素材文件夹'}</h3><span>{selected.length?`${selected.length} 个文件`:'导入素材'}</span></div><p className="muted">{remakeMode?'选择你的素材文件夹，可包含文稿、口播音频、字幕、图片、视频或项目资料。需要补充的音轨及其他素材由 Skill 在方案阶段确认。请勿放入参考原片。':'选择一个包含视频、图片、音频和文稿的文件夹，自动分析素材并保留子目录。'}</p>
-   <input ref={picker} type="file" hidden {...({webkitdirectory:'',directory:''} as any)} disabled={busy} onChange={choose}/>
-   <button type="button" className="create-folder-control" disabled={busy} onClick={()=>picker.current?.click()}><span className="create-folder-icon" aria-hidden="true"/><span><strong>{folder?folder:'选择素材文件夹'}</strong><small>{folder?`${selected.length} 个文件 · ${Object.entries(counts).map(([kind,count])=>`${kindNames[kind]||kind} ${count}`).join(' · ')}`:'浏览本地文件夹，自动识别素材类型'}</small></span><span className="create-folder-link">{folder?'更换':'浏览'} ↗</span></button>
-   {folder&&<><button type="button" className="secondary" disabled={busy} onClick={()=>setFiles([])}>移除素材文件夹</button>{files.length>selected.length&&<small>已忽略隐藏文件和依赖目录。</small>}<details className="create-files-list"><summary>查看文件（{selected.length}）</summary><pre>{selected.map(file=>file.webkitRelativePath).join('\n')}</pre></details></>}
+  <section className="create-section folder-picker" id="create-assets"><div className="create-section-head"><h3>{remakeMode?'我的素材与工作目录':'素材与工作目录'}</h3><span>{scan?.files?`${scan.files} 个文件`:'选择文件夹'}</span></div><p className="muted">{remakeMode?'选择你的素材文件夹，可包含文稿、口播音频、字幕、图片、视频或项目资料。需要补充的音轨及其他素材由 Skill 在方案阶段确认。请勿放入参考原片。':'选择一个包含视频、图片、音频和文稿的文件夹，自动分析素材并保留子目录。'}</p>
+   <p className="muted">该文件夹会直接作为项目工作目录：素材原地读取不复制，方案、脚本、关键帧、预览、成片和补充素材都产出在这里。运行状态和审批记录仍由工作台单独保存。</p>
+   <button type="button" className="create-folder-control" disabled={busy||picking} onClick={chooseFolder}><span className="create-folder-icon" aria-hidden="true"/><span><strong>{sourceDir||'选择素材文件夹'}</strong><small>{picking?'等待选择…':scan?.files?`${scan.files} 个文件 · ${Object.entries(counts).map(([kind,count])=>`${kindNames[kind]||kind} ${count}`).join(' · ')}`:'用系统对话框选择本机文件夹'}</small></span><span className="create-folder-link">{sourceDir?'更换':'浏览'} ↗</span></button>
+   {sourceDir&&<><button type="button" className="secondary" disabled={busy} onClick={()=>{setSourceDir('');setScan(null)}}>移除工作目录</button>{fileNames.length>0&&<details className="create-files-list"><summary>查看文件（{fileNames.length}）</summary><pre>{fileNames.join('\n')}</pre></details>}</>}
   </section>
   <details className="create-section create-agent" id="create-agent"><summary><span>执行器与模型</span><small>{chosenAgent?.id||'尚无可用 Agent'} · {defaultModelLabel||'CLI 默认模型'}</small></summary><fieldset disabled={busy} aria-label="执行器（可选覆盖）">
    <label>Agent<select name="agent" value={chosenAgent?.id||''} onChange={e=>setAgent(e.target.value)}>{agents.map((item:any)=><option disabled={!item.ok} key={item.id} value={item.id}>{item.id}</option>)}</select></label>
@@ -259,7 +264,6 @@ export function CreateProject({capabilities,capabilitiesLoading=false,onCreate,o
   <div className="create-inspector">
    <section className="create-preview" aria-label="画面比例预览"><div className="create-preview-fog" aria-hidden="true"/><div className="create-preview-frame" data-aspect={aspect}><div className="preview-orbit" aria-hidden="true"/><div className="preview-orbit orbit-two" aria-hidden="true"/><div className="preview-frame-title"><small>{current?.title||'制作预览'}</small><strong>{projectTitle||'你的新作品'}</strong></div><span className="preview-corner" aria-hidden="true"/></div><div className="create-preview-caption"><span>画幅预览</span><strong>{aspect}</strong></div></section>
    <section className="create-summary"><div className="create-summary-head"><h3>创作准备</h3><span>{readiness.filter(item=>item.done).length} / {readiness.length}</span></div><div className="create-check-progress" aria-hidden="true">{readiness.map(item=><i key={item.id} data-done={item.done}/>)}</div><div className="create-checklist">{readiness.map(item=><button type="button" key={item.id} className="create-check" onClick={()=>{const target=document.getElementById(item.id);if(target instanceof HTMLDetailsElement)target.open=true;target?.scrollIntoView({block:'start',behavior:window.matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'})}}><span className={item.done?'check-done':'check-pending'}>{item.done?'✓':'·'}</span><span>{item.label}</span><span aria-hidden="true">›</span></button>)}</div>
-   {uploadProgress&&uploadProgress.total>0&&<div className="upload-progress"><div className="progress-bar"><div className="progress-bar-fill" style={{width:`${Math.round(uploadProgress.done/uploadProgress.total*100)}%`}}/></div><span className="muted">已导入 {uploadProgress.done} / {uploadProgress.total} 个文件</span></div>}
    {progress&&<p role="status" className="status-line">{progress}</p>}
    {submitError&&<p className="error" role="alert">{submitError}</p>}
    <button className="primary-create studio-start" disabled={busy||!ready}>{busy?<><span className="studio-spinner"/>正在导入…</>:<>进入讨论<span aria-hidden="true">→</span></>}</button>

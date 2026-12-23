@@ -31,7 +31,8 @@ import {AssetProviderRegistry} from './assets/providers/registry.ts';
 import {LocalAssetProvider,ManualAssetProvider} from './assets/providers/local.ts';
 import {OpenverseAssetProvider,WebAssetProvider,WebpageCaptureProvider} from './assets/providers/web.ts';
 import {UploadAssetProvider} from './assets/providers/upload.ts';
-import {projectUploadDir} from './assets/location.ts';
+import {projectUploadDir,projectMaterialRoots,projectAssetLocation} from './assets/location.ts';
+import {pickFolder,scanFolder,assertUsableWorkspace} from './assets/folder.ts';
 import {readBody as body,receiveToFile} from './http/request.ts';
 import {startPreviewServer,previewPlayerUrl} from './artifacts/preview-server.ts';
 
@@ -103,6 +104,19 @@ const server=http.createServer(async(req,res)=>{try{
  if(parts[0]==='api'&&parts[1]==='motions'&&parts[2]&&req.method==='GET'){const skill=skills[parts[2]];if(!skill?.motionLibrary)throw new Error('该 Skill 没有可浏览的动效库');if(parts.length===3){json(res,200,await skill.motionLibrary());return}if(parts.length===5&&parts[4]==='doc'&&skill.motionDoc){json(res,200,await skill.motionDoc(parts[3]));return}if(parts.length===4&&parts[3]==='_modes'&&skill.runtime){json(res,200,{modes:(await skill.runtime()).modes||[]});return}if(parts[3]==='_lib'&&skill.motionAsset){const mediaInfo=await skill.motionAsset(parts.slice(4));await sendFile(res,mediaInfo.file,{'Content-Type':mediaInfo.mime,'Cache-Control':'private, max-age=3600'});return}if(parts.length===5&&parts[4]==='thumb'&&skill.motionThumb){const mediaInfo=await skill.motionThumb(parts[3]);await sendFile(res,mediaInfo.file,{'Content-Type':mediaInfo.mime,'Cache-Control':'private, max-age=3600'});return}if(parts.length===5&&parts[4]==='preview'){const mediaInfo=await skill.motionPreview(parts[3]);const body=await readFile(mediaInfo.file);if(mediaInfo.mime.startsWith('text/html')){// Demo pages resolve ../_lib relative to their own directory; serving them as
   // a self-contained data document keeps the library iframe workable.
   res.writeHead(200,{'Content-Type':mediaInfo.mime,'Cache-Control':'private, max-age=3600'});res.end(body.toString('utf8').replace(/href="\.\.\/_lib\/([^"]+)"/g,(_,file)=>`href="/api/motions/${encodeURIComponent(parts[2])}/_lib/${file}"`));return}res.writeHead(200,{'Content-Type':mediaInfo.mime,'Cache-Control':'private, max-age=3600'});res.end(body);return}}
+ // Folder selection: the browser never sees a local path, so the controller
+ // asks macOS for the folder and scans it. Nothing is uploaded or copied.
+ if(url.pathname==='/api/folders/pick'&&req.method==='POST'){
+  const picked=await pickFolder();
+  if(!('path' in picked)){json(res,200,{cancelled:true});return}
+  const folder=assertUsableWorkspace(picked.path);
+  json(res,200,{cancelled:false,path:folder,scan:await scanFolder(folder)});return;
+ }
+ if(url.pathname==='/api/folders/scan'&&req.method==='POST'){
+  const input=JSON.parse((await body(req)).toString()||'{}');
+  const folder=assertUsableWorkspace(String(input.path||''));
+  json(res,200,await scanFolder(folder));return;
+ }
  if(url.pathname==='/api/assets'&&req.method==='POST'){
   const relativePath=assetPath(decodeURIComponent(String(req.headers['x-relative-path']||req.headers['x-filename']||'asset'))),name=path.basename(relativePath);
   const file=path.join(uploadsRoot,relativePath);
@@ -132,7 +146,7 @@ const server=http.createServer(async(req,res)=>{try{
  if(url.pathname==='/api/projects'){
   if(req.method==='GET'){json(res,200,store.list().map((project:any)=>({id:project.id,title:project.title,status:project.status,preset:project.preset,assets:project.assets,sourceFolder:project.sourceFolder,referenceBreakdown:project.referenceBreakdown?.meta?{id:project.referenceBreakdown.meta.id,title:project.referenceBreakdown.meta.title,sceneCount:project.referenceBreakdown.scenes?.length||0}:null,createdAt:project.createdAt,updatedAt:project.updatedAt})));return}
   const input=JSON.parse((await body(req)).toString());
-  await createProjectInput({input,uploadsRoot,presets,skills,breakdown});
+  await createProjectInput({input,uploadsRoot,presets,skills,breakdown,store});
   json(res,201,workflow.create(input));return;
  }
  if(await projectMaterialSfxRoutes({req,res,url,parts,store,workflow,library,json,body,base}))return;
@@ -146,8 +160,8 @@ const server=http.createServer(async(req,res)=>{try{
   if(!allowed.has(ext))throw new Error(message);
   return mimeForFile(file);
  };
- if(parts[0]==='project-input'&&parts.length===3&&req.method==='GET'){const project=store.get(parts[1]),index=Number(parts[2]),asset=Number.isInteger(index)?project.assets[index]:null;if(!asset)throw new Error('素材不存在');const rootUploads=await realpath(uploadsRoot),file=await realpath(asset.path);if(!file.startsWith(rootUploads+path.sep))throw new Error('素材路径无效');const ext=path.extname(file).toLowerCase();previewMime(file,new Set(['.png','.jpg','.jpeg','.webp','.gif','.svg','.mp4','.webm','.mp3','.wav','.m4a']),'素材不支持预览');if(ext==='.mp4'||ext==='.webm'){await media(req,res,file);return}await sendFile(res,file,{'Content-Type':mimeForFile(file),'Cache-Control':'private, max-age=3600'});return}
- if(parts[0]==='asset-input'&&parts.length===3&&req.method==='GET'){const project=store.get(parts[1]);const requested=new URL(req.url,origin).searchParams.get('path')||'';const asset=(project.assetManifest?.assets||[]).find((item:any)=>item.relativePath===requested);if(!asset?.path)throw new Error('素材不存在');const rootUploads=await realpath(uploadsRoot),file=await realpath(asset.path);if(!file.startsWith(rootUploads+path.sep))throw new Error('素材路径无效');const ext=path.extname(file).toLowerCase();previewMime(file,new Set(['.png','.jpg','.jpeg','.webp','.gif','.svg','.mp4','.webm']),'该素材不支持预览');if(ext==='.mp4'||ext==='.webm'){await media(req,res,file);return}await sendFile(res,file,{'Content-Type':mimeForFile(file),'Cache-Control':'private, max-age=3600'});return}
+ if(parts[0]==='project-input'&&parts.length===3&&req.method==='GET'){const project=store.get(parts[1]),index=Number(parts[2]),asset=Number.isInteger(index)?project.assets[index]:null;if(!asset)throw new Error('素材不存在');const roots=(await Promise.all(projectMaterialRoots(project,uploadsRoot).map(async root=>realpath(root).catch(()=>root)))),file=await realpath(asset.path);if(!roots.some(root=>file.startsWith(root+path.sep)))throw new Error('素材路径无效');const ext=path.extname(file).toLowerCase();previewMime(file,new Set(['.png','.jpg','.jpeg','.webp','.gif','.svg','.mp4','.webm','.mp3','.wav','.m4a']),'素材不支持预览');if(ext==='.mp4'||ext==='.webm'){await media(req,res,file);return}await sendFile(res,file,{'Content-Type':mimeForFile(file),'Cache-Control':'private, max-age=3600'});return}
+ if(parts[0]==='asset-input'&&parts.length===3&&req.method==='GET'){const project=store.get(parts[1]);const requested=new URL(req.url,origin).searchParams.get('path')||'';const asset=(project.assetManifest?.assets||[]).find((item:any)=>item.relativePath===requested);if(!asset?.path)throw new Error('素材不存在');const roots=(await Promise.all(projectMaterialRoots(project,uploadsRoot).map(async root=>realpath(root).catch(()=>root)))),file=await realpath(asset.path);if(!roots.some(root=>file.startsWith(root+path.sep)))throw new Error('素材路径无效');const ext=path.extname(file).toLowerCase();previewMime(file,new Set(['.png','.jpg','.jpeg','.webp','.gif','.svg','.mp4','.webm']),'该素材不支持预览');if(ext==='.mp4'||ext==='.webm'){await media(req,res,file);return}await sendFile(res,file,{'Content-Type':mimeForFile(file),'Cache-Control':'private, max-age=3600'});return}
  if(parts[0]==='artifact-media'&&parts.length>=4&&req.method==='GET'){const project=store.get(parts[1]);const revision=findRevision(project,parts[2]);const relative=parts.slice(3).join('/');if(!revision?.artifactManifest?.artifacts.some((item:any)=>item.path===relative))throw new Error('产物不存在');const ext=path.extname(relative).toLowerCase();previewMime(relative,new Set(['.png','.jpg','.jpeg','.webp','.gif','.svg','.mp4','.webm']),'该产物不支持预览');const file=await safeFile(revision.cwd,relative);if(ext==='.mp4'||ext==='.webm'){await media(req,res,file);return}await sendFile(res,file,{'Content-Type':mimeForFile(file),'Cache-Control':'private, max-age=3600'});return}
  if(parts[0]==='design-keyframe'&&parts.length===5&&req.method==='GET'){
   const project=store.get(parts[1]);
@@ -185,7 +199,9 @@ const server=http.createServer(async(req,res)=>{try{
     const fromProject=(project.styleReferences||[]).find((item:any)=>item.relativePath===option.referenceImage?.relativePath);
     if(fromProject)return fromProject;
     const relative=option.referenceImage?.relativePath;
-    return relative?{...option.referenceImage,path:path.join(uploadsRoot,relative)}:option.referenceImage;
+    if(!relative)return option.referenceImage;
+    const location=projectAssetLocation({project,uploadsRoot,relativePath:relative});
+    return {...option.referenceImage,path:location.path};
    })():null;
    svg=await renderStylePreviewFrame({cwd:revision.cwd,plan:revision.plan,project,assetManifest:project.assetManifest,style:option,referenceImage:reference});
    await mkdir(cacheDir,{recursive:true});await writeFile(cacheFile,svg);

@@ -42,7 +42,9 @@ async function walk(dir:string,out:string[]=[]){
  */
 export async function ingestFoundAssets({project,cwd,projectDir,uploadsRoot,onLog=()=>{}}:{project:any;cwd:string;projectDir:string;uploadsRoot:string;onLog?:(text:string)=>void}){
  const assetsRoot=path.resolve(cwd,'public','assets');
- const prefix=String(project.sourceFolder||'').replace(/\\/g,'/').replace(/^\/+|\/+$/g,'');
+ // External workspaces keep material at public/assets/<relative> with no
+ // folder prefix; legacy uploads mirror the selected folder.
+ const prefix=project?.workspace?.external?'':String(project.sourceFolder||'').replace(/\\/g,'/').replace(/^\/+|\/+$/g,'');
  const roots=[...new Set([prefix?path.join(assetsRoot,...prefix.split('/'),'found'):path.join(assetsRoot,'found'),path.join(assetsRoot,'found')].map(item=>path.resolve(item)))];
  const files:any[]=[];for(const root of roots)await walk(root,files);
  if(!files.length)return [];

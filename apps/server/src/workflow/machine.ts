@@ -1,6 +1,7 @@
 import path from 'node:path';
 import {hash} from '../../../../packages/shared/src/contracts.ts';
 import {projectDirectoryName} from '../artifacts/workspace.ts';
+import {platformRuntimeDir,registerRuntimeRoot} from './runtime-registry.ts';
 import {runJob} from './job-runner.ts';
 import {watchLiveWorkbench,runWorkbenchApply} from './workbench-apply.ts';
 import {runReviewRepair} from './review-repair.ts';
@@ -27,6 +28,13 @@ export class Workflow {
  // are written there; plans, scripts, previews and Agent scratch files never
  // pollute the upload directory.
  projectDirFor(project:any){
+  // A user-picked folder is the workspace itself; produced files live beside
+  // the material there. Legacy projects keep projects/<name>.
+  if(project?.workspace?.external&&project.workspace.path){
+   const workspace=String(project.workspace.path);
+   registerRuntimeRoot(workspace,project.runtimeDir||platformRuntimeDir(project.id,this.root));
+   return workspace;
+  }
   return path.join(this.root,projectDirectoryName(project));
  }
  // Older projects were stored under projects/<projectId>. Move that directory
@@ -83,6 +91,13 @@ export class Workflow {
  async ingestStagePlan(project:any,cwd:string,projectDir:string,skill:any,onLog=(_text:string)=>{}){return ingestStagePlan(this, project, cwd, projectDir, skill, onLog)}
  async syncWorkspace(projectDir:string,project:any,_onLog=(_text:string)=>{}){
   const folder=path.basename(projectDir),updatedAt=new Date().toISOString();
+  if(project?.workspace?.external&&project.workspace.path){
+   // The user's folder stays the workspace; a relative path into projects/
+   // does not apply to it.
+   project.workspace={folder,path:String(project.workspace.path),external:true,updatedAt};
+   this.store.save(project);
+   return {folder,root:projectDir,relativePath:null,updatedAt};
+  }
   const relativePath=path.relative(path.dirname(this.root),projectDir).replace(/\\/g,'/');
   project.workspace={folder,path:projectDir,relativePath,updatedAt};
   this.store.save(project);

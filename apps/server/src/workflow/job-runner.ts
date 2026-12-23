@@ -1,8 +1,9 @@
-import {mkdir} from 'node:fs/promises';
+import {mkdir,writeFile} from 'node:fs/promises';
 import path from 'node:path';
 import {contextPath} from './context.ts';
 import {reviewAgentLabel} from './agent-view.ts';
 import {cleanupJobTempDirs} from './cleanup.ts';
+import {assetDrift} from './asset-integrity.ts';
 import {runPreviewRefreshStage,runWorkbenchPreviewStage,runAnalysisStage,runEditorPreviewStage,runExportStage} from './stage-handlers.ts';
 import {runCreativeStage} from './creative-stage.ts';
 
@@ -34,6 +35,9 @@ export async function runJob(ctx:any){
    await mkdir(cwd,{recursive:true});
    for(const dir of ['previews','output',path.join('.studio')])await mkdir(path.join(projectDir,dir),{recursive:true});
   await mkdir(contextPath(projectDir,'keyframes'),{recursive:true});
+   // Ownership marker: removing a project from a user-chosen folder may only
+   // touch platform-owned subdirectories that belong to this project.
+   if(project?.workspace?.external)await writeFile(path.join(metaDir,'workspace.json'),JSON.stringify({projectId:project.id,external:true,createdAt:new Date().toISOString()},null,2)).catch(()=>{});
    if(job.cancelRequested||ctx.abort.signal.aborted)throw new Error('用户取消');
    if(job.expectedPlanHash&&project.revisions?.plan?.hash!==job.expectedPlanHash)throw new Error('任务授权的方案版本已变化');
    if(job.expectedWorkHash&&project.revisions?.production?.hash!==job.expectedWorkHash)throw new Error('任务授权的成片版本已变化');
@@ -42,7 +46,14 @@ export async function runJob(ctx:any){
    if(job.stage==='analysis'){await runAnalysisStage(ctx,project,job,projectDir,onLog);return;}
    if(job.stage==='editor-preview'){await runEditorPreviewStage(ctx,project,job,projectDir,onLog);return;}
    if(job.stage==='export'){await runExportStage(ctx,project,job,projectDir,cwd,onLog);return;}
-   if(await runCreativeStage(ctx,project,job,projectDir,cwd,metaDir,onLog)){if(ctx.abort.signal.aborted||job.cancelRequested)throw new Error('用户取消');ctx.store.save(project);job.status='completed';}
+   if(await runCreativeStage(ctx,project,job,projectDir,cwd,metaDir,onLog)){
+    if(ctx.abort.signal.aborted||job.cancelRequested)throw new Error('用户取消');
+    // A user-chosen workspace links material in place; verify the originals
+    // still hold the bytes creation recorded.
+    const drifted=project?.workspace?.external?await assetDrift(project,onLog):[];
+    if(drifted.length)job.assetDrift=drifted;
+    ctx.store.save(project);job.status='completed';
+   }
   }catch(e:any){
    // Keep the Agent session for any failure so retry resumes instead of
    // re-reading all Skill rules from scratch.

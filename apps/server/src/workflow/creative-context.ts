@@ -88,7 +88,7 @@ export async function prepareCreativeContext({ctx,project,job,cwd,onLog=()=>{}}:
  // Read-only helper scripts are referenced in place rather than copied unless
  // a Skill expects project-relative paths; we keep tiny copies for compatibility.
  for(const file of [assetFinderPath,pageCapturePath])try{await writeChanged(contextPath(cwd,path.basename(file)),await readFile(file))}catch{}
- await writeChanged(contextPath(cwd,'asset-finder.json'),JSON.stringify({prefix:project.sourceFolder||''},null,2)).catch(()=>{});
+ await writeChanged(contextPath(cwd,'asset-finder.json'),JSON.stringify({prefix:project.workspace?.external?'':project.sourceFolder||''},null,2)).catch(()=>{});
  const skillManifest:any[]=[];let hasSfxSource=false;
  for(const id of skillIds){
   const adapter=ctx.skills[id],manifest=typeof adapter.describe==='function'?await adapter.describe():null;
@@ -137,6 +137,7 @@ export async function writeTaskContext({ctx,project,job,cwd,prepared,extra={},in
   styleReferences:(project.styleReferences||[]).map((reference:any)=>({name:reference.name,path:'public/assets/'+reference.relativePath})),
   template:project.template||null,renderTarget:config.renderTarget||project.template?.renderTarget||null,
   sourceFolder:project.sourceFolder||null,
+  workspaceFolder:project.workspace?.external?project.workspace.path:null,
   referenceSource:project.referenceSource||null,
   referencePolicy:hasReferenceBreakdown(project.referenceBreakdown)?referenceBreakdownNote(project.referenceBreakdown):project.referenceSource?materialReferenceNote(project):'没有参考材料',
   styleGuidance:styleLibraryNote(project.template?.style?{...project.template.style,..._stylePromptMeta(project.template.style,prepared.styleContext)}:null),

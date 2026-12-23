@@ -4,9 +4,9 @@ import {assertKeyframesUnchanged} from '../artifacts/keyframes.ts';
 import {currentCheckpoint} from './interaction.ts';
 const creativeStages=['plan','keyframes','storyboard','production'];
 import {randomUUID} from 'node:crypto';
-import {mkdir,cp,rm,rename,stat} from 'node:fs/promises';
+import {mkdir,cp,rm,rename,stat,lstat,symlink,readFile,readdir,realpath} from 'node:fs/promises';
 import path from 'node:path';
-import {existsSync,realpathSync,statSync} from 'node:fs';
+import {existsSync,realpathSync,statSync,mkdirSync,writeFileSync} from 'node:fs';
 import {relativeAssetPath} from '../../../../packages/shared/src/assets.ts';
 import {assert,hash,aspectRatio,normalizeAgentEffort} from '../../../../packages/shared/src/contracts.ts';
 import {setState,statusForStage} from './transitions.ts';
@@ -16,6 +16,7 @@ import {hasReferenceBreakdown} from '../breakdown/reference.ts';
 import {referenceStyleFromImage} from '../artifacts/style-options.ts';
 import {invalidateApprovals,checkpointIdFor} from './domain.ts';
 import {validateUploadedMaterials} from './materials.ts';
+import {projectMaterialRoots} from '../assets/location.ts';
 import {flowFor,flowForNewProject,nextStage} from './flow.ts';
 import {interactionAnswerLabels} from './agent-view.ts';
 import {isAllowedDownloadUrl} from '../assets/providers/shared.ts';
@@ -23,6 +24,7 @@ import {isCompRenderInterruption} from '../artifacts/comp-resume.ts';
 import {previewDigestOf,sourceDigestOf,revisionHashV2} from './revision-hash.ts';
 import {previewMatchesManifest} from '../artifacts/live-preview.ts';
 import {runtimeRoot} from './context.ts';
+import {platformRuntimeDir,registerRuntimeRoot,unregisterRuntimeRoot} from './runtime-registry.ts';
 import {effectiveCreationConfig} from './creative-context.ts';
 
 // Project operations: creation, queueing, approvals, revisions, invalidation,
@@ -31,6 +33,14 @@ import {effectiveCreationConfig} from './creative-context.ts';
 
 export async function migrateProjectDirectories(ctx:any){
   for(const project of ctx.store.list()){
+   // A user-picked folder is already the workspace. Re-bind its runtime
+   // directory after a restart instead of moving anything inside the folder.
+   if(project?.workspace?.external&&project.workspace.path){
+    const runtimeDir=project.runtimeDir||platformRuntimeDir(project.id,ctx.root);
+    if(!project.runtimeDir){project.runtimeDir=runtimeDir;ctx.store.save(project)}
+    registerRuntimeRoot(String(project.workspace.path),runtimeDir);
+    continue;
+   }
    const target=ctx.projectDirFor(project);
    const legacy=path.join(ctx.root,project.id);
    if(path.resolve(target)!==path.resolve(legacy)&&existsSync(legacy)&&!existsSync(target)){
@@ -60,11 +70,27 @@ export async function migrateProjectDirectories(ctx:any){
 export async function prepareAgentAssets(_ctx:any, project:any,cwd:string){
   const assetsDir=path.join(cwd,'public','assets');
   await mkdir(assetsDir,{recursive:true});
+  // A user-picked workspace already holds the material; expose it to the Agent
+  // and renderers through relative symlinks instead of copying bytes. Every
+  // link stays inside the workspace, so the sandbox and artifact checks accept
+  // it. Legacy uploads keep the copy for projects whose workspace differs.
+  const external=Boolean(project?.workspace?.external&&project.workspace.path);
   for(const asset of [...(project?.assets||[]),...(project?.styleReferences||[])]){
    if(!asset?.path)continue;
    const target=path.join(assetsDir,...relativeAssetPath(asset).split('/'));
    const source=path.resolve(asset.path);
    if(path.resolve(target)===source)continue;
+   if(external){
+    const existing=await lstat(target).catch(()=>null);
+    if(existing?.isSymbolicLink()){
+     const current=await realpath(target).catch(()=>null);
+     if(current===await realpath(source).catch(()=>null))continue;
+    }
+    await rm(target,{recursive:true,force:true});
+    await mkdir(path.dirname(target),{recursive:true});
+    await symlink(path.relative(path.dirname(target),source),target);
+    continue;
+   }
    try{const [a,b]=await Promise.all([stat(source),stat(target)]);if(a.isFile()&&b.isFile()&&a.size===b.size&&a.mtimeMs===b.mtimeMs)continue}catch{}
    await rm(target,{recursive:true,force:true});
    await mkdir(path.dirname(target),{recursive:true});
@@ -105,8 +131,11 @@ export function submitDraftFeedback(ctx:any, id:string, input:any={}){
 export function create(ctx:any, input){
   assert(typeof input.title==='string'&&input.title.trim(),'请填写项目名称');
   assert(typeof input.brief==='string'&&input.brief.trim(),'请填写制作要求');
+  // A folder picked on the user's own disk is the project workspace: material
+  // and every produced file live there, so no per-project folder is reserved.
+  const externalWorkspace=Boolean(input.workspace?.external&&input.workspace?.path);
   let workspaceFolder='';
-  if(input.sourceFolder){
+  if(input.sourceFolder&&!externalWorkspace){
    const folder=relativeAssetPath({relativePath:input.sourceFolder});assert(!folder.includes('/'),'上传目录名必须是单个文件夹');
    for(const asset of input.assets||[]){
     const relative=relativeAssetPath(asset);
@@ -179,8 +208,8 @@ export function create(ctx:any, input){
    const relativePath=relativeAssetPath(reference);
    assert(typeof reference.name==='string'&&path.basename(reference.name)===reference.name&&typeof reference.path==='string','参考图片格式错误');
    assert(/\.(png|jpe?g|webp|gif|svg)$/i.test(reference.name),'参考图片只支持图片文件');
-   assert(realpathSync(reference.path).startsWith(realpathSync(ctx.uploadsRoot)+path.sep)&&statSync(reference.path).isFile(),'参考图片必须通过工作台上传');
-   return {name:reference.name,relativePath,path:reference.path,origin:'style_reference',addedAt:new Date().toISOString()};
+   assert(projectMaterialRoots({workspace:input.workspace},ctx.uploadsRoot).some(root=>realpathSync(reference.path).startsWith(realpathSync(root)+path.sep))&&statSync(reference.path).isFile(),'参考图片必须通过工作台上传');
+   return {name:reference.name,relativePath,path:reference.path,origin:'style_reference',addedAt:new Date().toISOString(),...(reference.sha256?{sha256:String(reference.sha256)}:{})};
   });
   let template:any=null;
   if(input.template?.styleLibrary&&input.template?.style){
@@ -213,8 +242,19 @@ export function create(ctx:any, input){
    if(!template.card&&!template.theme&&!template.skillNotice)template=null;
   }
   if(config.creation.renderTarget){assert(['nmt','native','comp','timeline'].includes(config.creation.renderTarget),'未知渲染目标');template={...(template||{}),renderTarget:config.creation.renderTarget}}
+  const id=randomUUID();
+  const external=externalWorkspace?{folder:String(input.workspace.folder||path.basename(String(input.workspace.path))),path:String(input.workspace.path),external:true,updatedAt:new Date().toISOString()}:null;
+  if(external){
+   registerRuntimeRoot(external.path,platformRuntimeDir(id,ctx.root));
+   // Claim the user's folder for this project immediately so a second project
+   // cannot select the same directory before the first one starts.
+   try{
+    mkdirSync(path.join(external.path,'.studio'),{recursive:true});
+    writeFileSync(path.join(external.path,'.studio','workspace.json'),JSON.stringify({projectId:id,external:true,createdAt:new Date().toISOString()},null,2));
+   }catch{}
+  }
   return ctx.store.save({
-   id:randomUUID(),title:input.title,brief:input.brief,
+   id,title:input.title,brief:input.brief,
    aspect,preset:presetId,flow,
    // The Skill's creative mode (e.g. Shotcraft: template / free / guided). The
    // platform maps its review gates onto the chosen mode; unsupported modes are
@@ -227,7 +267,12 @@ export function create(ctx:any, input){
    template,
    assets:(input.assets||[]).map(asset=>({...asset,origin:'user_initial'})),
    styleReferences,
-   sourceFolder:input.sourceFolder||null,workspaceFolder:workspaceFolder||null,config,
+   sourceFolder:input.sourceFolder||null,workspaceFolder:workspaceFolder||null,
+   // The user's own folder is the workspace: records the project's produced
+   // files share with the material instead of a per-project folder under
+   // projects/. Runtime state stays in data/runtime/<projectId>.
+   ...(external?{workspace:external,runtimeDir:platformRuntimeDir(id,ctx.root)}:{}),
+   config,
    script:null,scriptUpdatedAt:null,
    status:'CREATED',revisions:{},approvals:[],feedback:[],assetNeeds:[],checkpoints:{},
    createdAt:new Date().toISOString(),
@@ -250,6 +295,12 @@ export function updateCreationSettings(ctx:any,id:string,input:any={}){
   const project=ctx.store.get(id);
   assert(!ctx.store.jobs(id).some((job:any)=>['queued','running'].includes(job.status)),'已有任务正在执行，请等待完成后再修改执行设置');
   const creation={...(project.config?.creation||{})};
+  if('agent' in input){
+   const agent=typeof input.agent==='string'?input.agent.trim():'';
+   assert(agent&&ctx.agents?.[agent],'未知执行器：'+(agent||'（空）'));
+   if(agent!==effectiveCreationConfig(project).agent&&!('model' in input))creation.model=null;
+   creation.agent=agent;
+  }
   if('effort' in input)creation.effort=normalizeAgentEffort(input.effort);
   if('model' in input){
    const model=typeof input.model==='string'?input.model.trim().slice(0,200):'';
@@ -362,7 +413,7 @@ export function revise(ctx:any, id,stage,feedback,details:any={}){
    const known=new Set<string>((project.assets||[]).map(relativeAssetPath));
    // Material validation is kept separate from revision semantics so upload
    // rules can evolve without making the state machine larger.
-   validateUploadedMaterials(assets,ctx.uploadsRoot,known);
+   validateUploadedMaterials(assets,projectMaterialRoots(project,ctx.uploadsRoot),known);
    // Changing what must appear on screen or adding material changes the
    // storyboard, not just the final render: never let a production-stage
    // revision silently bypass a fresh storyboard approval.
@@ -594,14 +645,34 @@ export async function remove(ctx:any, id:string){
   if(editor?.close)await editor.close(id);
   ctx.liveWorkbenches?.delete(id);
   ctx.store.delete(id);
-  // Delete only the project's generated workspace under projects/<id>. The
-  // user's uploaded/source folder under data/uploads is never removed.
-  const directory=path.resolve(ctx.projectDirFor(project)),root=path.resolve(ctx.root);
-  assert(directory.startsWith(root+path.sep),'项目目录越界');
-  await rm(directory,{recursive:true,force:true});
   // Runtime state lives outside the workspace; remove it with the project.
-  const runtime=path.resolve(runtimeRoot(directory));
-  await rm(runtime,{recursive:true,force:true}).catch(()=>{});
+  const external=Boolean(project?.workspace?.external&&project.workspace.path);
+  const directory=path.resolve(ctx.projectDirFor(project));
+  if(external){
+   // The user's folder is theirs: remove only the platform-owned subdirectories
+   // this project produced, confirmed by the ownership marker written at start.
+   const marker=path.join(directory,'.studio','workspace.json');
+   const owner=JSON.parse(await readFile(marker,'utf8').catch(()=> 'null'));
+   if(owner?.projectId===id){
+    for(const name of ['previews','output','.studio','.studio-tmp','.studio-home','.studio-cache','.studio-render'])await rm(path.join(directory,name),{recursive:true,force:true});
+    const publicDir=path.join(directory,'public');
+    const assetsDir=path.join(publicDir,'assets');
+    // The public/assets tree holds only links the platform created; user files
+    // are never placed under public/. Remove the platform-owned public/ when
+    // the project created it.
+    const publicEntries=await readdir(publicDir,{withFileTypes:true}).catch(()=>null);
+    if(publicEntries&&publicEntries.every((entry:any)=>entry.name==='assets'||entry.isSymbolicLink()))await rm(publicDir,{recursive:true,force:true});
+   }
+  }else{
+   // Delete only the project's generated workspace under projects/<id>. The
+   // user's uploaded/source folder under data/uploads is never removed.
+   const root=path.resolve(ctx.root);
+   assert(directory.startsWith(root+path.sep),'项目目录越界');
+   await rm(directory,{recursive:true,force:true});
+  }
+  const runtime=path.resolve(project.runtimeDir||runtimeRoot(directory));
+  if(external||project.runtimeDir)await rm(runtime,{recursive:true,force:true}).catch(()=>{});
+  unregisterRuntimeRoot(directory);
   return {ok:true,id};
 }
 
@@ -613,7 +684,7 @@ export async function addStyleReference(ctx:any, id:string,image:any){
   assert(image&&typeof image.name==='string'&&path.basename(image.name)===image.name&&typeof image.path==='string'&&typeof image.relativePath==='string','参考图片格式错误');
   assert(/\.(png|jpe?g|webp|gif)$/i.test(image.name),'参考图片只支持 png、jpg、webp、gif 图片文件');
   const relativePath=relativeAssetPath(image);
-  assert(realpathSync(image.path).startsWith(realpathSync(ctx.uploadsRoot)+path.sep)&&statSync(image.path).isFile(),'参考图片必须通过工作台上传');
+  assert(projectMaterialRoots(project,ctx.uploadsRoot).some(root=>realpathSync(image.path).startsWith(realpathSync(root)+path.sep))&&statSync(image.path).isFile(),'参考图片必须通过工作台上传');
   project.styleReferences||=[];
   if(!project.styleReferences.some((reference:any)=>reference.relativePath===relativePath))project.styleReferences.push({name:image.name,relativePath,path:image.path,origin:'style_reference',addedAt:new Date().toISOString()});
   const option=await referenceStyleFromImage({name:image.name,relativePath,path:image.path});

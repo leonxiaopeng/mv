@@ -56,7 +56,7 @@ const publicProject=(project:any,{jobs=[],uploadsRoot=null,liveWorkbench=null,sk
  // folder itself so users can see where confirmed material is stored.
  const manifest=project.assetManifest?{...project.assetManifest,assets:project.assetManifest.assets.map(({path:_path,...asset}:any)=>asset)}:null;
  const script=project.script||project.revisions?.plan?.plan?.script||null;
- const uploadDir=project.sourceFolder&&uploadsRoot?path.join(String(uploadsRoot),...String(project.sourceFolder).split('/')):null;
+ const uploadDir=project.workspace?.external&&project.workspace?.path?String(project.workspace.path):(project.sourceFolder&&uploadsRoot?path.join(String(uploadsRoot),...String(project.sourceFolder).split('/')):null);
  const revisions=Object.fromEntries(Object.entries(project.revisions||{}).map(([stage,revision]:any)=>[stage,trimRevision(revision)]));
  const revisionHistory=(project.revisionHistory||[]).map((entry:any)=>({...entry,revision:trimRevision(entry.revision)}));
  const live=publicLivePreview(project.id,jobs);

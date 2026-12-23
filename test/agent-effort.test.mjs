@@ -131,12 +131,30 @@ test('切换思考程度后重试不沿用旧会话',async t=>{
  assert.equal(calls[1].sessionId,undefined);
 });
 
-test('创建页和项目页都提供思考程度选择，项目页通过 creation/settings 保存',async()=>{
+test('执行器与思考程度可在项目内修改，切换执行器时清除旧模型且拒绝未知执行器',async t=>{
+ const {w,store}=await workflowFixture(t);
+ const p=w.create({title:'switch-agent',brief:'测试',assets:[],preset:'custom',config:{creation:{agent:'fake',artifact:'indexed',skillIds:[],model:'old-model'}}});
+ w.agents.other={id:'other',check:async()=>{},execute:async()=>({})};
+ const switched=w.updateCreationSettings(p.id,{agent:'other'});
+ assert.equal(switched.creation.agent,'other');
+ assert.equal(switched.creation.model,null);
+ assert.equal(effectiveCreationConfig(store.get(p.id)).agent,'other');
+ assert.throws(()=>w.updateCreationSettings(p.id,{agent:'missing'}),/未知执行器/);
+ const same=w.updateCreationSettings(p.id,{model:'m2'});
+ assert.equal(same.creation.model,'m2');
+ assert.equal(w.updateCreationSettings(p.id,{agent:'other'}).creation.model,'m2');
+});
+
+test('创建页提供执行器与思考程度，项目页在对话输入框里修改并通过 creation/settings 保存',async()=>{
  const {readFile}=await import('node:fs/promises');
  const create=await readFile(new URL('../apps/web/src/pages/CreateProject.tsx',import.meta.url),'utf8');
  assert.match(create,/name="effort"/);
  assert.match(create,/effort:effortValue\|\|null/);
  const review=await readFile(new URL('../apps/web/src/pages/ProjectReview.tsx',import.meta.url),'utf8');
  assert.match(review,/creation\/settings/);
- assert.match(review,/思考程度/);
+ assert.match(review,/agents=\{/);
+ const composer=await readFile(new URL('../apps/web/src/components/conversation/Composer.tsx',import.meta.url),'utf8');
+ assert.match(composer,/执行器/);
+ assert.match(composer,/思考强度/);
+ assert.match(composer,/模型/);
 });

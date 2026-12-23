@@ -1,18 +1,52 @@
 import path from 'node:path';
-import {access} from 'node:fs/promises';
+import {access,realpath,readFile} from 'node:fs/promises';
 import {relativeAssetPath} from '../../../../packages/shared/src/assets.ts';
 import {hash} from '../../../../packages/shared/src/contracts.ts';
 import {buildReferenceSnapshot} from '../breakdown/reference.ts';
 import {findStyle,styleSnapshot} from '../styles/library.ts';
 import {skillModes} from '../skills/modes.ts';
 import {normalizeAgentEffort} from '../../../../packages/shared/src/contracts.ts';
+import {assertUsableWorkspace,scanFolder,assetKindOf} from '../assets/folder.ts';
+import {isExternalWorkspace} from '../assets/location.ts';
 
-// POST /api/projects: validates the create-form payload on the server. Material
-// must have arrived through the workbench upload route, reference breakdowns
-// are frozen from a server-side record (never trusted from the client), and
-// external style libraries are snapshotted from the local library.
+// POST /api/projects: validates the create-form payload on the server. A project
+// created from a folder picked on the user's own disk uses that folder as its
+// workspace: the server scans it and records material in place (nothing is
+// uploaded or copied). Legacy projects may still pass assets that arrived
+// through the workbench upload route. Reference breakdowns are frozen from a
+// server-side record (never trusted from the client), and external style
+// libraries are snapshotted from the local library.
 
-export async function createProjectInput({input,uploadsRoot,presets,skills,breakdown}:{input:any;uploadsRoot:string;presets:Record<string,any>;skills:Record<string,any>;breakdown:any}){
+export async function createProjectInput({input,uploadsRoot,presets,skills,breakdown,store=null}:{input:any;uploadsRoot:string;presets:Record<string,any>;skills:Record<string,any>;breakdown:any;store?:any}){
+ const {fileHash}=await import('../artifacts/collector.ts');
+ const sourceDir=input.sourceDir?String(input.sourceDir).trim():'';
+ if(sourceDir){
+  if((input.assets||[]).length)throw new Error('使用本地工作目录时不需要上传素材');
+  await access(assertUsableWorkspace(sourceDir));
+  const scan=await scanFolder(sourceDir);
+  const folder=scan.path;
+  if(store)for(const project of store.list()){
+   if(project.deleted)continue;
+   if(!isExternalWorkspace(project))continue;
+   const existing=await realpath(String(project.workspace.path)).catch(()=>path.resolve(String(project.workspace.path)));
+   if(existing===folder)throw new Error('该文件夹已经是另一个项目的工作目录：'+folder);
+  }
+  // A folder that already carries another project's ownership marker is not
+  // free, even if the controller database no longer knows that project.
+  const marker=await readFile(path.join(folder,'.studio','workspace.json'),'utf8').catch(()=>null);
+  if(marker){const owner=JSON.parse(marker);if(owner?.projectId&&owner.external)throw new Error('该文件夹已有工作台项目记录，请选择其他文件夹或先在工作台删除原项目：'+folder)}
+  input.sourceFolder=scan.name;
+  const list=Object.entries(scan.byKind).flatMap(([,files])=>files).sort() as string[];
+  input.assets=await Promise.all(list.map(async relative=>{
+   const name=path.basename(relative);
+   const file=path.join(folder,...relative.split('/'));
+   // Record the content digest so a later job can prove the material was not
+   // rewritten through the workspace link.
+   const sha256=await fileHash(file).catch(()=>null);
+   return {name,relativePath:relative,path:file,kind:assetKindOf(relative),sourceFolder:scan.name,...(sha256?{sha256}:{})};
+  }));
+  input.workspace={folder:scan.name,path:folder,external:true};
+ }
  const assertFile=(item:any,message:string)=>{
   if(typeof item?.name!=='string'||path.basename(item.name)!==item.name||typeof item?.path!=='string'||!item.path.startsWith(uploadsRoot+path.sep))throw new Error(message);
  };
@@ -21,13 +55,16 @@ export async function createProjectInput({input,uploadsRoot,presets,skills,break
   const relativePath=relativeAssetPath(asset);
   if(seen.has(relativePath))throw new Error('重复素材路径：'+relativePath);
   seen.add(relativePath);
-  assertFile(asset,'素材必须通过工作台上传');
+  if(!sourceDir)assertFile(asset,'素材必须通过工作台上传');
   await access(asset.path);
  }
  for(const reference of input.references||[]){
   relativeAssetPath(reference);
-  assertFile(reference,'参考图片必须通过工作台上传');
+  if(!sourceDir)assertFile(reference,'参考图片必须通过工作台上传');
+  else if(typeof reference?.path!=='string'||!(reference.path.startsWith(path.resolve(String(input.workspace?.path||''))+path.sep)||reference.path.startsWith(uploadsRoot+path.sep)))throw new Error('参考图片必须来自项目工作目录或工作台上传');
   await access(reference.path);
+  const sha256=await fileHash(reference.path).catch(()=>null);
+  if(sha256)reference.sha256=sha256;
  }
  if(input.referenceBreakdownId&&input.referenceVideoId)throw new Error('参考视频与已有拆片只能选择一个');
  if(input.referenceBreakdownId){

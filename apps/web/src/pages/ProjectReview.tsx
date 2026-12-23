@@ -116,9 +116,6 @@ export function ProjectReview({project:p,action,onDelete,capabilities}:{project:
  const generating=['ANALYZING','PLANNING','PRODUCTION','REVISION_REQUIRED'].includes(p.status);
  const showProduction=planApproved||Boolean(p.revisions?.keyframes||p.revisions?.storyboard&&(p.checkpoints?.storyboard||p.checkpoints?.delivery)||p.revisions?.production);
  const [workbench,setWorkbench]=useState<any>(null),[workbenchBusy,setWorkbenchBusy]=useState(false),[workbenchSyncing,setWorkbenchSyncing]=useState(false),[workbenchError,setWorkbenchError]=useState('');
- const [effortDraft,setEffortDraft]=useState(p.creation?.effort||'');
- const effortBusy=(p.jobs||[]).some((job:any)=>['queued','running'].includes(job.status));
- useEffect(()=>{setEffortDraft(p.creation?.effort||'')},[p.creation?.effort]);
  const workbenchRevision=p.revisions?.production||p.revisions?.storyboard;
  const workbenchSkill=p.config?.production?.skill||p.config?.storyboard?.skill||p.config?.plan?.skill||'';
  useEffect(()=>{
@@ -173,25 +170,25 @@ export function ProjectReview({project:p,action,onDelete,capabilities}:{project:
   {p.error&&<div className="error">{p.error}</div>}
   {workbenchError&&<div className="error" role="alert">{workbenchError}</div>}
   <div className="project-controls">
-  <details className="panel project-agent-settings"><summary>执行设置（执行器 {p.creation?.agent||'—'} · 模型 {p.creation?.model||'CLI 默认'} · 思考程度 {p.creation?.effort||'CLI 默认'}）</summary>
-   <label>思考程度 <select aria-label="思考程度" value={effortDraft} disabled={effortBusy} onChange={e=>setEffortDraft(e.target.value)}><option value="">跟随 CLI 默认</option>{['low','medium','high','xhigh','max'].map(value=><option key={value} value={value}>{value}</option>)}</select></label>
-   <button className="secondary" disabled={effortBusy||effortDraft===(p.creation?.effort||'')} onClick={()=>void action('creation/settings',{effort:effortDraft||null})}>保存执行设置</button>
-   <p className="muted">修改只影响后续新任务；正在运行或排队的任务需等待结束后再改。low 更快，high 更适合复杂创作。</p>
-  </details>
   <details className="project-task-details"><summary>任务状态与用量</summary><ProjectProgress project={p}/></details>
   </div>
 
-  <div className="conversation-toolbar">{scriptFirst&&<nav className="creation-nodes" aria-label="创作节点">{[['脚本讨论',p.checkpoints?.plan],['画面确认',p.checkpoints?.keyframes],['制作与审片',p.checkpoints?.delivery]].map(([label,checkpoint]:any)=><span key={label} className={checkpoint?.status==='approved'?'approved':''}>{label}{checkpoint?.status==='approved'?' ✓':''}</span>)}</nav>}<button type="button" className="secondary" aria-expanded={workOpen} aria-controls="current-work" onClick={()=>setWorkOpen(open=>!open)}>{workOpen?'收起作品':'查看脚本与作品'}</button></div>
-  <div className="creation-workspace" data-work-open={workOpen}>
-  <div className="creation-conversation"><AgentConversation project={p} onCancel={()=>action('cancel')}/></div>
-  {workOpen&&<aside className="creation-work" id="current-work">
-  <div className="work-panel-heading"><h3>当前作品</h3><button type="button" className="secondary" onClick={()=>setWorkOpen(false)}>返回对话</button></div>
+  <div className="conversation-toolbar">
+   <div className="conversation-tabs" role="tablist" aria-label="项目视图">
+    <button type="button" role="tab" aria-selected={!workOpen} className={!workOpen?'active':''} onClick={()=>setWorkOpen(false)}>创作对话</button>
+    <button type="button" role="tab" aria-selected={workOpen} className={workOpen?'active':''} onClick={()=>setWorkOpen(true)}>脚本与作品</button>
+   </div>
+   {scriptFirst&&<nav className="creation-nodes" aria-label="创作节点">{[['脚本讨论',p.checkpoints?.plan],['画面确认',p.checkpoints?.keyframes],['制作与审片',p.checkpoints?.delivery]].map(([label,checkpoint]:any)=><span key={label} className={checkpoint?.status==='approved'?'approved':''}>{label}{checkpoint?.status==='approved'?' ✓':''}</span>)}</nav>}
+  </div>
+  {!workOpen
+   ? <div className="creation-conversation"><AgentConversation project={p} onCancel={()=>action('cancel')} onSettings={data=>action('creation/settings',data)} agents={(capabilities?.adapters||[]).filter((adapter:any)=>adapter.kind==='agent'&&adapter.ok)}/></div>
+   : <aside className="creation-work" id="current-work">
   {p.livePreview?.contentHash&&!p.revisions?.production&&<LivePreviewPanel project={p} live={p.livePreview} inline={true}/>}
   {showProduction&&<ProductionReview p={p} action={action}/>}
   {planApproved&&(p.script||p.revisions?.plan?.plan?.script)&&<CreativeScript projectId={p.id} script={p.script||p.revisions?.plan?.plan?.script||null} title={scriptFirst?"导演脚本":"创作脚本"} hint="若 Skill 产出脚本或逐段文档，会显示在这里；有段落时可对单段提出修改，或在创作对话中告诉 Agent。"/>}
   {(!planApproved||planPending||p.status==='PLANNING'||p.status==='ANALYZING'||p.status==='CREATED')&&<CreativeAnalysis project={p} action={action} capabilities={capabilities}/>}
   {scriptFirst&&p.scriptHistory?.length>0&&<details className="panel"><summary>脚本历史版本（{p.scriptHistory.length}）</summary>{p.scriptHistory.map((entry:any,index:number)=><details key={index}><summary>版本 {index+1} · {entry.updatedAt||'初始稿'}</summary><CreativeScript script={entry.script} title={'导演脚本 · 版本 '+(index+1)}/></details>)}</details>}
-  </aside>}</div>
+  </aside>}
   <details className="panel project-media-collapsed"><summary>项目与素材（{p.assets?.length||0} 个用户素材）</summary><p className="muted">{p.brief}</p>{p.workspace?.path&&<p className="workspace-path muted">{p.workspace.path}</p>}<Assets project={p}/></details>
   <details className="panel"><summary>素材清单与分析结果</summary><pre>{JSON.stringify(p.assetManifest||p.analysis,null,2)}</pre></details>
  </>;

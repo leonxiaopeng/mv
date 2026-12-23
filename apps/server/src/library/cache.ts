@@ -9,6 +9,7 @@ import {bestCopyOf,fontFamilyOf,refreshBestCopy} from './copy.ts';
 import {probeMedia} from '../assets/analyzer.ts';
 import {run} from '../agents/process.ts';
 import type {LibrarySource} from '../../../../packages/shared/src/types.ts';
+import {projectUploadDir} from '../assets/location.ts';
 
 // The shared material cache. Everything a project discovers while creating —
 // logos/icons fetched from the web, screenshots, CC images and audio, fonts,
@@ -193,7 +194,8 @@ export async function ingestProjectIntoLibraries({library,project,projectDir,upl
  if(!library)return {added:0,deduplicated:0};
  let added=0,deduplicated=0;
  const folder=String(project.sourceFolder||project.id);
- for(const dir of [path.join(uploadsRoot,...folder.split('/'),'found'),path.join(projectDir,'assets'),path.join(projectDir,'audio'),path.join(projectDir,'remotion','public','sfx'),path.join(projectDir,'remotion','public','fonts'),path.join(projectDir,'public','fonts'),path.join(projectDir,'public','sfx'),path.join(projectDir,'public','audio'),path.join(projectDir,'public','music')]){
+ const materialDir=projectUploadDir(project,uploadsRoot);
+ for(const dir of [path.join(materialDir,'found'),path.join(projectDir,'assets'),path.join(projectDir,'audio'),path.join(projectDir,'remotion','public','sfx'),path.join(projectDir,'remotion','public','fonts'),path.join(projectDir,'public','fonts'),path.join(projectDir,'public','sfx'),path.join(projectDir,'public','audio'),path.join(projectDir,'public','music')]){
   if(!existsSync(dir))continue;
   try{
    const result=await library.ingestDirectory({dir,allowedRoot:dir,origin:'upload',projectId:project.id,projectTitle:project.title,store:'library',tags:['项目素材'],maxFiles:400});
@@ -362,11 +364,11 @@ export async function absorbStageIntoLibrary({library,project,cwd,projectDir,upl
   // The user's upload folder is no longer reachable from a task workspace on
   // its own: found/ assets and the project's fonts/audio are collected from
   // the upload root first (their relative paths keep the upload-folder prefix).
-  const uploadFolder=path.join(uploadsRoot,...String(project.sourceFolder||project.id).split('/'));
+  const uploadFolder=projectUploadDir(project,uploadsRoot);
   for(const sub of ['found','fonts','audio','music','sfx','images','style']){
    const dir=path.join(uploadFolder,...sub.split('/'));
    if(!existsSync(dir))continue;
-   const result=await library.ingestDirectory({dir,allowedRoot:uploadsRoot,origin:'upload',projectId:project.id,projectTitle:project.title,store:'library',tags:['项目素材'],maxFiles:200});
+   const result=await library.ingestDirectory({dir,allowedRoot:uploadFolder,origin:'upload',projectId:project.id,projectTitle:project.title,store:'library',tags:['项目素材'],maxFiles:200});
    summary.added+=result.added.length;summary.deduplicated+=result.deduplicated.length;
    for(const asset of [...result.added,...result.deduplicated])if(asset.kind==='font')summary.fonts++;
   }
@@ -374,7 +376,7 @@ export async function absorbStageIntoLibrary({library,project,cwd,projectDir,upl
   for(const sub of ['images/fonts','style/fonts']){
    const dir=path.join(uploadFolder,...sub.split('/'));
    if(!existsSync(dir))continue;
-   const result=await library.ingestDirectory({dir,allowedRoot:uploadsRoot,origin:'upload',projectId:project.id,projectTitle:project.title,store:'library',tags:['项目素材'],maxFiles:100});
+   const result=await library.ingestDirectory({dir,allowedRoot:uploadFolder,origin:'upload',projectId:project.id,projectTitle:project.title,store:'library',tags:['项目素材'],maxFiles:100});
    summary.added+=result.added.length;summary.deduplicated+=result.deduplicated.length;
    for(const asset of [...result.added,...result.deduplicated])if(asset.kind==='font')summary.fonts++;
   }
@@ -413,7 +415,7 @@ async function ingestFoundIntoLibraries({library,project,cwd,projectDir,uploadsR
  for(const record of records){
   try{
    const result=await library.ingestFile({
-    file:record.path,allowedRoot:uploadsRoot,kind:record.type==='audio'?'audio':record.type==='video'?'video':record.type==='font'?'font':record.type==='image'?'image':'document',
+    file:record.path,allowedRoot:projectUploadDir(project,uploadsRoot),kind:record.type==='audio'?'audio':record.type==='video'?'video':record.type==='font'?'font':record.type==='image'?'image':'document',
     title:record.metadata?.title||path.basename(record.relativePath),
     description:record.metadata?.query?`检索词：${record.metadata.query}`:'',
     tags:['检索素材',record.source?.provider||'web',...(record.metadata?.query?[String(record.metadata.query).slice(0,24)]:[])],
