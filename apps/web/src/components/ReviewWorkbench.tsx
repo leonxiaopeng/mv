@@ -460,7 +460,7 @@ export function ReviewWorkbench({project,revision,stage,stageLabel,action,histor
    {viewingOld?<span className="nmt-viewing-old">正在查看历史版本</span>:null}
    {onApprove?<button className="nmt-release" disabled={!canApprove||lockedNow||busy} onClick={onApprove}>{approveLabel}</button>:null}
   </div>
-  {warnings.length>0&&<div className="nmt-warnings"><strong>审核提示（{warnings.length}）</strong><ul>{warnings.map((warning:string,index:number)=><li key={index}>{warning}</li>)}</ul></div>}
+  {warnings.length>0&&<div className="nmt-warnings"><strong>审核提示（{warnings.length}）</strong><div className="qa-warnings"><ul>{warnings.slice(0,2).map((warning:string,index:number)=><li key={index}>{warning}</li>)}</ul>{warnings.length>2&&<details className="qa-warning-more"><summary>展开其余 {warnings.length-2} 条提示</summary><ul>{warnings.slice(2).map((warning:string,index:number)=><li key={index}>{warning}</li>)}</ul></details>}</div></div>}
   {project.template?.style?.styleId&&<div className="nmt-style-ref"><img src={`/api/style-libraries/${encodeURIComponent(project.template.style.library)}/styles/${encodeURIComponent(project.template.style.styleId)}/poster`} alt={project.template.style.nameCn||project.template.style.name}/><div><strong>整片风格参考：{project.template.style.nameCn||project.template.style.name}{project.template.style.nameCn&&project.template.style.name?' · '+project.template.style.name:''}</strong><p className="muted">{project.template.style.libraryTitle||project.template.style.library} · 样片《{project.template.style.filmCn||project.template.style.film||'—'}》 · 左图是该风格样片的静帧，请对照审片画面检查材质、配色、字体与运动是否一致。</p></div></div>}
   <div className="nmt-main">
    <section className="nmt-workspace">

@@ -46,6 +46,15 @@ function SourceReview({p,revision,stage,action,history,viewJobId,onSelectRevisio
  </section>;
 }
 
+function QaWarnings({warnings}:{warnings:string[]}){
+ if(!warnings?.length)return null;
+ const head=warnings.slice(0,2),rest=warnings.slice(2);
+ return <div className="qa-warnings">
+  <ul>{head.map((warning,index)=><li key={index}>{warning}</li>)}</ul>
+  {rest.length>0&&<details className="qa-warning-more"><summary>展开其余 {rest.length} 条提示</summary><ul>{rest.map((warning,index)=><li key={index}>{warning}</li>)}</ul></details>}
+ </div>;
+}
+
 function ProductionReview({p,action}:{p:any,action:(name:string,data?:any)=>Promise<boolean>}){
  const [viewJobId,setViewJobId]=useState('');
  const [refreshingPreview,setRefreshingPreview]=useState(false);
@@ -99,7 +108,7 @@ function ProductionReview({p,action}:{p:any,action:(name:string,data?:any)=>Prom
   {previewOnlyDelivery&&<p className="history-notice">{p.status==='COMPLETED'&&p.deliveryMode==='preview'?'已交付网页演示，不包含高清 MP4。':verifiedPreview?'当前只有已核验的网页演示，没有可验证的高清导出工程；可明确确认仅交付演示，或先要求补足可渲染工程。':'当前没有可验证的导出工程，网页演示也尚未核验成功；请先修正作品。'}</p>}
   {isComp&&<p className="history-notice">该成片是一镜到底的整段合成：审片意见会触发整片重新渲染，不支持只重渲单个节拍；请在备注里写清时间点或节拍。</p>}
   {revision.artifact?.renderEngine==='nmt'&&revision.draft?.qa&&<div className={`review-warnings visual-qa-${revision.draft.qa.ok?'ok':'warn'}`}><strong>最终质检：{revision.draft.qa.ok?'通过':'有提示'}</strong><span> · {revision.draft.qa.items.filter((item:any)=>item.status==='passed').length} 通过 / {revision.draft.qa.items.filter((item:any)=>item.status==='not_checked').length} 未检查</span><ul>{revision.draft.qa.items.map((item:any)=><li key={item.id}>{item.status==='passed'?'✔':item.status==='warning'?'⚠':'○'} {item.label||item.id}：{item.detail}{item.evidence?`（${item.evidence}）`:''}</li>)}</ul></div>}
-  {revision.artifact.visualQa&&<div className={`review-warnings visual-qa-${revision.artifact.visualQa.ok?'ok':'warn'}`}><strong>独立视觉 QA：{revision.artifact.visualQa.ok?'通过':'有提示'}</strong><span> · 黑帧 {revision.artifact.visualQa.blackFrameCount||0} · 冻结镜头 {revision.artifact.visualQa.frozenSceneCount||0} · 重复镜头 {revision.artifact.visualQa.duplicateSceneCount||0}{revision.artifact.visualQa.hasAudio===false?' · 缺少音轨':''}</span>{revision.artifact.visualQa.warnings?.length>0&&<ul>{revision.artifact.visualQa.warnings.map((warning:string,index:number)=><li key={index}>{warning}</li>)}</ul>}</div>}
+  {revision.artifact.visualQa&&<div className={`review-warnings visual-qa-${revision.artifact.visualQa.ok?'ok':'warn'}`}><strong>独立视觉 QA：{revision.artifact.visualQa.ok?'通过':'有提示'}</strong><span> · 黑帧 {revision.artifact.visualQa.blackFrameCount||0} · 冻结镜头 {revision.artifact.visualQa.frozenSceneCount||0} · 重复镜头 {revision.artifact.visualQa.duplicateSceneCount||0}{revision.artifact.visualQa.hasAudio===false?' · 缺少音轨':''}</span>{revision.artifact.visualQa.warnings?.length>0&&<QaWarnings warnings={revision.artifact.visualQa.warnings}/>}</div>}
   {revision.previewStale&&<div className="review-stale-notice"><span>单镜返修后的整片预览尚未重新合成；当前显示的是返修前整片画面 + 该镜的新版本片段，审核和导出前需要重新合成整片预览。</span><button className="secondary" disabled={locked||viewingOld||refreshingPreview} onClick={()=>void refreshPreview()}>{refreshingPreview?'正在提交…':'重新合成整片预览'}</button></div>}
   {stage==='production'&&!previewOnlyDelivery&&p.preset==='chaipian-remake'&&!viewingOld&&<div className="review-stale-notice"><span>音频校准（可选）：让本机 Agent 用 earshot 针对当前成片的实际混音检查并修正声音 cue；完成后会生成新的成片版本，需要重新确认成片。</span><button className="secondary" disabled={!canAudioReview||audioReviewBusy} onClick={()=>void runAudioReview()}>{audioReviewBusy?'正在提交…':'音频校准（earshot）'}</button></div>}
   {(!scenes.length||matchingPreview&&!revision.renderPreview&&!revision.draft?.preview&&!hasCurrentReviewVideo&&!revision.previewRefreshedAt)?<SourceReview p={p} revision={revision} stage={stage} action={action} history={history} viewJobId={viewJobId} onSelectRevision={setViewJobId} live={live} canReview={canReview} canApprove={canApproveRevision} approvalLabel={approveLabel} locked={locked} viewingOld={viewingOld} onApprove={()=>{if(canApproveRevision)void action(approveAction,{hash:currentRevision.hash,...(previewOnlyDelivery?{confirmPreviewOnly:true}:{})})}}/>:<ReviewWorkbench project={p} revision={revision} stageLabel={checkpoint?.title} stage={stage==='production'?'production':'storyboard'} action={action} history={history} viewJobId={viewJobId} onSelectRevision={id=>setViewJobId(id)} viewingOld={viewingOld} approveLabel={approveLabel} canApprove={canApproveRevision} onApprove={()=>{if(canApproveRevision)void action(approveAction,{hash:currentRevision.hash,...(previewOnlyDelivery?{confirmPreviewOnly:true}:{})})}} locked={locked} warnings={revision.artifact.reviewWarnings||[]}/>}
@@ -147,12 +156,16 @@ export function ProjectReview({project:p,action,onDelete,capabilities}:{project:
   finally{setWorkbenchSyncing(false)}
  };
  return <>
-  <div className="project-heading"><div><span className="eyebrow">PROJECT WORKSPACE</span><h2>{p.title}</h2>
-
-   {(p.template?.style||p.template?.card||p.template?.theme)&&<p className="muted">风格参考：{p.template?.style?`整片风格《${p.template.style.nameCn||p.template.style.name}》（${p.template.style.libraryTitle||p.template.style.library}）`:p.template?.theme?.name||p.template?.card?.name||'未指定'}{p.template?.theme&&p.template?.card?' + '+p.template.card.name:''}</p>}
-  </div>
+  <div className="project-heading">
+   <div className="project-heading-main">
+    <div className="project-title-row">
+     <h2>{p.title}</h2>
+     <span className={`badge status-badge status-${String(p.status||'').toLowerCase()}`}>{projectStatusLabel(p)}</span>
+    </div>
+    {(p.template?.style||p.template?.card||p.template?.theme)&&<p className="muted">风格参考：{p.template?.style?`整片风格《${p.template.style.nameCn||p.template.style.name}》（${p.template.style.libraryTitle||p.template.style.library}）`:p.template?.theme?.name||p.template?.card?.name||'未指定'}{p.template?.theme&&p.template?.card?' + '+p.template.card.name:''}</p>}
+    <p className="project-meta">{(p.assets?.length||0)>0&&<span>{p.assets.length} 个素材</span>}{p.createdAt&&<span>创建于 {new Date(p.createdAt).toLocaleDateString('zh-CN')}</span>}</p>
+   </div>
    <div className="project-heading-side">
-    <span className={`badge status-badge status-${String(p.status||'').toLowerCase()}`}>{projectStatusLabel(p)}</span>
     <div className="project-actions">
      {p.status==='FAILED'&&<button onClick={()=>action('retry')}>从当前进度重试</button>}
 
@@ -169,9 +182,7 @@ export function ProjectReview({project:p,action,onDelete,capabilities}:{project:
   {(p.capabilityWarnings||[]).length>0&&<div className="review-warnings"><strong>能力检测提示</strong><ul>{p.capabilityWarnings.map((warning:string,index:number)=><li key={index}>{warning}</li>)}</ul></div>}
   {p.error&&<div className="error">{p.error}</div>}
   {workbenchError&&<div className="error" role="alert">{workbenchError}</div>}
-  <div className="project-controls">
-  <details className="project-task-details"><summary>任务状态与用量</summary><ProjectProgress project={p}/></details>
-  </div>
+  <div className="project-controls"><ProjectProgress project={p}/></div>
 
   <div className="conversation-toolbar">
    <div className="conversation-tabs" role="tablist" aria-label="项目视图">
@@ -189,7 +200,9 @@ export function ProjectReview({project:p,action,onDelete,capabilities}:{project:
   {(!planApproved||planPending||p.status==='PLANNING'||p.status==='ANALYZING'||p.status==='CREATED')&&<CreativeAnalysis project={p} action={action} capabilities={capabilities}/>}
   {scriptFirst&&p.scriptHistory?.length>0&&<details className="panel"><summary>脚本历史版本（{p.scriptHistory.length}）</summary>{p.scriptHistory.map((entry:any,index:number)=><details key={index}><summary>版本 {index+1} · {entry.updatedAt||'初始稿'}</summary><CreativeScript script={entry.script} title={'导演脚本 · 版本 '+(index+1)}/></details>)}</details>}
   </aside>}
-  <details className="panel project-media-collapsed"><summary>项目与素材（{p.assets?.length||0} 个用户素材）</summary><p className="muted">{p.brief}</p>{p.workspace?.path&&<p className="workspace-path muted">{p.workspace.path}</p>}<Assets project={p}/></details>
-  <details className="panel"><summary>素材清单与分析结果</summary><pre>{JSON.stringify(p.assetManifest||p.analysis,null,2)}</pre></details>
+  <div className="project-dossier">
+   <details className="panel project-media-collapsed"><summary>项目与素材（{p.assets?.length||0} 个用户素材）</summary><p className="muted">{p.brief}</p>{p.workspace?.path&&<p className="workspace-path muted">{p.workspace.path}</p>}<Assets project={p}/></details>
+   <details className="panel"><summary>素材清单与分析结果</summary><pre>{JSON.stringify(p.assetManifest||p.analysis,null,2)}</pre></details>
+  </div>
  </>;
 }

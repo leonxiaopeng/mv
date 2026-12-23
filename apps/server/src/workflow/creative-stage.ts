@@ -769,7 +769,11 @@ export async function runCreativeStage(ctx:any,project:any,job:any,projectDir:st
  // the current complete candidate, merge with the platform checkpoint (same
  // revision hash) so the UI shows a single confirmation action.
  if(agentResult?.interaction){
-  if(collectError&&!artifactInfo&&stage!=='plan')throw new Error(collectError);
+  // Asking a question is itself valid work. Stages that can run without a work
+  // artifact (plan, conversation and plan/draft updates) pause for the answer
+  // instead of failing on a missing artifact index; only approval-bearing work
+  // stages require a real collected artifact to pause with.
+  if(collectError&&!artifactInfo&&!['plan','conversation','draft-update','plan-update'].includes(stage))throw new Error(collectError);
   if(stage==='plan'||stage==='keyframes'||stage==='storyboard'||stage==='production'){
    if(stage==='plan'){
     const planRaw=await readOptionalPlan(cwd);

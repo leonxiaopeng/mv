@@ -115,3 +115,34 @@ test('脚本和关键帧的原生确认合并到同一平台节点，避免重�
  assert.equal(store.interactions(p.id).filter(item=>item.status==='pending').length,0);
  assert.equal(store.next().stage,'production');
 });
+
+test('对话轮次只提问不产出作品时不失败：问题进入待回答并暂停',async t=>{
+ const root=await mkdtemp(path.join(os.tmpdir(),'conv-ask-'));
+ t.after(()=>rm(root,{recursive:true,force:true}));
+ const store=new Store(root);t.after(()=>store.db.close());
+ let resumed=null;
+ const w=new Workflow({root,store,agents:{agent:{id:'agent',check:async()=>{},execute:async(task,{cwd})=>{
+  if(task.stage==='plan')await writeFile(path.join(cwd,'creative-script.json'),JSON.stringify({paragraphs:[{id:'p1',narration:'口播'}]}));
+  if(task.stage==='conversation'){
+   if(task.interactionAnswer){resumed=task.interactionAnswer;return {workDir:cwd,summary:'按选择继续'}}
+   return {workDir:cwd,interaction:{type:'clarification',questions:[{id:'route',kind:'choice',question:'画面用哪种组合？',options:[{label:'纯 MG',value:'mg'},{label:'MG＋录屏',value:'mg+screen'}]}]},summary:'画面路线待你选定'};
+  }
+  return {workDir:cwd,summary:'本轮完成'};
+ }}},skills:{},artifacts:{indexed:new IndexedArtifactAdapter()},renderer:{}});
+ const p=w.create({title:'对话提问',brief:'根据素材',preset:'custom',config});
+ w.start(p.id);await w.tick();
+ let x=store.get(p.id);assert.equal(x.status,'PLAN_REVIEW',x.error);
+ w.postMessage(p.id,'继续');await w.tick();
+ x=store.get(p.id);
+ assert.equal(x.status,'WAITING_INPUT',x.error);
+ const pending=store.interactions(p.id).find(item=>item.status==='pending');
+ assert.ok(pending,'对话里的提问应生成待回答交互');
+ assert.match(pending.question,/画面用哪种组合/);
+ assert.ok(store.messages(p.id).some(message=>message.role==='agent'&&/画面路线待你选定/.test(message.text)));
+ w.answerInteraction(p.id,pending.interactionId,pending.version,{route:'mg'});
+ await w.tick();
+ x=store.get(p.id);
+ assert.equal(x.status,'PLAN_REVIEW',x.error);
+ assert.equal(resumed?.answer.route,'mg');
+ assert.ok(store.messages(p.id).some(message=>message.role==='agent'&&/按选择继续/.test(message.text)));
+});
