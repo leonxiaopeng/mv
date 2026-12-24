@@ -1,4 +1,4 @@
-// 内置创作流程（自由创作 / 素材创作）的节点模型、任务单与方案新鲜度判定。
+// 内置创作流程（素材创作）的节点模型、任务单与方案新鲜度判定。
 // 只描述平台契约：不执行 Agent、不写文件以外的状态；运行时接线在 recipe-runtime.ts。
 import {createHash} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
@@ -148,11 +148,10 @@ const frameSize=(aspect:string)=>aspect==='9:16'?{width:1080,height:1920}:aspect
 export function buildRecipeBrief(project:any,prepared:any):string{
  const aspect=project?.aspect||'16:9';
  const {width,height}=frameSize(aspect);
- const free=(project?.preset==='custom'||!project?.preset);
  const lines:string[]=[
   `# ${project?.title||'未命名项目'} · 制作任务单`,
   '',
-  `- 模式：${free?'自由创作':'素材创作'}`,
+  '- 模式：素材创作',
   `- 创作要求：${String(project?.brief||'').trim()||'（未填写）'}`,
   `- 画幅：${aspect}（${width}×${height}），帧率 30`,
   '- 时长：按内容定（由方案记录并说明）；用户的创作要求里写了时长时以用户要求为准',
