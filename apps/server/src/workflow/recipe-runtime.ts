@@ -2,7 +2,9 @@
 // 纯节点模型在 recipe.ts；这里只读写 job 与项目上下文文件。
 import {mkdir,readFile,writeFile} from 'node:fs/promises';
 import path from 'node:path';
-import {recipeApplies,initRecipeJob,advanceRecipeStep,planBaselineDigest,planOutputFresh} from './recipe.ts';
+import {recipeApplies,initRecipeJob,advanceRecipeStep,planBaselineDigest,planOutputFresh,buildStudioCheckInput} from './recipe.ts';
+import {runStudioCheck,studioSourceDigest,CHECK_REPORT_REL,CHECK_INPUT_REL} from '../../../../packages/shared/src/studio-check.ts';
+import type {StudioCheckInput,StudioCheckReport} from '../../../../packages/shared/src/studio-check.ts';
 import {isScriptFirstProject} from '../../../../packages/shared/src/review.ts';
 import type {RecipeNodeId,RecipeNodeState} from './recipe.ts';
 
@@ -66,4 +68,42 @@ export async function enforceRecipePlanGate({ctx,project,job,cwd,agentResult,ret
  result=await evaluate();
  if(result.ok)return result;
  throw new Error(`未交出可审核方案：${result.reason||'invalid'}（需要通过校验的 ${scriptFirst?'creative-script.json':'creative-plan.json'}）`);
+}
+
+const SOURCE_ENGINES=new Set(['nmt','timeline','native','comp']);
+export function needsRecipeSelfCheck(artifactInfo:any):boolean{
+ const engine=artifactInfo?.manifest?.engine??artifactInfo?.artifact?.renderEngine;
+ if(engine)return SOURCE_ENGINES.has(String(engine));
+ const artifact=artifactInfo?.artifact;
+ return Boolean(artifact?.nmt||artifact?.compPath||artifact?.timeline||artifact?.source);
+}
+
+export async function readStudioCheckInput(cwd:string,fallback:StudioCheckInput):Promise<StudioCheckInput>{
+ try{
+  const value=JSON.parse(await readFile(path.join(cwd,...CHECK_INPUT_REL.split('/')),'utf8'));
+  if(value&&typeof value==='object'&&typeof value.stage==='string'&&Array.isArray(value.motionCardIds)&&Array.isArray(value.assetPaths))return {...fallback,...value};
+ }catch{}
+ return fallback;
+}
+
+export function recipeCorrectionPrompt(reason:string):string{
+ return `自查未通过：${reason}。请按 skills_producer/context/BRIEF.md 运行 node skills_producer/context/studio.mjs check，修复结构、入口或索引问题，确认 check-report.json 的 sourceDigest 对应当前工程且 0 error 后再结束本轮；不要只改报告或跳过检查。`;
+}
+
+export async function enforceRecipeSelfCheck({ctx,project,prepared,job,stage,cwd,artifactInfo}:{ctx:any;project:any;prepared:any;job:any;stage?:string;cwd:string;artifactInfo:any}):Promise<StudioCheckReport>{
+ if(!needsRecipeSelfCheck(artifactInfo)){
+  markRecipeNode(ctx,job,'self-check','skipped','无源码工程','无需结构检查');
+  return {ok:true,sourceDigest:'',checkedAt:'',items:[]};
+ }
+ const input=await readStudioCheckInput(cwd,buildStudioCheckInput(project,prepared,stage||'production'));
+ const report=await runStudioCheck({cwd,input});
+ const errors=report.items.filter(item=>item.severity==='error');
+ if(errors.length)throw new Error('自查检查未通过：'+errors.map(item=>item.message).join('；'));
+ let saved:any;
+ try{saved=JSON.parse(await readFile(path.join(cwd,...CHECK_REPORT_REL.split('/')),'utf8'))}catch{throw new Error('缺少自查报告 check-report.json：请运行 studio.mjs check 并保留报告')}
+ if(saved?.ok!==true)throw new Error('自查报告未通过（ok 不为 true）：请修复后重新运行 studio.mjs check');
+ if(saved?.sourceDigest!==report.sourceDigest)throw new Error('自查报告已过期（sourceDigest 与当前工程不一致）：请重新运行 studio.mjs check');
+ if(artifactInfo?.quality)artifactInfo.quality.checkReport={reportPath:CHECK_REPORT_REL,sourceDigest:report.sourceDigest,ok:true,errorCount:0,warningCount:report.items.filter(item=>item.severity==='warning').length};
+ markRecipeNode(ctx,job,'self-check','done','自查通过',CHECK_REPORT_REL);
+ return report;
 }

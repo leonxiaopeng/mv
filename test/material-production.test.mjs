@@ -8,6 +8,7 @@ import {Store} from '../apps/server/src/database/store.ts';
 import {Workflow} from '../apps/server/src/workflow/machine.ts';
 import {IndexedArtifactAdapter} from '../apps/server/src/artifacts/collector.ts';
 import {sha256File} from '../apps/server/src/material/qa.ts';
+import {writeRecipeCheckReport} from './fixtures/recipe-report.mjs';
 
 const plan=()=>({schemaVersion:2,understanding:{summary:'我的素材开场'},style:{direction:'亮色现代'},assets:{existing:[],needs:[]},scenes:[
  {id:'s1',purpose:'开场',narration:'第一句文案',visual:'大标题推入',durationSeconds:1},
@@ -50,6 +51,7 @@ async function setup(t,{soundReview=false,onAudioReview,audio=true}={}){
    await writeFile(path.join(cwd,'storyboard.json'),JSON.stringify(storyboard()));
    await writeFile(path.join(cwd,'s1.html'),html('第一句文案'));await writeFile(path.join(cwd,'s2.html'),html('第二句文案'));
    await writeFile(path.join(cwd,'studio-artifacts.json'),JSON.stringify({engine:'nmt',storyboard:'storyboard.json',nmt:nmt()}));
+   await writeRecipeCheckReport(cwd);
   }else if(task.stage==='audio-review'){
    if(onAudioReview)await onAudioReview({task,cwd,prompt,calls});
    else if(soundReview){

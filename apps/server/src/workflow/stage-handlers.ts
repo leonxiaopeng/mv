@@ -8,6 +8,10 @@ import {sourceDigestOf,previewDigestOf,revisionHashV2,revisionHashInput,CURRENT_
 import {verifyCurrentReviewVideo,collectArtifact,ensureReviewable,saveWorkRevision} from './creative-stage.ts';
 import {publishFinalPreview} from '../artifacts/live-preview.ts';
 import {assertProductionGate} from './production.ts';
+import {recipeApplies} from './recipe.ts';
+import {needsRecipeSelfCheck,readStudioCheckInput} from './recipe-runtime.ts';
+import {runStudioCheck} from '../../../../packages/shared/src/studio-check.ts';
+import {isScriptFirstProject} from '../../../../packages/shared/src/review.ts';
 
 // Non-creative job stages. Each handler completes the job and returns; the
 // job runner owns status archival, cleanup and scheduling of the next job.
@@ -109,6 +113,12 @@ export async function runExportStage(ctx:any, project:any, job:any, projectDir:s
     }else{
      onLog('[高清导出] 校验批准后的工程与产物哈希…\n');
      assert(await ctx.verifyRevision(revision),'批准后的文件发生变化，必须返修并重新审批');
+     if(recipeApplies(project)&&needsRecipeSelfCheck({manifest:revision.artifactManifest,artifact:revision.artifact})){
+      const input=await readStudioCheckInput(revision.cwd,{stage:'production',aspect:project.aspect||'16:9',scriptFirst:isScriptFirstProject(project),motionCardIds:[],assetPaths:(project.assets||[]).map((asset:any)=>asset.relativePath)});
+      const report=await runStudioCheck({cwd:revision.cwd,input});
+      const errors=report.items.filter(item=>item.severity==='error');
+      assert(!errors.length,'自查检查未通过：'+errors.map(item=>item.message).join('；'));
+     }
      onLog(`[高清导出] 使用${engineLabel}渲染高清成片…\n`);
      await ctx.renderer.render(revision.cwd,revision.artifact,path.join(cwd,'final.mp4'),'final',{manifest:revision.artifactManifest,onLog,signal:ctx.abort.signal});
     }

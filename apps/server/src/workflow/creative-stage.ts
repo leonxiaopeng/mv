@@ -16,7 +16,7 @@ import {flowFor} from './flow.ts';
 import {recipeApplies} from './recipe.ts';
 import {assertProductionGate} from './production.ts';
 import {prepareCreativeContext,writeTaskContext,buildCreativePrompt,resolveAgent,effectiveCreationConfig} from './creative-context.ts';
-import {initRecipeRun,startRecipeProgress,syncRecipeProgress,markRecipeNode,enforceRecipePlanGate} from './recipe-runtime.ts';
+import {initRecipeRun,startRecipeProgress,syncRecipeProgress,markRecipeNode,enforceRecipePlanGate,needsRecipeSelfCheck,enforceRecipeSelfCheck,recipeCorrectionPrompt} from './recipe-runtime.ts';
 import {publishFinalPreview,watchCreativePreview,previewMatchesManifest} from '../artifacts/live-preview.ts';
 import {sourceDigestOf,previewDigestOf,revisionHashV2,revisionHashInput,CURRENT_HASH_VERSION,hashPlanRevision,approvalPlanDecision} from './revision-hash.ts';
 import {setState} from './transitions.ts';
@@ -644,6 +644,26 @@ function interactiveApprovalLink(project:any,input:any,stage:string){
  return {checkpointId,expectedHash:revision.hash};
 }
 
+
+/** 生产阶段的 recipe 自查门禁：源码工程要求 agent 报告 + 平台复跑；一次补轮只改自查问题。 */
+async function runRecipeSelfCheckGate({ctx,project,job,cwd,prepared,artifactInfo,stage,config,onLog,prompt,fallbackPrompt,readDirs,allowCorrection,task}:any){
+ if(!recipeApplies(project))return artifactInfo;
+ if(!needsRecipeSelfCheck(artifactInfo)){
+  if(job.recipe?.steps?.length)markRecipeNode(ctx,job,'self-check','skipped','无源码工程','无需结构检查');
+  return artifactInfo;
+ }
+ try{await enforceRecipeSelfCheck({ctx,project,prepared,job,stage:stage||'production',cwd,artifactInfo});return artifactInfo}
+ catch(error:any){
+  if(!allowCorrection||job.recipeCheckRetried)throw error;
+  job.recipeCheckRetried=true;
+  job._task=task;
+  try{await executeCreativeAgent({ctx,project,job,cwd,prompt:recipeCorrectionPrompt(error.message),fallbackPrompt,readDirs,onLog,phaseLabel:'自查补轮'})}finally{delete job._task}
+  const collected=await collectArtifact({ctx,project,cwd,job,config,prepared,onLog});
+  if(job.recipe?.steps?.length)markRecipeNode(ctx,job,'code','done','已收集作品',collected.manifest?.entry||'studio-artifacts.json');
+  await enforceRecipeSelfCheck({ctx,project,prepared,job,stage:stage||'production',cwd,artifactInfo:collected});
+  return collected;
+ }
+}
 export async function runCreativeStage(ctx:any,project:any,job:any,projectDir:string,cwd:string,_metaDir:string,onLog:(text:string)=>void){
  const stage=job.stage;
  // These intents need existing review/editor version finalization, but their
@@ -803,6 +823,7 @@ export async function runCreativeStage(ctx:any,project:any,job:any,projectDir:st
    }else if(stage==='keyframes'){
     if(artifactInfo){await saveLegacyKeyframesRevision({ctx,project,cwd,projectDir,job,artifactInfo,prepared,onLog});if(job.recipe?.steps?.length)markRecipeNode(ctx,job,'keyframes','done','关键帧已产出','keyframes.json');if(isScriptFirstProject(project))ctx.openCheckpoint(project,'keyframes')}
    }else if(artifactInfo){
+    if(stage==='production')artifactInfo=await runRecipeSelfCheckGate({ctx,project,job,cwd,prepared,artifactInfo,stage,config,onLog,prompt,fallbackPrompt:freshPrompt,readDirs,allowCorrection:false,task:taskBundle.task});
     await ensureReviewable({ctx,project,cwd,projectDir,job,stage,artifactInfo,prepared,onLog});
     await saveWorkRevision({ctx,project,cwd,projectDir,job,stage,artifactInfo,prepared,onLog,repairOnly:job.repairOnly,sceneId:job.sceneId});
    }
@@ -886,6 +907,10 @@ export async function runCreativeStage(ctx:any,project:any,job:any,projectDir:st
   return false;
  }else{
   if(!artifactInfo)throw new Error(collectError||'没有可交付的作品');
+  if(stage==='production'&&recipeApplies(project)){
+   if(acceptedDraft||recoveredManifest){if(job.recipe?.steps?.length)markRecipeNode(ctx,job,'self-check','skipped',acceptedDraft?'平台复用已批准草稿':'渲染恢复',acceptedDraft?'reuse':'recover')}
+   else artifactInfo=await runRecipeSelfCheckGate({ctx,project,job,cwd,prepared,artifactInfo,stage,config,onLog,prompt,fallbackPrompt:freshPrompt,readDirs,allowCorrection:true,task:taskBundle.task});
+  }
   // When formal production runs and the only playable preview is HTML
   // without export capability, record that fact (user can still review or
   // request a renderable format). No forced full render here.

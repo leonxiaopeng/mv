@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {mkdtemp,mkdir,writeFile,readFile,rm} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import {writeRecipeCheckReport} from './fixtures/recipe-report.mjs';
 import {Store} from '../apps/server/src/database/store.ts';
 import {Workflow} from '../apps/server/src/workflow/machine.ts';
 import {IndexedArtifactAdapter} from '../apps/server/src/artifacts/collector.ts';
@@ -37,6 +38,7 @@ async function setup(t){
    await writeFile(path.join(cwd,'s1.html'),html());await writeFile(path.join(cwd,'s2.html'),html('#ff8833'));
    await writeFile(path.join(cwd,'studio-artifacts.json'),JSON.stringify({engine:'nmt',storyboard:'storyboard.json',nmt:nmt()}));
    await writeFile(path.join(cwd,'draft-issues.json'),JSON.stringify({issues:[]}));
+   await writeRecipeCheckReport(cwd);
   }else if(task.intent==='revision'||task.intent==='conversation'){
    const target=(task.scriptParagraph?.sceneId||task.feedback?.[0]?.sceneId||(task.conversation?.at(-1)?.text?.includes('第二镜')?'s2':'s1'));
    if(target==='s1')await writeFile(path.join(cwd,'s1.html'),html('#22aa55'));
@@ -44,6 +46,7 @@ async function setup(t){
    const instruction=task.feedback?.[0]?.text||task.scriptParagraph?.instruction||task.conversation?.at(-1)?.text||'';
    if(instruction.includes('冷色调')){const doc=JSON.parse(await readFile(path.join(cwd,'creative-plan.json'),'utf8'));doc.style.direction='冷色调';await writeFile(path.join(cwd,'creative-plan.json'),JSON.stringify(doc))}
    if(instruction)await writeFile(path.join(cwd,'draft-issues.json'),JSON.stringify({issues:[{kind:'script',sceneId:target,message:'已按反馈修改 '+target,source:'agent'}]}));
+   await writeRecipeCheckReport(cwd);
   }
   return {workDir:cwd,summary:'完成'};
  }};

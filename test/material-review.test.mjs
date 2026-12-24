@@ -5,6 +5,7 @@ import {mkdirSync} from 'node:fs';
 import {execFileSync} from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
+import {writeRecipeCheckReport} from './fixtures/recipe-report.mjs';
 import {Store} from '../apps/server/src/database/store.ts';
 import {Workflow} from '../apps/server/src/workflow/machine.ts';
 import {IndexedArtifactAdapter} from '../apps/server/src/artifacts/collector.ts';
@@ -34,6 +35,7 @@ test('素材创作成片审核：审片意见走单镜 review-repair，保留方
    await writeFile(path.join(cwd,'s1.html'),html('A'));await writeFile(path.join(cwd,'s2.html'),html('B'));
    await writeFile(path.join(cwd,'studio-artifacts.json'),JSON.stringify({engine:'nmt',storyboard:'storyboard.json',nmt:nmt()}));
    await writeFile(path.join(cwd,'draft-issues.json'),JSON.stringify({issues:[]}));
+   await writeRecipeCheckReport(cwd);
   }else if(task.stage==='review-repair'){
    // 修复只改 s2 页面，并留下备份供版本记录
    const file=path.join(cwd,'s2.html');
