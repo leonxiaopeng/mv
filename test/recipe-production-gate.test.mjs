@@ -36,7 +36,7 @@ async function mk(t,agentWrite){
  const agent={id:'replacement',check:async()=>{},execute:async(task,{cwd,prompt})=>{
   calls.push({stage:task.stage,prompt});
   if(task.stage==='plan')await writeFile(path.join(cwd,'creative-plan.json'),JSON.stringify(plan));
-  else if(task.stage==='production')await agentWrite({task,cwd,prompt,round:calls.filter(c=>c.stage==='production').length});
+  else if(task.stage==='production'){const result=await agentWrite({task,cwd,prompt,round:calls.filter(c=>c.stage==='production').length});if(result)return result}
   return {workDir:cwd,summary:'完成'};
  }};
  const renderer={check:async()=>{},render:async(cwd,a,output)=>{await writePreviewVideo(cwd,a,output,'preview')}};
@@ -82,6 +82,21 @@ test('agent 一直不写报告：两轮补轮后平台复跑通过并自动补�
  assert.equal(calls.filter(c=>c.stage==='production').length,3);
  assert.equal(x.revisions.production.quality.checkReport.ok,true);
  assert.equal(x.revisions.production.quality.checkReport.generatedBy,'platform');
+});
+
+test('production 阶段 agent 提问：暂停等待输入，不以缺报告/自查失败',async t=>{
+ const {store,p,calls}=await mk(t,async({cwd})=>{await writeBaseProject(cwd);return {workDir:cwd,interaction:{type:'question',interactionId:'q-prod',question:'要改风格吗？'}}});
+ const x=store.get(p.id);assert.equal(x.status,'WAITING_INPUT',x.error);
+ assert.equal(calls.filter(c=>c.stage==='production').length,1);
+});
+
+test('自查补轮里 agent 提问：暂停等待输入而不是忽略或失败',async t=>{
+ const {store,p,calls}=await mk(t,async({cwd,round})=>{
+  if(round===1){await writeBaseProject(cwd);return undefined}
+  return {workDir:cwd,interaction:{type:'question',interactionId:'q-fix',question:'素材缺失，可以换吗？'}};
+ });
+ const x=store.get(p.id);assert.equal(x.status,'WAITING_INPUT',x.error);
+ assert.equal(calls.filter(c=>c.stage==='production').length,2);
 });
 
 test('平台不信任 agent 报告：报告 ok 但工程有 error 时失败',async t=>{

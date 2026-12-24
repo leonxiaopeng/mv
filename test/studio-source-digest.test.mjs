@@ -28,7 +28,7 @@ test('摘要稳定，只随作品源码变化，排除平台目录',async t=>{
 });
 
 test('排除规则覆盖设计列出的目录与上下文目录',()=>{
- for(const p of ['skills_producer/context/BRIEF.md','.runtime/x','.studio/x','.studio-tmp/x','.studio-home/x','.studio-cache/x','.studio-render/x','node_modules/a','previews/x.mp4','look/sheet.jpg','.tmp/x','audio/mix.wav','review/versions/s1/V001.mp4','output/final.mp4'])assert.equal(isExcludedFromDigest(p),true,p);
+ for(const p of ['skills_producer/context/BRIEF.md','.runtime/x','.studio/x','.studio-tmp/x','.studio-home/x','.studio-cache/x','.studio-render/x','node_modules/a','previews/x.mp4','look/sheet.jpg','.tmp/x','audio/mix.wav','review/versions/s1/V001.mp4','output/final.mp4','.git/objects/ab/cdef'])assert.equal(isExcludedFromDigest(p),true,p);
  for(const p of ['index.html','timeline.json','storyboard.json','public/assets/a.mp4','skills_producer/other.txt'])assert.equal(isExcludedFromDigest(p),false,p);
 });
 

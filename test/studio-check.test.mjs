@@ -87,3 +87,13 @@ test('remotion 入口按 root 解析；原生自动发现入口不误报',async 
  const html=await ws(t);await writeFile(path.join(html,'index.html'),'<html></html>');
  assert.equal((await runStudioCheck({cwd:html,input:input()})).ok,true,'纯 index.html 入口不算缺入口');
 });
+
+test('非对象 JSON 不会让 check 崩溃：storyboard=[] 报错项，index=[] 报错项',async t=>{
+ const cwd=await ws(t);await writeFile(path.join(cwd,'storyboard.json'),'[]');
+ const r=await runStudioCheck({cwd,input:input()});
+ assert.equal(r.ok,false);assert.ok(r.items.some(i=>i.rule==='storyboard-json'));
+ await writeFile(path.join(cwd,'storyboard.json'),JSON.stringify(storyboard()));
+ await writeFile(path.join(cwd,'studio-artifacts.json'),'[]');
+ const r2=await runStudioCheck({cwd,input:input()});
+ assert.equal(r2.ok,false);assert.ok(r2.items.some(i=>i.rule==='index-json'));
+});

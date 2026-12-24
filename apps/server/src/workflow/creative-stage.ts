@@ -13,10 +13,10 @@ import {buildTimelineProject} from '../artifacts/timeline.ts';
 import {ensureNativePublicAssets} from './native-public.ts';
 import {safeFile,fileHash} from '../artifacts/collector.ts';
 import {flowFor} from './flow.ts';
-import {recipeApplies} from './recipe.ts';
+import {recipeApplies,planBaselineDigest} from './recipe.ts';
 import {assertProductionGate} from './production.ts';
 import {prepareCreativeContext,writeTaskContext,buildCreativePrompt,resolveAgent,effectiveCreationConfig} from './creative-context.ts';
-import {initRecipeRun,startRecipeProgress,syncRecipeProgress,markRecipeNode,enforceRecipePlanGate,needsRecipeSelfCheck,enforceRecipeSelfCheck,recipeCorrectionPrompt,recipeCheckRequiredForAudio} from './recipe-runtime.ts';
+import {initRecipeRun,startRecipeProgress,syncRecipeProgress,markRecipeNode,enforceRecipePlanGate,explicitPlanApproval,needsRecipeSelfCheck,enforceRecipeSelfCheck,recipeCorrectionPrompt,recipeCheckRequiredForAudio} from './recipe-runtime.ts';
 import {studioSourceDigest} from '../../../../packages/shared/src/studio-check.ts';
 import {publishFinalPreview,watchCreativePreview,previewMatchesManifest} from '../artifacts/live-preview.ts';
 import {sourceDigestOf,previewDigestOf,revisionHashV2,revisionHashInput,CURRENT_HASH_VERSION,hashPlanRevision,approvalPlanDecision} from './revision-hash.ts';
@@ -673,7 +673,9 @@ async function runRecipeSelfCheckGate({ctx,project,job,cwd,prepared,artifactInfo
    if(error?.code==='check-errors')break;
    job.recipeCheckAttempts=(job.recipeCheckAttempts||0)+1;
    job._task=task;
-   try{await executeCreativeAgent({ctx,project,job,cwd,prompt:recipeCorrectionPrompt(error.message),fallbackPrompt,readDirs,onLog,phaseLabel:'自查补轮'})}finally{delete job._task}
+   let correction:any;
+   try{correction=await executeCreativeAgent({ctx,project,job,cwd,prompt:recipeCorrectionPrompt(error.message),fallbackPrompt,readDirs,onLog,phaseLabel:'自查补轮'})}finally{delete job._task}
+   if(correction?.interaction){ctx.pauseForInteraction(project,job,correction.interaction,correction.sessionId);return null}
    currentInfo=await collectArtifact({ctx,project,cwd,job,config,prepared,onLog});
    if(job.recipe?.steps?.length)markRecipeNode(ctx,job,'code','done','已收集作品',currentInfo.manifest?.entry||'studio-artifacts.json');
    try{await enforceRecipeSelfCheck({ctx,project,prepared,job,stage:stage||'production',cwd,artifactInfo:currentInfo});return currentInfo}
@@ -688,8 +690,8 @@ export async function runCreativeStage(ctx:any,project:any,job:any,projectDir:st
  const stage=job.stage;
  // These intents need existing review/editor version finalization, but their
  // creative work is still executed by executeCreativeRevision/CreativeAgent.
- if(stage==='review-repair'){await ctx.runReviewRepair(project,job,onLog,projectDir);return job.status!=='waiting'}
- if(stage==='editor-apply'){await ctx.runWorkbenchApply(project,job,projectDir,onLog);return job.status!=='waiting'}
+ if(stage==='review-repair'){if(recipeApplies(project))await initRecipeRun({ctx,project,job,stage,cwd});await ctx.runReviewRepair(project,job,onLog,projectDir);return job.status!=='waiting'}
+ if(stage==='editor-apply'){if(recipeApplies(project))await initRecipeRun({ctx,project,job,stage,cwd});await ctx.runWorkbenchApply(project,job,projectDir,onLog);return job.status!=='waiting'}
  // Gate checks: only the current authorization scope may run. Plan/exploratory
  // drafts may run before plan approval; formal production waits for approval.
  if(!['plan','keyframes','storyboard','production','conversation','draft-update','plan-update','audio-review'].includes(stage))throw new Error('未知创作阶段：'+stage);
@@ -703,6 +705,7 @@ export async function runCreativeStage(ctx:any,project:any,job:any,projectDir:st
  // Keep one shared workspace; only material copies change.
  if(['storyboard','production'].includes(stage)&&typeof ctx.prepareWorkspace==='function')await ctx.prepareWorkspace(cwd).catch((error:any)=>onLog(`\n[运行环境] 准备提示：${error.message}\n`));
  const prepared=await prepareCreativeContext({ctx,project,job,cwd,projectDir,onLog,intent});
+ if(recipeApplies(project)&&job.recipeBaseline&&stage==='plan')job.recipeBaseline={...job.recipeBaseline,plan:await planBaselineDigest(cwd)};
  if(ctx.abort.signal.aborted)throw new Error('用户取消');
  // The compact approved-plan contract is useful to later production stages,
  // but editing the plan itself needs its complete Skill-owned fields.
@@ -744,6 +747,7 @@ export async function runCreativeStage(ctx:any,project:any,job:any,projectDir:st
   onLog('\n[渲染恢复] 已核验上一轮制作产物与当前工程一致，直接继续渲染（不重新调用 AI）。\n');
  }
  if(stage==='audio-review')await prepareAudioReview({ctx,project,cwd,projectDir,job,prepared,onLog});
+ if(recipeApplies(project)&&stage==='audio-review')job.recipeAudioBeforeDigest=await studioSourceDigest(cwd);
  const taskBundle=await writeTaskContext({ctx,project,job,cwd,prepared,intent,extra:{feedback:job.feedbackItem?[job.feedbackItem]:job.feedback,note:job.reviewNote||undefined,targetParagraph,targetInstruction,stage:effectiveTaskStage}});
  // Put task onto job only for adapter call; not persisted serializing huge objects.
  job._task=taskBundle.task;
@@ -836,14 +840,13 @@ export async function runCreativeStage(ctx:any,project:any,job:any,projectDir:st
     // A clarification question before any plan exists pauses without creating
     // a fake plan revision; only an explicit approval request is merged with
     // the pending checkpoint and saved revision below.
-    const explicitPlanApproval=agentResult.interaction?.type==='approval'&&agentResult.interaction?.approvalScope==='plan'&&Array.isArray(agentResult.interaction.artifactRefs)&&agentResult.interaction.artifactRefs.some((ref:any)=>['creative-plan.json','plan.json','skills_producer/context/creative-plan.json',...(isScriptFirstProject(project)&&project.script?['creative-script.json']:[])].includes(ref));
-    if((planRaw||isScriptFirstProject(project)&&project.script)&&explicitPlanApproval){const plan=planRaw?validateCreativePlan(planRaw):planObjectFromContext({project,agentResult,artifact:artifactInfo?.artifact});await savePlanRevision({ctx,project,cwd,projectDir,job,plan,agentResult,prepared,artifactInfo,onLog});if(job.recipe?.steps?.length)markRecipeNode(ctx,job,'plan','done','已生成方案','creative-plan.json')}
+    const planApproved=explicitPlanApproval(agentResult.interaction);
+    if((planRaw||isScriptFirstProject(project)&&project.script)&&planApproved){const plan=planRaw?validateCreativePlan(planRaw):planObjectFromContext({project,agentResult,artifact:artifactInfo?.artifact});await savePlanRevision({ctx,project,cwd,projectDir,job,plan,agentResult,prepared,artifactInfo,onLog});if(job.recipe?.steps?.length)markRecipeNode(ctx,job,'plan','done','已生成方案','creative-plan.json')}
 
     else{await ctx.syncWorkspace(projectDir,project,onLog);ctx.pauseForInteraction(project,job,agentResult.interaction,agentResult.sessionId);return false}
    }else if(stage==='keyframes'){
     if(artifactInfo){await saveLegacyKeyframesRevision({ctx,project,cwd,projectDir,job,artifactInfo,prepared,onLog});if(job.recipe?.steps?.length)markRecipeNode(ctx,job,'keyframes','done','关键帧已产出','keyframes.json');if(isScriptFirstProject(project))ctx.openCheckpoint(project,'keyframes')}
    }else if(artifactInfo){
-    if(stage==='production')artifactInfo=await runRecipeSelfCheckGate({ctx,project,job,cwd,prepared,artifactInfo,stage,config,onLog,prompt,fallbackPrompt:freshPrompt,readDirs,allowCorrection:false,task:taskBundle.task});
     await ensureReviewable({ctx,project,cwd,projectDir,job,stage,artifactInfo,prepared,onLog});
     await saveWorkRevision({ctx,project,cwd,projectDir,job,stage,artifactInfo,prepared,onLog,repairOnly:job.repairOnly,sceneId:job.sceneId});
    }
@@ -922,7 +925,6 @@ export async function runCreativeStage(ctx:any,project:any,job:any,projectDir:st
   job.status='completed';
   return false;
  }else if(stage==='audio-review'){
-  job.recipeAudioBeforeDigest=recipeApplies(project)?await studioSourceDigest(cwd):'';
   const runAgentRound=async(promptText:string,roundCtx:any)=>executeCreativeAgent({ctx:roundCtx,project,job,cwd,prompt:promptText,fallbackPrompt:async()=>promptText,readDirs,onLog,phaseLabel:'音频复核'});
   await finalizeUnifiedAudioReview({ctx,project,cwd,projectDir,job,prepared,onLog,runAgentRound});
   return false;
@@ -930,7 +932,7 @@ export async function runCreativeStage(ctx:any,project:any,job:any,projectDir:st
   if(!artifactInfo)throw new Error(collectError||'没有可交付的作品');
   if(stage==='production'&&recipeApplies(project)){
    if(acceptedDraft||recoveredManifest){if(job.recipe?.steps?.length)markRecipeNode(ctx,job,'self-check','skipped',acceptedDraft?'平台复用已批准草稿':'渲染恢复',acceptedDraft?'reuse':'recover')}
-   else artifactInfo=await runRecipeSelfCheckGate({ctx,project,job,cwd,prepared,artifactInfo,stage,config,onLog,prompt,fallbackPrompt:freshPrompt,readDirs,allowCorrection:true,task:taskBundle.task});
+   else{const gated=await runRecipeSelfCheckGate({ctx,project,job,cwd,prepared,artifactInfo,stage,config,onLog,prompt,fallbackPrompt:freshPrompt,readDirs,allowCorrection:true,task:taskBundle.task});if(!gated)return false;artifactInfo=gated}
   }
   // When formal production runs and the only playable preview is HTML
   // without export capability, record that fact (user can still review or

@@ -99,18 +99,20 @@ const SCRIPT_FILE='creative-script.json';
 /** Digest of the plan/script files present at job start. Changed digest means
  *  this job rewrote something; empty string means there was no plan file. */
 export async function planBaselineDigest(cwd:string):Promise<string>{
- const parts:string[]=[];
+ const entries:[string,string][]=[];
  for(const name of [...PLAN_FILES,SCRIPT_FILE]){
-  try{const text=await readFile(path.join(cwd,...name.split('/')),'utf8');parts.push(`${name}\0${sha256(text)}`)}catch{}
+  try{const text=await readFile(path.join(cwd,...name.split('/')),'utf8');entries.push([name,sha256(text)])}catch{}
  }
- return parts.length?sha256(parts.join('\n')):'';
+ return entries.length?JSON.stringify(entries):'';
 }
 
 const hasScriptContent=(script:any)=>Boolean(Array.isArray(script?.paragraphs)&&script.paragraphs.length||Array.isArray(script?.sentences)&&script.sentences.length||String(script?.text||'').trim());
 
 export async function planOutputFresh({cwd,baseline,explicitApproval,scriptFirst}:{cwd:string;baseline?:string;explicitApproval:boolean;scriptFirst:boolean}):Promise<{ok:boolean;file?:string;reason?:string;fallback?:boolean}>{
  const order=scriptFirst?[SCRIPT_FILE,...PLAN_FILES]:[...PLAN_FILES,SCRIPT_FILE];
- let invalid=false,empty=false;
+ let invalid=false,empty=false,unchanged=false;
+ let baselineMap:Record<string,string>={};
+ try{for(const [name,hash] of JSON.parse(baseline||'[]'))if(typeof name==='string'&&typeof hash==='string')baselineMap[name]=hash}catch{}
  for(const name of order){
   let text:string;
   try{text=await readFile(path.join(cwd,...name.split('/')),'utf8')}catch{continue}
@@ -120,11 +122,11 @@ export async function planOutputFresh({cwd,baseline,explicitApproval,scriptFirst
    if(name===SCRIPT_FILE){validateScript(parsed);if(!hasScriptContent(parsed)){empty=true;continue}}
    else{validateCreativePlan(parsed);const summary=String(parsed?.understanding?.summary||'').trim();const hasScript=Boolean(parsed?.script&&hasScriptContent(parsed.script));if(!Array.isArray(parsed?.scenes)||(!parsed.scenes.length&&!hasScript&&!summary)){empty=true;continue}}
   }catch{invalid=true;continue}
-  const changed=(await planBaselineDigest(cwd))!==(baseline??'');
-  if(!changed&&!explicitApproval)return {ok:false,reason:'unchanged'};
+  const changed=baselineMap[name]!==sha256(text);
+  if(!changed&&!explicitApproval){unchanged=true;continue}
   return {ok:true,file:name,...(changed?{}:{reason:'explicit-approval'})};
  }
- return {ok:false,reason:invalid?'invalid':empty?'empty':'missing'};
+ return {ok:false,reason:unchanged?'unchanged':invalid?'invalid':empty?'empty':'missing'};
 }
 
 export function buildStudioCheckInput(project:any,prepared:any,stage:string):StudioCheckInput{

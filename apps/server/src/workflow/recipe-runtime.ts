@@ -101,7 +101,7 @@ export async function enforceRecipeSelfCheck({ctx,project,prepared,job,stage,cwd
   markRecipeNode(ctx,job,'self-check','skipped','无源码工程','无需结构检查');
   return {ok:true,sourceDigest:'',checkedAt:'',items:[]};
  }
- const input=await readStudioCheckInput(cwd,buildStudioCheckInput(project,prepared,stage||'production'));
+ const input=buildStudioCheckInput(project,prepared,stage||'production');
  const report=await runStudioCheck({cwd,input});
  const errors=report.items.filter(item=>item.severity==='error');
  if(errors.length)throw Object.assign(new Error('自查检查未通过：'+errors.map(item=>item.message).join('；')),{code:'check-errors'});

@@ -28,3 +28,11 @@ test('返修类：无报告失败，报告与当前工程一致则通过并写�
  assert.equal(r.ok,true);
  assert.equal(a.artifactInfo.quality.checkReport.ok,true);
 });
+
+test('平台自查使用自己的输入，不信任 agent 可写的 check-input.json',async t=>{
+ const cwd=await mkdtemp(path.join(os.tmpdir(),'recipe-repair-input-'));t.after(()=>rm(cwd,{recursive:true,force:true}));
+ await mkdir(path.join(cwd,'skills_producer/context'),{recursive:true});
+ await writeFile(path.join(cwd,'skills_producer/context/check-input.json'),JSON.stringify({stage:'plan',aspect:'16:9',scriptFirst:false,motionCardIds:[],assetPaths:[]}));
+ const a=argsFor(cwd);
+ await assert.rejects(enforceRecipeSelfCheck({...a,allowPlatformReport:true}),/未找到作品入口/,'篡改快照为 plan 不能绕过 production 入口检查');
+});

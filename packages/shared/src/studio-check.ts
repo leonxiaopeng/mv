@@ -8,7 +8,7 @@ import {normalizePublicSrc,compileTimeline} from '../../timeline-engine/src/comp
 import {validateArtifact} from './contracts.ts';
 import path from 'node:path';
 
-export const STUDIO_EXCLUDED_DIRS=['.runtime','.studio','.studio-tmp','.studio-home','.studio-cache','.studio-render','node_modules','previews','look','.tmp'];
+export const STUDIO_EXCLUDED_DIRS=['.runtime','.studio','.studio-tmp','.studio-home','.studio-cache','.studio-render','node_modules','previews','look','.tmp','.git'];
 export const STUDIO_TEXT_EXTENSIONS=new Set(['.html','.css','.js','.mjs','.cjs','.ts','.tsx','.json','.md','.svg']);
 const CONTEXT_DIR='skills_producer/context';
 
@@ -75,7 +75,7 @@ async function checkIndex(cwd:string,state:CheckState){
  const file=path.join(cwd,'studio-artifacts.json');
  if(!existsSync(file))return;
  const index=await readJson(file);
- if(!index||typeof index!=='object'){add(state,{rule:'index-json',severity:'error',message:'studio-artifacts.json 不是有效 JSON 对象'});return}
+ if(!index||typeof index!=='object'||Array.isArray(index)){add(state,{rule:'index-json',severity:'error',message:'studio-artifacts.json 必须是 JSON 对象'});return}
  const paths:{path:string;label:string;sceneId?:string;base?:string}[]=[];
  const push=(value:unknown,label:string,sceneId?:string,base?:string)=>{if(typeof value==='string'&&value)paths.push({path:value,label,sceneId,base})};
  push(index.storyboard,'storyboard');
@@ -162,7 +162,8 @@ async function checkStoryboard(cwd:string,state:CheckState,input:StudioCheckInpu
  if(!existsSync(file))return;
  const raw=await readJson(file);
  if(raw===undefined){add(state,{rule:'storyboard-json',severity:'error',message:'storyboard.json 不是有效 JSON'});return}
- const artifact=validateArtifact(raw,'production');
+ let artifact:any;
+ try{artifact=validateArtifact(raw,'production')}catch(error:any){add(state,{rule:'storyboard-json',severity:'error',message:'storyboard.json 结构无效：'+error.message});return}
  if(!artifact.scenes.length)add(state,{rule:'storyboard-empty',severity:'error',message:'storyboard.json 没有镜头'});
  for(const scene of artifact.scenes){
   for(const ref of Array.isArray(scene.motionRefs)?scene.motionRefs:[]){
