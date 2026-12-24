@@ -5,7 +5,7 @@ import os from 'node:os';import path from 'node:path';
 import {Store} from '../apps/server/src/database/store.ts';
 import {Workflow} from '../apps/server/src/workflow/machine.ts';
 import {IndexedArtifactAdapter} from '../apps/server/src/artifacts/collector.ts';
-const plan={schemaVersion:2,understanding:{summary:'开场'},style:{direction:'亮'},assets:{existing:[],needs:[]},scenes:[{id:'s1',purpose:'开场',narration:'你好',visual:'标题',durationSeconds:1}],skillSources:[]};
+const script=()=>({source:'用户要求',format:'script',paragraphs:[{id:'p1',narration:'开场',startSeconds:0,endSeconds:1,sceneId:'s1',visualIntent:'标题'}]});
 async function setup(t,execute){
  const root=await mkdtemp(path.join(os.tmpdir(),'recipe-prog-'));t.after(()=>rm(root,{recursive:true,force:true}));
  const store=new Store(root);t.after(()=>store.db.close());
@@ -21,7 +21,7 @@ test('plan job：软步骤来自 progress.json，缺证据标 skipped，plan 完
  const {w,store,p}=await setup(t,async(task,{cwd})=>{
   await ctxWrite(cwd,{jobId:task.id,step:'read-input',detail:'看素材',at:new Date().toISOString()});
   await new Promise(r=>setTimeout(r,500));
-  await writeFile(path.join(cwd,'creative-plan.json'),JSON.stringify(plan));
+  await writeFile(path.join(cwd,'creative-script.json'),JSON.stringify(script()));
   return {workDir:cwd,summary:'完成'};
  });
  w.start(p.id);await w.tick();await w.tick();
@@ -33,7 +33,7 @@ test('plan job：软步骤来自 progress.json，缺证据标 skipped，plan 完
 test('旧 progress.json（jobId 不匹配）被忽略',async t=>{
  const {w,store,p}=await setup(t,async(task,{cwd})=>{
   await ctxWrite(cwd,{jobId:'old-job',step:'code',detail:'旧',at:new Date().toISOString()});
-  await writeFile(path.join(cwd,'creative-plan.json'),JSON.stringify(plan));
+  await writeFile(path.join(cwd,'creative-script.json'),JSON.stringify(script()));
   return {workDir:cwd};
  });
  w.start(p.id);await w.tick();await w.tick();
@@ -63,7 +63,7 @@ test('交互暂停不把 job 记为失败；失败时 running 节点标 failed',
 test('非 recipe 项目 job 没有 recipe 字段',async t=>{
  const root=await mkdtemp(path.join(os.tmpdir(),'recipe-prog-legacy-'));t.after(()=>rm(root,{recursive:true,force:true}));
  const store=new Store(root);t.after(()=>store.db.close());
- const agent={id:'replacement',check:async()=>{},execute:async(task,{cwd})=>{await writeFile(path.join(cwd,'creative-plan.json'),JSON.stringify(plan));return {workDir:cwd}}};
+ const agent={id:'replacement',check:async()=>{},execute:async(task,{cwd})=>{await writeFile(path.join(cwd,'creative-script.json'),JSON.stringify(script()));return {workDir:cwd}}};
  const w=new Workflow({store,root,uploadsRoot:path.join(root,'uploads'),agents:{replacement:agent},artifacts:{indexed:new IndexedArtifactAdapter()},renderer:{check:async()=>{},render:async()=>{}}});
  const p=w.create({title:'旧',brief:'开场',config:{plan:{agent:'replacement',artifact:'indexed'},production:{agent:'replacement',artifact:'indexed'}}});
  w.start(p.id);await w.tick();await w.tick();

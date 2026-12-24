@@ -120,7 +120,12 @@ export async function planOutputFresh({cwd,baseline,explicitApproval,scriptFirst
   let text:string;
   try{text=await readFile(path.join(cwd,...name.split('/')),'utf8')}catch{continue}
   let parsed:any;
-  try{parsed=JSON.parse(text);validateCreativePlan(parsed)}catch{return {ok:false,reason:'invalid'}}
+  try{
+   parsed=JSON.parse(text);validateCreativePlan(parsed);
+   const summary=String(parsed?.understanding?.summary||'').trim();
+   const hasScript=Boolean(parsed?.script&&(Array.isArray(parsed.script.paragraphs)&&parsed.script.paragraphs.length||Array.isArray(parsed.script.sentences)&&parsed.script.sentences.length||String(parsed.script.text||'').trim()));
+   if(!Array.isArray(parsed?.scenes)||(!parsed.scenes.length&&!hasScript&&!summary))return {ok:false,reason:'empty'};
+  }catch{return {ok:false,reason:'invalid'}}
   const changed=(await planBaselineDigest(cwd))!==(baseline??'');
   if(!changed&&!explicitApproval)return {ok:false,reason:'unchanged'};
   return {ok:true,file:name,...(changed?{}:{reason:'explicit-approval'})};

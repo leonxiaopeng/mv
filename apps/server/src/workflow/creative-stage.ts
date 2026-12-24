@@ -13,9 +13,10 @@ import {buildTimelineProject} from '../artifacts/timeline.ts';
 import {ensureNativePublicAssets} from './native-public.ts';
 import {safeFile,fileHash} from '../artifacts/collector.ts';
 import {flowFor} from './flow.ts';
+import {recipeApplies} from './recipe.ts';
 import {assertProductionGate} from './production.ts';
 import {prepareCreativeContext,writeTaskContext,buildCreativePrompt,resolveAgent,effectiveCreationConfig} from './creative-context.ts';
-import {initRecipeRun,startRecipeProgress,syncRecipeProgress,markRecipeNode} from './recipe-runtime.ts';
+import {initRecipeRun,startRecipeProgress,syncRecipeProgress,markRecipeNode,enforceRecipePlanGate} from './recipe-runtime.ts';
 import {publishFinalPreview,watchCreativePreview,previewMatchesManifest} from '../artifacts/live-preview.ts';
 import {sourceDigestOf,previewDigestOf,revisionHashV2,revisionHashInput,CURRENT_HASH_VERSION,hashPlanRevision,approvalPlanDecision} from './revision-hash.ts';
 import {setState} from './transitions.ts';
@@ -732,6 +733,13 @@ export async function runCreativeStage(ctx:any,project:any,job:any,projectDir:st
   workbenchWatcher?.close();
   for(const message of ctx.store.messages(project.id).filter((entry:any)=>entry.status==='queued'&&initialQueued.has(entry.id)))ctx.store.updateMessage({...message,status:'delivered',taskId:job.id});
   delete job._task;
+ }
+ if(recipeApplies(project)&&['plan','plan-update','draft-update'].includes(String(stage))){
+  await enforceRecipePlanGate({ctx,project,job,cwd,agentResult,retry:async(reason:string)=>{
+   const correction=`本轮没有交出可审核方案：${reason}。请写入通过校验的 creative-plan.json（脚本先行项目写 creative-script.json），不要只回复摘要。原任务与授权不变。`;
+   job._task=taskBundle.task;
+   try{const again=await executeCreativeAgent({ctx,project,job,cwd,prompt:correction,fallbackPrompt:freshPrompt,readDirs,onLog,phaseLabel:'方案补轮'});agentResult=again;return again}finally{delete job._task}
+  }});
  }
  if(agentResult?.summary)ctx.store.message({id:randomUUID(),projectId:project.id,taskId:job.id,role:'agent',text:agentResult.summary,createdAt:new Date().toISOString()});
  // Optional: found assets are recorded when the Agent used asset-finder.
