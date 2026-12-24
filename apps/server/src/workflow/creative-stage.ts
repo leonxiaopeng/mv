@@ -371,7 +371,7 @@ async function prepareAudioReview({ctx,project,cwd,projectDir,job,prepared,onLog
  const {manifest,artifact}=await collectArtifact({ctx,project,cwd,job,prepared});
  const previewSource=path.join(projectDir,'previews',revision.jobId+'.mp4');
  let sourceOutput=existsSync(previewSource)?previewSource:null;
- if(!sourceOutput){const actual=path.join(cwd,'.studio-render','audio-review-input.mp4');await mkdir(path.dirname(actual),{recursive:true});await ctx.renderer.render(cwd,artifact,actual,'preview',{manifest,signal:ctx.abort.signal,onLog});sourceOutput=actual}
+ if(!sourceOutput){const actual=path.join(cwd,'.studio-render','audio-review-input.mp4');await mkdir(path.dirname(actual),{recursive:true});await ctx.renderer.render(cwd,artifact,actual,'preview',{manifest,signal:ctx.abort.signal,onLog,loudness:recipeApplies(project)});sourceOutput=actual}
  if(ctx.abort.signal.aborted)throw new Error('用户取消');
  job.audioReviewSource=sourceOutput;
  const mix=await extractMix(cwd,sourceOutput);
@@ -415,7 +415,7 @@ async function finalizeUnifiedAudioReview({ctx,project,cwd,projectDir,job,prepar
   onLog(`\n[音频校准] 检测到变化：镜头 ${changed.join('、')||'无'}${cuesChanged?'；声音 cue 有变化':''}；重新合成整片并再次复核…\n`);
   const rerenderOutput=path.join(cwd,'.studio-render','audio-review.mp4');
   await mkdir(path.dirname(rerenderOutput),{recursive:true});
-  try{await ctx.renderer.render(cwd,artifact,rerenderOutput,'preview',{manifest,partial:false,forceSingleSample:true,onLog,signal:ctx.abort.signal});await cp(rerenderOutput,previewOutput)}
+  try{await ctx.renderer.render(cwd,artifact,rerenderOutput,'preview',{manifest,partial:false,forceSingleSample:true,onLog,signal:ctx.abort.signal,loudness:recipeApplies(project)});await cp(rerenderOutput,previewOutput)}
   catch(error:any){onLog(`\n[音频校准] 重新合成失败：${error.message}\n`);throw error}
   currentOutput=previewOutput;
   const nextMix=await extractMix(cwd,currentOutput);
@@ -1050,7 +1050,7 @@ export async function runCreativeStage(ctx:any,project:any,job:any,projectDir:st
  }
 }
 
-export async function ensureReviewable({ctx,cwd,projectDir,job,stage,artifactInfo,prepared=artifactInfo.prepared,onLog,forceRender=false}:any){
+export async function ensureReviewable({ctx,project,cwd,projectDir,job,stage,artifactInfo,prepared=artifactInfo.prepared,onLog,forceRender=false}:any){
  const {artifact,manifest}=artifactInfo;
  const live=job.livePreview;
  if(job?.recipe?.steps?.length)markRecipeNode(ctx,job,'render','running','逐帧渲染');
@@ -1070,9 +1070,15 @@ export async function ensureReviewable({ctx,cwd,projectDir,job,stage,artifactInf
  await mkdir(path.dirname(outputFile),{recursive:true});
  if(['comp','nmt'].includes(manifest.engine)||job.resumeRenderFromJobId){job.renderCheckpoint=manifest;ctx.store.job(job)}
  const started=Date.now();
+ const renderLog=(text:string)=>{
+  onLog(text);
+  if(!job?.recipe?.steps?.length)return;
+  const match=/(\d{1,3})\s*%/.exec(String(text||''));
+  if(match&&Number(match[1])<=100)markRecipeNode(ctx,job,'render','running',`渲染 ${match[1]}%`);
+ };
  try{
   await ctx.renderer.check(cwd,artifact);
-  const result=await ctx.renderer.render(cwd,artifact,outputFile,stage==='storyboard'?'pilot':'preview',{manifest,onLog,signal:ctx.abort.signal,reusePreview:Boolean(artifact.previewPath)&&!sound?.requiresCues,nativePreviewSince:Date.parse(job.startedAt||job.createdAt)||undefined,...(manifest.engine==='nmt'?{partial:false,forceSingleSample:true}:{})});
+  const result=await ctx.renderer.render(cwd,artifact,outputFile,stage==='storyboard'?'pilot':'preview',{manifest,onLog:renderLog,signal:ctx.abort.signal,reusePreview:Boolean(artifact.previewPath)&&!sound?.requiresCues,nativePreviewSince:Date.parse(job.startedAt||job.createdAt)||undefined,loudness:recipeApplies(project),...(manifest.engine==='nmt'?{partial:false,forceSingleSample:true}:{})});
   job.renderResult=result;
   artifactInfo.quality.sceneResults=result?.sceneResults||null;
   if(result?.warnings?.length)artifact.reviewWarnings=[...new Set([...(artifact.reviewWarnings||[]),...result.warnings])];

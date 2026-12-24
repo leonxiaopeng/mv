@@ -295,7 +295,7 @@ export async function publishCreativePreview({ctx,project,job,cwd,projectDir,onL
    const cueProbe=soundSeeds.requiresCues&&probeHtml&&!soundSeeds.warnings.length?await collectPreviewNmtCues(staged,artifact,frozenFiles,ctx?.abort?.signal):{actual:[],warnings:[]};
    const warnings=[...soundSeeds.warnings,...cueProbe.warnings];
    if(warnings.length)mix={audioReady:false,tracks:Math.max(1,artifact.nmt.audioTracks.length),hasAudio:false,inputDigest:null,mixDigest:null,warnings};
-   else mix=await mixNmtPreviewAudio({cwd:path.join(staged,'project'),artifact,actual:cueProbe.actual,output,signal:ctx?.abort?.signal});
+   else mix=await mixNmtPreviewAudio({cwd:path.join(staged,'project'),artifact,actual:cueProbe.actual,output,signal:ctx?.abort?.signal,loudness:Boolean(project?.recipe||project?.recipeId)});
   }
   if(!mix.audioReady)onLog('\n[实时预览音频] 画面可先查看；音轨未完成实际核验：'+mix.warnings.join('；')+'\n');
   await buildHtmlPlayer(staged,artifact,{audioSrc:mix.audioReady&&mix.hasAudio?'audio.m4a':null});

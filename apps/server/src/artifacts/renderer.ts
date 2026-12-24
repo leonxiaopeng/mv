@@ -76,7 +76,7 @@ export class RemotionRenderer {
   }
   if(a.renderEngine==='nmt'||a.nmt){
    try{
-    const result=await renderHtml({cwd,artifact:a,output,quality,signal:options.signal,onLog:options.onLog,partial:Boolean(options.partial),forceSingleSample:Boolean(options.forceSingleSample),onlyScenes:options.onlyScenes});
+    const result=await renderHtml({cwd,artifact:a,output,quality,signal:options.signal,onLog:options.onLog,partial:Boolean(options.partial),forceSingleSample:Boolean(options.forceSingleSample),onlyScenes:options.onlyScenes,loudness:Boolean(options.loudness)});
     if(result.partial){
      // 局部预览：只校验能验证的通用属性，失败镜头由调用方列入问题清单。
      const checked=await this.validateVideo(output,{...a,scenes:a.scenes.filter((s:any)=>!result.failedScenes?.includes(s.id))},undefined).catch(()=>({warnings:[]}));

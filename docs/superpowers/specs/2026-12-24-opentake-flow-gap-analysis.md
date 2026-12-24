@@ -20,14 +20,17 @@
 | 用户插话 | 运行中排队，下一轮带入；交付后自动开修改轮 | 已有消息队列/会话继续 | 已有 |
 | 联网申请 | Agent 写 network-request.json → 用户允许下一轮联网 | 走素材/供应商与沙箱策略 | 暂不引入（与现有素材库/网络边界冲突，需单独设计） |
 | 交付版本 | vN 视频+海报+段落+说明；人工编辑可带到下一版 | 已有 revision/审批/工作台编辑 | 已有 |
-| 响度标准化 | 程序统一 −14 LUFS / ≤ −1 dBTP | 现有混音未做统一响度 | 暂缓（属音频链路独立改造，不阻塞本次流程） |
-| 渲染百分比进度 | render step progress(0–100) | 只有 running/done | 暂缓（需要 renderer 暴露进度） |
+| 响度标准化 | 程序统一 −14 LUFS / ≤ −1 dBTP | 现有混音只做 limiter | **recipe 混音增加 −14 LUFS/≤−1 dBTP 标准化**（平台侧；非 recipe 保持原样） |
+| 渲染百分比进度 | render step progress(0–100) | 只有 running/done | **recipe 渲染节点显示渲染器日志里的百分比**（原生/comp 有进度时） |
 | 强制一轮打磨 | 只在机检/审片不通过时 | 按需自动修复 | 已按“不过才改一轮”实现 |
 
 ## 本次实际改动
 - `apps/server/src/qa/recipe-media.ts`：成片机检（visual QA 复用 + 全局黑场 + 接触表）。
 - `apps/server/src/workflow/creative-stage.ts`：recipe 生产强制真实渲染；机检失败自动修一轮；渲染失败自动修一轮；机检提示写入 revision.quality 与 reviewWarnings；临时模型失败自动重试一次；对话修改作品也走同一渲染+机检+修复门禁。
 - `apps/server/src/workflow/workbench-apply.ts`：工作台修改应用后的整片渲染也跑机检并自动修一轮。
+- `apps/server/src/workflow/review-repair.ts`：单镜返修渲染出的镜头片段也跑机检，问题写回返修意见。
+- `apps/server/src/workflow/stage-handlers.ts`：刷新整片预览时对 recipe 成片跑机检，提示写入版本质量与审核问题。
+- `apps/server/src/artifacts/audio-mix.ts` + renderer：recipe 混音统一 −14 LUFS / ≤−1 dBTP；预览、音频复核、导出使用同一目标。
 - `apps/server/src/workflow/recipe.ts` / `creative-context.ts`：BRIEF/提示词补“自行完成、不提问、REPORT.md 逐条对照用户要求”。
 - `apps/server/src/workflow/recipe.ts`：`finishRecipeJob` 收尾 running 节点，避免完成后仍显示进行中；audio-review 结束补收尾。
 - 测试：`test/recipe-media-qa.test.mjs`（机检、自动修复、仍不过保留结果、渲染失败修复）、方案补轮/繁忙重试等。
@@ -35,4 +38,3 @@
 ## 尚未借鉴/暂缓的理由
 - 独立看图审片 Agent：OpenTake 默认关闭；当前用确定性机检 + 一轮修复，避免额外模型调用。若用户要求更“像人”的审片，可再按 OpenTake 的 REVIEW_SCHEMA 加可选 reviewer。
 - 联网申请：mv 已有素材供应商/网络边界；直接开放 Agent 联网会破坏授权模型，需要单独设计。
-- 响度标准化：现有音频链路独立，改动面大；先补机检与修复闭环。

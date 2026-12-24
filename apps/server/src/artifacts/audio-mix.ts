@@ -14,10 +14,10 @@ function trackWindow(track:AudioTrack,fps:number,startFrame:number,durationFrame
  return {start,length,offset,skip:Math.max(0,-start)+offset,seconds:Math.min(length-Math.max(0,-start),duration-Math.max(0,start)),gain:track.gainDb||0};
 }
 const trackFilter=(input:number,label:string,window:ReturnType<typeof trackWindow>)=>`[${input}:a]atrim=start=${window.skip}:duration=${window.seconds},asetpts=PTS-STARTPTS,volume=${window.gain}dB,adelay=${Math.round(Math.max(0,window.start)*1000)}:all=1[${label}]`;
-const mixFilter=(labels:string[],duration:number)=>`${labels.map(label=>`[${label}]`).join('')}amix=inputs=${labels.length}:duration=longest:normalize=0,alimiter=limit=0.891:level=0,apad,atrim=duration=${duration}[mix]`;
+const mixFilter=(labels:string[],duration:number,loudness=false)=>`${labels.map(label=>`[${label}]`).join('')}amix=inputs=${labels.length}:duration=longest:normalize=0,alimiter=limit=0.891:level=0${loudness?',loudnorm=I=-14:TP=-1:LRA=11,aresample=48000':''},apad,atrim=duration=${duration}[mix]`;
 
 /** All audio processing remains in FFmpeg. Inputs are task-relative and checked. */
-export async function muxAudio(cwd:string,video:string,output:string,tracks:AudioTrack[],{fps,startFrame=0,durationFrames,signal}:{fps:number;startFrame?:number;durationFrames:number;signal?:AbortSignal}){
+export async function muxAudio(cwd:string,video:string,output:string,tracks:AudioTrack[],{fps,startFrame=0,durationFrames,signal,normalizeLoudness=false}:{fps:number;startFrame?:number;durationFrames:number;signal?:AbortSignal;normalizeLoudness?:boolean}){
  const warnings:string[]=[];const args=['-y','-v','error','-i',video];const filters:string[]=[];let inputs=0;
  const duration=durationFrames/fps;
  for(const track of tracks){
@@ -36,7 +36,7 @@ export async function muxAudio(cwd:string,video:string,output:string,tracks:Audi
  const voice=tracks.some(t=>t.kind==='voice'),music=tracks.some(t=>t.kind==='music');
  // A conservative limiter prevents clipping; creative ducking stays in the
  // explicit gains/automation of the authored tracks, rather than guessing speech.
- filters.push(mixFilter(labels,duration));
+ filters.push(mixFilter(labels,duration,normalizeLoudness));
  args.push('-filter_complex',filters.join(';'),'-map','0:v:0','-map','[mix]','-c:v','copy','-c:a','aac','-b:a','192k','-t',String(duration),'-movflags','+faststart',output);
  try{await run('ffmpeg',args,{cwd,signal})}
  catch(error:any){if(signal?.aborted)throw error;await cp(video,output);warnings.push('音效混音失败，保留画面继续交审：'+error.message)}
@@ -99,7 +99,7 @@ export async function previewSoundSeeds(cwd:string,artifact:any){
 }
 
 const audioFormats:Record<string,string>={'.wav':'wav','.mp3':'mp3','.m4a':'mov','.aac':'aac','.flac':'flac','.ogg':'ogg','.opus':'ogg','.mp4':'mov','.mov':'mov','.webm':'matroska'};
-export async function mixNmtPreviewAudio({cwd,artifact,actual,output,signal}:{cwd:string;artifact:any;actual:any[];output:string;signal?:AbortSignal}){
+export async function mixNmtPreviewAudio({cwd,artifact,actual,output,signal,loudness=false}:{cwd:string;artifact:any;actual:any[];output:string;signal?:AbortSignal;loudness?:boolean}){
  await rm(output,{force:true});
  const inputs=await readPreviewSoundPlan(cwd,artifact);
  const fps=Number(artifact?.fps),durationFrames=(artifact?.scenes||[]).reduce((n:number,s:any)=>Math.max(n,Number(s.startFrame||0)+Number(s.durationFrames||0)),0);
@@ -134,7 +134,7 @@ export async function mixNmtPreviewAudio({cwd,artifact,actual,output,signal}:{cw
    args.push(...input);
    const label='a'+labels.length;filters.push(trackFilter(labels.length,label,window));labels.push(label);
   }
-  filters.push(mixFilter(labels,duration));
+  filters.push(mixFilter(labels,duration,loudness));
   await mkdir(path.dirname(output),{recursive:true});
   args.push('-filter_complex',filters.join(';'),'-map','[mix]','-vn','-c:a','aac','-b:a','192k','-t',String(duration),output);
   await run('ffmpeg',args,{signal});

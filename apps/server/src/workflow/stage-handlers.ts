@@ -37,9 +37,21 @@ export async function runPreviewRefreshStage(ctx:any, project:any, job:any, proj
     if(ctx.abort.signal.aborted)throw new Error('用户取消');
     const video=await verifyCurrentReviewVideo(projectDir,job,ctx.abort.signal);
     if(stage==='production')await (await import('../artifacts/audio-mix.ts')).assertNmtReviewAudio(cwd,artifact,rendered,video);
+    let mediaQa:any=null;
+    if(recipeApplies(project)&&needsRecipeSelfCheck({manifest,artifact})){
+     try{
+      const {runRecipeMediaQa}=await import('../qa/recipe-media.ts');
+      const qa=await runRecipeMediaQa({video:output,artifact,manifest,outputDir:path.join(projectDir,'.studio','qa',job.id)});
+      mediaQa={...qa,frames:undefined};
+      if(qa.warnings.length){
+       artifact.reviewWarnings=[...new Set([...(artifact.reviewWarnings||[]),...qa.warnings])];
+       onLog(`[整片预览] 机检提示：${qa.warnings.join('；')}\n`);
+      }
+     }catch(error:any){onLog(`[整片预览] 机检未完成（不阻塞预览）：${error.message}\n`)}
+    }
     const hashInput=revisionHashInput({project,planDecision:project.revisions?.plan?.plan||null,sourceDigest:sourceDigestOf(manifest),previewDigest:previewDigestOf(video),mediaConfig:{fps:artifact.fps,width:artifact.width,height:artifact.height}});
     project.revisionHistory||=[];project.revisionHistory.push({stage,revision});
-    project.revisions[stage]={...revision,artifactManifest:manifest,artifact,jobId:job.id,hashVersion:CURRENT_HASH_VERSION,hashInput,hash:revisionHashV2(hashInput),sourceDigest:hashInput.sourceDigest,previewDigest:hashInput.previewDigest,quality:{...(revision.quality||{}),currentReviewVideo:video},livePreview:null,reviewVerified:true,previewStale:false,previewRefreshedAt:new Date().toISOString(),draft:{...(revision.draft||{}),preview:video.path,livePreview:null,playerUrl:null}};
+    project.revisions[stage]={...revision,artifactManifest:manifest,artifact,jobId:job.id,hashVersion:CURRENT_HASH_VERSION,hashInput,hash:revisionHashV2(hashInput),sourceDigest:hashInput.sourceDigest,previewDigest:hashInput.previewDigest,quality:{...(revision.quality||{}),currentReviewVideo:video,...(mediaQa?{mediaQa}:{})},livePreview:null,reviewVerified:true,previewStale:false,previewRefreshedAt:new Date().toISOString(),draft:{...(revision.draft||{}),preview:video.path,livePreview:null,playerUrl:null,...(mediaQa?.warnings?.length?{issues:[...(revision.draft?.issues||[]),...mediaQa.warnings.map((message:string)=>({kind:'other',sceneId:null,message,source:'platform'}))]}: {})}};
     if(stage==='plan'){
      const updated=project.revisions.plan;
      Object.assign(updated,{hash:revision.hash,hashVersion:revision.hashVersion,hashInput:revision.hashInput,soundNeedsRefresh:false});
@@ -121,7 +133,7 @@ export async function runExportStage(ctx:any, project:any, job:any, projectDir:s
       assert(!errors.length,'自查检查未通过：'+errors.map(item=>item.message).join('；'));
      }
      onLog(`[高清导出] 使用${engineLabel}渲染高清成片…\n`);
-     await ctx.renderer.render(revision.cwd,revision.artifact,path.join(cwd,'final.mp4'),'final',{manifest:revision.artifactManifest,onLog,signal:ctx.abort.signal});
+     await ctx.renderer.render(revision.cwd,revision.artifact,path.join(cwd,'final.mp4'),'final',{manifest:revision.artifactManifest,onLog,signal:ctx.abort.signal,loudness:recipeApplies(project)});
     }
     if(ctx.abort.signal.aborted)throw new Error('用户取消');
     project.outputJob=job.id;

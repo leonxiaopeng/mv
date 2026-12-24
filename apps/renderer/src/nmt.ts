@@ -113,7 +113,7 @@ async function verifySceneClip(clip:string,artifact:any,scene:any,signal?:AbortS
  return {verified:true,frames:Number(stream.nb_read_frames),width:stream.width,height:stream.height};
 }
 
-export async function renderHtml({cwd,artifact:a,output,quality='preview',sceneId,signal,onLog=()=>{},partial=false,forceSingleSample=false,onlyScenes}:{cwd:string;artifact:any;output:string;quality?:string;sceneId?:string;signal?:AbortSignal;onLog?:(s:string)=>void;partial?:boolean;forceSingleSample?:boolean;onlyScenes?:string[]}){
+export async function renderHtml({cwd,artifact:a,output,quality='preview',sceneId,signal,onLog=()=>{},partial=false,forceSingleSample=false,onlyScenes,loudness=false}:{cwd:string;artifact:any;output:string;quality?:string;sceneId?:string;signal?:AbortSignal;onLog?:(s:string)=>void;partial?:boolean;forceSingleSample?:boolean;onlyScenes?:string[];loudness?:boolean}){
  const spec:NmtProject=a.nmt;if(!spec?.entry)throw new Error('NMT 产物缺少 HTML 入口');
  // 素材创作固定每帧只截图一次：忽略产物里的运动模糊多采样声明。
  const samples=forceSingleSample||quality!=='final'?1:(spec.motionBlurSamples??1);
@@ -229,7 +229,7 @@ export async function renderHtml({cwd,artifact:a,output,quality='preview',sceneI
  const sound=await prepareSoundEvents(cwd,a,{actual,changedSceneIds:scenes.map((s:any)=>s.id)});
  const tracks=[...(spec.audioTracks||[]),...sound.events.filter(e=>e.status==='resolved'&&e.file&&Number.isInteger(e.frame)).map(e=>({file:e.file!,startFrame:e.frame-(e.anchorOffsetFrames||0),durationFrames:e.durationFrames,gainDb:e.gainDb,sourceOffsetSeconds:e.sourceOffsetSeconds,kind:'sfx' as const}))];
  const renderedScenesList=scenes.filter((s:any)=>renderedSceneIds.includes(s.id));
- const mixed=await muxAudio(cwd,silent,output,tracks,{fps:a.fps,startFrame:renderedScenesList[0]?.startFrame||0,durationFrames:renderedScenesList.reduce((n:number,s:any)=>n+s.durationFrames,0),signal});
+ const mixed=await muxAudio(cwd,silent,output,tracks,{fps:a.fps,startFrame:renderedScenesList[0]?.startFrame||0,durationFrames:renderedScenesList.reduce((n:number,s:any)=>n+s.durationFrames,0),signal,normalizeLoudness:loudness});
  for(const relative of [...tracks.map(track=>track.file),'sound-plan.json','audio/sfx-index.json']){const safe=await safePreviewFile(cwd,relative);if(safe)renderInputs.set(safe.relative,await fileHash(safe.file))}
  const result={engine:'nmt',sceneResults,renderInputs:[...renderInputs].sort(([a],[b])=>a.localeCompare(b)).map(([path,sha256])=>({path,sha256})),soundEvents:sound.events,captures,renderedScenes,reusedScenes,durationMs:Date.now()-started,warnings:[...sound.warnings,...mixed.warnings],...(failed.length?{partial:true,failedScenes:failed.map(f=>f.sceneId),renderErrors:failed}:{})};
  await writeFile(path.join(root,'last-render.json'),JSON.stringify(result,null,2));return result;

@@ -222,6 +222,16 @@ ${priorArtifact.nmt?'现有作品是 NMT：保留真实入口索引，按本轮�
    }
   }
   if(ctx.abort.signal.aborted)throw new Error('用户取消');
+  if(recipeApplies(project)&&clipAvailable&&afterScene){
+   try{
+    const {runRecipeMediaQa}=await import('../qa/recipe-media.ts');
+    const qaArtifact={...artifact,scenes:[afterScene],requireAudio:false};
+    const media=await runRecipeMediaQa({video:clipFile,artifact:qaArtifact,manifest,outputDir:path.join(projectDir,'.studio','qa',job.id+'-clip')});
+    quality.mediaQa={...media,frames:undefined};
+    if(media.warnings.length)repairHints.push('返修镜头机检提示：'+media.warnings.slice(0,6).join('；'));
+    if(job.recipe?.steps?.length)markRecipeNode(ctx,job,'review',media.ok?'done':'done',media.ok?'返修镜头机检通过':`返修镜头机检仍有提示：${media.warnings.slice(0,2).join('；')}`);
+   }catch(error:any){repairHints.push('返修镜头机检未完成：'+error.message)}
+  }
   const newJobId=job.id;
   const live=job.livePreview?.snapshotJobId===job.id&&previewMatchesManifest(job.livePreview,manifest)?job.livePreview:null;
   const hashInput=revisionHashInput({project,planDecision:project.revisions?.plan?.plan||null,sourceDigest:sourceDigestOf(manifest),previewDigest:previewDigestOf(live),mediaConfig:{fps:artifact.fps,width:artifact.width,height:artifact.height}});
