@@ -848,7 +848,7 @@ export async function runCreativeStage(ctx:any,project:any,job:any,projectDir:st
   return false;
  }
  if(collectError&&!['plan','audio-review','conversation','draft-update','plan-update'].includes(stage)){
-  if(isScriptFirstProject(project)||ctx.abort.signal.aborted||job.creativeContinuation||!job.sessionId||recoveredManifest)throw new Error(collectError);
+  if((isScriptFirstProject(project)&&!recipeApplies(project))||ctx.abort.signal.aborted||job.creativeContinuation||!job.sessionId||recoveredManifest)throw new Error(collectError);
   job.creativeContinuation=true;ctx.store.job(job);job._task=taskBundle.task;
   const correction=`继续当前项目会话；本轮作品未能收集：${collectError}。只修复该实际问题，交付可播放作品，遵循 ${taskBundle.contextFile} 原有授权范围。`;
   try{const second=await executeCreativeAgent({ctx,project,job,cwd,prompt:correction,fallbackPrompt:freshPrompt,readDirs,onLog});if(second?.interaction){ctx.pauseForInteraction(project,job,second.interaction,second.sessionId);return false}}finally{delete job._task}

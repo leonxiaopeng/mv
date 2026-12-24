@@ -47,7 +47,7 @@ test('节点只向前推进，不倒退，不编造完成时间',()=>{
  assert.equal(job.recipe.steps.find(s=>s.id==='deliver').state,'skipped');
 });
 
-test('方案新鲜度：本 job 改写或显式批准才算产出',async t=>{
+test('方案新鲜度：本 job 改写或显式批准才算产出，plan/script 二选一',async t=>{
  const cwd=await mkdtemp(path.join(os.tmpdir(),'recipe-plan-'));t.after(()=>rm(cwd,{recursive:true,force:true}));
  assert.deepEqual(await planOutputFresh({cwd,baseline:undefined,explicitApproval:false,scriptFirst:false}),{ok:false,reason:'missing'});
  const plan={schemaVersion:2,understanding:{summary:'x'},style:{direction:''},assets:{existing:[],needs:[]},scenes:[],skillSources:[]};
@@ -59,11 +59,14 @@ test('方案新鲜度：本 job 改写或显式批准才算产出',async t=>{
  assert.equal((await planOutputFresh({cwd,baseline,explicitApproval:true,scriptFirst:false})).ok,true,'显式批准可复用既有文件');
  await writeFile(path.join(cwd,'creative-plan.json'),JSON.stringify({...plan,understanding:{summary:'y'}}));
  assert.equal((await planOutputFresh({cwd,baseline,explicitApproval:false,scriptFirst:false})).ok,true,'文件改写过算产出');
- assert.equal((await planOutputFresh({cwd,baseline,explicitApproval:false,scriptFirst:true})).ok,false,'scriptFirst 只认 creative-script.json');
- await writeFile(path.join(cwd,'creative-script.json'),JSON.stringify({source:'用户要求',format:'script',paragraphs:[]}));
- assert.equal((await planOutputFresh({cwd,baseline,explicitApproval:false,scriptFirst:true})).ok,true);
- await writeFile(path.join(cwd,'creative-script.json'),'[]');
- assert.equal((await planOutputFresh({cwd,baseline,explicitApproval:false,scriptFirst:true})).ok,false,'未通过脚本校验不算');
+ assert.equal((await planOutputFresh({cwd,baseline,explicitApproval:false,scriptFirst:true})).ok,true,'脚本先行也接受通过校验的 creative-plan.json');
+ const cwd2=await mkdtemp(path.join(os.tmpdir(),'recipe-script-'));t.after(()=>rm(cwd2,{recursive:true,force:true}));
+ await writeFile(path.join(cwd2,'creative-script.json'),JSON.stringify({source:'用户要求',format:'script',paragraphs:[]}));
+ assert.equal((await planOutputFresh({cwd:cwd2,baseline:undefined,explicitApproval:false,scriptFirst:true})).ok,false,'空脚本不算方案');
+ await writeFile(path.join(cwd2,'creative-script.json'),JSON.stringify({source:'用户要求',format:'script',paragraphs:[{id:'p1',narration:'你好',startSeconds:0,endSeconds:1}]}));
+ assert.equal((await planOutputFresh({cwd:cwd2,baseline:undefined,explicitApproval:false,scriptFirst:true})).ok,true);
+ await writeFile(path.join(cwd2,'creative-script.json'),'[]');
+ assert.equal((await planOutputFresh({cwd:cwd2,baseline:undefined,explicitApproval:false,scriptFirst:true})).ok,false,'未通过脚本校验不算');
 });
 
 test('BRIEF 列出任务、画幅、风格、素材、口播事实与工具',()=>{

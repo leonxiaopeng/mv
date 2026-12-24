@@ -4,7 +4,7 @@ import {existsSync} from 'node:fs';
 import {pathToFileURL} from 'node:url';
 import {validateTimeline} from '../../timeline-engine/src/validate.ts';
 import {motionComponents} from '../../timeline-engine/src/render-plan.ts';
-import {normalizePublicSrc} from '../../timeline-engine/src/compile.ts';
+import {normalizePublicSrc,compileTimeline} from '../../timeline-engine/src/compile.ts';
 import {validateArtifact} from './contracts.ts';
 import path from 'node:path';
 
@@ -15,7 +15,7 @@ const CONTEXT_DIR='skills_producer/context';
 export function isExcludedFromDigest(relativePath:string){
  const rel=String(relativePath||'').replace(/\\/g,'/').replace(/^\.\//,'');
  if(rel===CONTEXT_DIR||rel.startsWith(CONTEXT_DIR+'/'))return true;
- if(rel==='audio'||rel.startsWith('audio/'))return true;
+ if(['audio','review','output'].includes(rel.split('/')[0]))return true;
  return rel.split('/').some(segment=>STUDIO_EXCLUDED_DIRS.includes(segment));
 }
 
@@ -76,12 +76,15 @@ async function checkIndex(cwd:string,state:CheckState){
  if(!existsSync(file))return;
  const index=await readJson(file);
  if(!index||typeof index!=='object'){add(state,{rule:'index-json',severity:'error',message:'studio-artifacts.json 不是有效 JSON 对象'});return}
- const paths:{path:string;label:string;sceneId?:string}[]=[];
- const push=(value:unknown,label:string,sceneId?:string)=>{if(typeof value==='string'&&value)paths.push({path:value,label,sceneId})};
+ const paths:{path:string;label:string;sceneId?:string;base?:string}[]=[];
+ const push=(value:unknown,label:string,sceneId?:string,base?:string)=>{if(typeof value==='string'&&value)paths.push({path:value,label,sceneId,base})};
  push(index.storyboard,'storyboard');
  push(index.preview,'preview');
  push(index.comp,'comp');
  push(index.audio,'audio');
+ push(index.timeline,'timeline');
+ push(index.html,'html');
+ if(index.engine==='html')push(index.entry,'entry');
  if(index.nmt&&typeof index.nmt==='object'){
   push(index.nmt.entry,'nmt.entry');
   for(const dep of Array.isArray(index.nmt.dependencies)?index.nmt.dependencies:[])push(dep,'nmt.dependencies');
@@ -92,13 +95,22 @@ async function checkIndex(cwd:string,state:CheckState){
   for(const track of Array.isArray(index.nmt.audioTracks)?index.nmt.audioTracks:[])push(track?.file,'nmt.audioTracks.file');
  }
  if(index.remotion&&typeof index.remotion==='object'){
+  const root=isSafeRelative(index.remotion.root)?String(index.remotion.root):null;
   push(index.remotion.root,'remotion.root');
-  push(index.remotion.entry,'remotion.entry');
-  push(index.remotion.componentModule,'remotion.componentModule');
+  if(root===null&&typeof index.remotion.root==='string'&&index.remotion.root)push(index.remotion.root,'remotion.root');
+  push(index.remotion.entry,'remotion.entry',undefined,root||'.');
+  push(index.remotion.componentModule,'remotion.componentModule',undefined,root||'.');
  }
  for(const entry of paths){
   if(!isSafeRelative(entry.path)){add(state,{rule:'index-path',severity:'error',sceneId:entry.sceneId,message:`${entry.label} 必须是工作目录内的相对路径：${entry.path}`});continue}
-  if(!existsSync(path.join(cwd,...entry.path.split('/'))))add(state,{rule:'index-path',severity:'error',sceneId:entry.sceneId,message:`${entry.label} 指向的文件不存在：${entry.path}`});
+  if(!existsSync(path.join(cwd,...String(entry.base||'.').split('/'),...entry.path.split('/'))))add(state,{rule:'index-path',severity:'error',sceneId:entry.sceneId,message:`${entry.label} 指向的文件不存在：${entry.path}`});
+ }
+}
+
+function checkLayers(cwd:string,layers:any[],sceneId:string|undefined,state:CheckState){
+ for(const layer of Array.isArray(layers)?layers:[]){
+  if(layer?.kind==='motion'&&typeof layer.component==='string'&&!(layer.component in motionComponents))add(state,{rule:'unknown-motion',severity:'error',sceneId,message:`动效组件未注册：${layer.component}`});
+  if((layer?.kind==='image'||layer?.kind==='video')&&typeof layer.src==='string'&&!assetExists(cwd,layer.src))add(state,{rule:'missing-asset',severity:'warning',sceneId,message:`素材不存在：${layer.src}`});
  }
 }
 
@@ -106,10 +118,7 @@ function checkTimelineRaw(cwd:string,timeline:any,state:CheckState){
  const scenes=Array.isArray(timeline?.scenes)?timeline.scenes:[];
  const total=scenes.reduce((sum:number,scene:any)=>sum+Number(scene?.durationFrames||0),0);
  for(const scene of scenes){
-  for(const layer of Array.isArray(scene?.layers)?scene.layers:[]){
-   if(layer?.kind==='motion'&&typeof layer.component==='string'&&!(layer.component in motionComponents))add(state,{rule:'unknown-motion',severity:'error',sceneId:scene?.id,message:`动效组件未注册：${layer.component}`});
-   if((layer?.kind==='image'||layer?.kind==='video')&&typeof layer.src==='string'&&!assetExists(cwd,layer.src))add(state,{rule:'missing-asset',severity:'warning',sceneId:scene?.id,message:`素材不存在：${layer.src}`});
-  }
+  checkLayers(cwd,scene?.layers||[],scene?.id,state);
   if((scene?.background?.kind==='image'||scene?.background?.kind==='video')&&typeof scene.background.src==='string'&&!assetExists(cwd,scene.background.src))add(state,{rule:'missing-asset',severity:'warning',sceneId:scene?.id,message:`背景素材不存在：${scene.background.src}`});
  }
  for(const cue of Array.isArray(timeline?.subtitles?.cues)?timeline.subtitles.cues:[]){
@@ -123,8 +132,29 @@ async function checkTimeline(cwd:string,state:CheckState){
  if(!existsSync(file))return;
  const raw=await readJson(file);
  if(raw===undefined){add(state,{rule:'timeline-json',severity:'error',message:'timeline.json 不是有效 JSON'});return}
- try{validateTimeline(raw)}catch(error:any){add(state,{rule:'timeline-json',severity:'error',message:'timeline.json 结构无效：'+error.message})}
- checkTimelineRaw(cwd,raw,state);
+ if(raw&&typeof raw==='object'&&!Array.isArray(raw)){
+  if(raw.schemaVersion===1){
+   try{validateTimeline(raw)}catch(error:any){add(state,{rule:'timeline-json',severity:'error',message:'timeline.json 结构无效：'+error.message})}
+   checkTimelineRaw(cwd,raw,state);
+   return;
+  }
+  if(Array.isArray(raw.scenes)){
+   if(raw.version!==1){add(state,{rule:'timeline-json',severity:'warning',message:'timeline.json 不是 version 1 的 sidecar，已忽略（按分镜生成结构时间轴）'});return}
+   const sb=await readJson(path.join(cwd,'storyboard.json'));
+   if(sb){
+    try{const artifact=validateArtifact(sb,'production');if(artifact.scenes.length){const compiled=compileTimeline({storyboard:artifact,sidecar:raw});validateTimeline(compiled)}}catch(error:any){add(state,{rule:'timeline-json',severity:'warning',message:'timeline.json sidecar 有无法接受的字段，平台会按分镜生成时间轴：'+error.message})}
+   }
+   for(const scene of raw.scenes as any[]){
+    for(const layer of Array.isArray(scene?.layers)?scene.layers:[]){
+     if(layer?.kind==='motion'&&typeof layer.component==='string'&&!(layer.component in motionComponents))add(state,{rule:'unknown-motion',severity:'warning',sceneId:scene?.id,message:`动效组件未注册（sidecar 会跳过该图层）：${layer.component}`});
+     if((layer?.kind==='image'||layer?.kind==='video')&&typeof layer.src==='string'&&!assetExists(cwd,layer.src))add(state,{rule:'missing-asset',severity:'warning',sceneId:scene?.id,message:`素材不存在：${layer.src}`});
+    }
+    if((scene?.background?.kind==='image'||scene?.background?.kind==='video')&&typeof scene.background.src==='string'&&!assetExists(cwd,scene.background.src))add(state,{rule:'missing-asset',severity:'warning',sceneId:scene?.id,message:`背景素材不存在：${scene.background.src}`});
+   }
+   return;
+  }
+ }
+ add(state,{rule:'timeline-json',severity:'error',message:'timeline.json 结构无效：需要 schemaVersion=1 的时间轴或 version=1 的 sidecar'});
 }
 
 async function checkStoryboard(cwd:string,state:CheckState,input:StudioCheckInput){
@@ -147,8 +177,8 @@ async function checkStoryboard(cwd:string,state:CheckState,input:StudioCheckInpu
 
 function checkEntry(cwd:string,input:StudioCheckInput,state:CheckState){
  if(input.stage!=='production')return;
- const entries=['studio-artifacts.json','storyboard.json','timeline.json','artifact.json'];
- if(!entries.some(name=>existsSync(path.join(cwd,name))))add(state,{rule:'artifact-entry',severity:'error',message:'未找到作品入口：需要 studio-artifacts.json、storyboard.json、timeline.json 或 artifact.json'});
+ const entries=['studio-artifacts.json','artifact.json','storyboard.json','timeline.json','index.html','remotion/src/index.tsx','src/index.tsx'];
+ if(!entries.some(name=>existsSync(path.join(cwd,name))))add(state,{rule:'artifact-entry',severity:'error',message:'未找到作品入口：需要 studio-artifacts.json、storyboard.json、timeline.json、artifact.json、index.html 或 remotion/src/index.tsx'});
 }
 
 export async function runStudioCheck({cwd,input}:{cwd:string;input:StudioCheckInput}):Promise<StudioCheckReport>{

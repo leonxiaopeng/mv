@@ -59,3 +59,31 @@ test('CLI check 写报告并按 error 返回退出码；progress 写 jobId',asyn
  await writeFile(path.join(cwd,'studio-artifacts.json'),JSON.stringify({engine:'nmt',nmt:{entry:'gone.html'}}));
  await assert.rejects(execFileAsync(process.execPath,[mod,'check'],{cwd}),e=>e.code===1);
 });
+
+test('timeline.json sidecar（version 1）按合法时间轴处理，不因缺少 schemaVersion 误报',async t=>{
+ const cwd=await ws(t);await writeFile(path.join(cwd,'storyboard.json'),JSON.stringify(storyboard()));
+ await writeFile(path.join(cwd,'timeline.json'),JSON.stringify({version:1,scenes:[{id:'s1',layers:[{kind:'text',text:'你好'}]}]}));
+ let r=await runStudioCheck({cwd,input:input()});
+ assert.equal(r.ok,true);assert.equal(r.items.filter(i=>i.severity==='error').length,0);
+ await writeFile(path.join(cwd,'timeline.json'),JSON.stringify({version:1,scenes:[{id:'s1',layers:[{kind:'motion',component:'nope'}]}]}));
+ r=await runStudioCheck({cwd,input:input()});
+ assert.equal(r.ok,true);assert.ok(r.items.some(i=>i.rule==='unknown-motion'&&i.severity==='warning'),'sidecar 未知组件沿用平台跳过+警告的降级规则');
+ await writeFile(path.join(cwd,'timeline.json'),JSON.stringify({version:2,scenes:[{id:'s1',layers:[]}]}));
+ r=await runStudioCheck({cwd,input:input()});
+ assert.equal(r.ok,true);assert.ok(r.items.some(i=>i.rule==='timeline-json'&&i.severity==='warning'),'错误版本 sidecar 沿用现有忽略语义');
+});
+
+test('remotion 入口按 root 解析；原生自动发现入口不误报',async t=>{
+ const cwd=await ws(t);await writeFile(path.join(cwd,'storyboard.json'),JSON.stringify(storyboard()));
+ await mkdir(path.join(cwd,'native/src'),{recursive:true});
+ await writeFile(path.join(cwd,'native/src/index.tsx'),'x');await writeFile(path.join(cwd,'native/src/video.tsx'),'x');
+ await writeFile(path.join(cwd,'studio-artifacts.json'),JSON.stringify({engine:'native',storyboard:'storyboard.json',remotion:{root:'native',entry:'src/index.tsx',componentModule:'src/video.tsx'}}));
+ assert.equal((await runStudioCheck({cwd,input:input()})).ok,true);
+ await writeFile(path.join(cwd,'studio-artifacts.json'),JSON.stringify({engine:'native',storyboard:'storyboard.json',remotion:{root:'native',entry:'src/missing.tsx'}}));
+ const r=await runStudioCheck({cwd,input:input()});
+ assert.ok(r.items.some(i=>i.rule==='index-path'&&i.severity==='error'));
+ const auto=await ws(t);await mkdir(path.join(auto,'remotion/src'),{recursive:true});await writeFile(path.join(auto,'remotion/src/index.tsx'),'x');
+ assert.equal((await runStudioCheck({cwd:auto,input:input()})).ok,true,'自动发现 remotion 入口不算缺入口');
+ const html=await ws(t);await writeFile(path.join(html,'index.html'),'<html></html>');
+ assert.equal((await runStudioCheck({cwd:html,input:input()})).ok,true,'纯 index.html 入口不算缺入口');
+});

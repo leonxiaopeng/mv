@@ -1,6 +1,9 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,readFile,writeFile,rm,access} from 'node:fs/promises';
+import {execFile} from 'node:child_process';
+import {promisify} from 'node:util';
+const execFileAsync=promisify(execFile);
 import os from 'node:os';import path from 'node:path';
 import {Store} from '../apps/server/src/database/store.ts';
 import {Workflow} from '../apps/server/src/workflow/machine.ts';
@@ -37,6 +40,13 @@ test('recipe 项目冻结标记、写 BRIEF/check-input/studio.mjs、提示词�
  assert.equal(seen[0].task.tools.studio,'skills_producer/context/studio.mjs');
  assert.match(seen[0].prompt,/BRIEF\.md/);assert.match(seen[0].prompt,/studio\.mjs/);
  await access(path.join(ctxDir,'studio.mjs'));
+ await writeFile(path.join(ctxDir,'task.json'),JSON.stringify({id:'job-x'}));
+ await execFileAsync(process.execPath,[path.join(ctxDir,'studio.mjs'),'check'],{cwd});
+ const report=JSON.parse(await readFile(path.join(ctxDir,'check-report.json'),'utf8'));
+ assert.equal(report.ok,true);assert.match(report.sourceDigest,/^[0-9a-f]{64}$/);
+ await execFileAsync(process.execPath,[path.join(ctxDir,'studio.mjs'),'progress','plan','写方案'],{cwd});
+ const progress=JSON.parse(await readFile(path.join(ctxDir,'progress.json'),'utf8'));
+ assert.equal(progress.jobId,'job-x');
 });
 
 test('非 recipe 项目不写 BRIEF，提示词不含 BRIEF',async t=>{

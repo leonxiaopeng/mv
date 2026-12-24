@@ -106,31 +106,25 @@ export async function planBaselineDigest(cwd:string):Promise<string>{
  return parts.length?sha256(parts.join('\n')):'';
 }
 
+const hasScriptContent=(script:any)=>Boolean(Array.isArray(script?.paragraphs)&&script.paragraphs.length||Array.isArray(script?.sentences)&&script.sentences.length||String(script?.text||'').trim());
+
 export async function planOutputFresh({cwd,baseline,explicitApproval,scriptFirst}:{cwd:string;baseline?:string;explicitApproval:boolean;scriptFirst:boolean}):Promise<{ok:boolean;file?:string;reason?:string}>{
- if(scriptFirst){
-  let text:string;
-  try{text=await readFile(path.join(cwd,SCRIPT_FILE),'utf8')}catch{return {ok:false,reason:'missing'}}
-  let parsed:any;
-  try{parsed=JSON.parse(text);validateScript(parsed)}catch{return {ok:false,reason:'invalid'}}
-  const changed=(await planBaselineDigest(cwd))!==(baseline??'');
-  if(!changed&&!explicitApproval)return {ok:false,reason:'unchanged'};
-  return {ok:true,file:SCRIPT_FILE,...(changed?{}:{reason:'explicit-approval'})};
- }
- for(const name of PLAN_FILES){
+ const order=scriptFirst?[SCRIPT_FILE,...PLAN_FILES]:[...PLAN_FILES,SCRIPT_FILE];
+ let invalid=false,empty=false;
+ for(const name of order){
   let text:string;
   try{text=await readFile(path.join(cwd,...name.split('/')),'utf8')}catch{continue}
   let parsed:any;
   try{
-   parsed=JSON.parse(text);validateCreativePlan(parsed);
-   const summary=String(parsed?.understanding?.summary||'').trim();
-   const hasScript=Boolean(parsed?.script&&(Array.isArray(parsed.script.paragraphs)&&parsed.script.paragraphs.length||Array.isArray(parsed.script.sentences)&&parsed.script.sentences.length||String(parsed.script.text||'').trim()));
-   if(!Array.isArray(parsed?.scenes)||(!parsed.scenes.length&&!hasScript&&!summary))return {ok:false,reason:'empty'};
-  }catch{return {ok:false,reason:'invalid'}}
+   parsed=JSON.parse(text);
+   if(name===SCRIPT_FILE){validateScript(parsed);if(!hasScriptContent(parsed)){empty=true;continue}}
+   else{validateCreativePlan(parsed);const summary=String(parsed?.understanding?.summary||'').trim();const hasScript=Boolean(parsed?.script&&hasScriptContent(parsed.script));if(!Array.isArray(parsed?.scenes)||(!parsed.scenes.length&&!hasScript&&!summary)){empty=true;continue}}
+  }catch{invalid=true;continue}
   const changed=(await planBaselineDigest(cwd))!==(baseline??'');
   if(!changed&&!explicitApproval)return {ok:false,reason:'unchanged'};
   return {ok:true,file:name,...(changed?{}:{reason:'explicit-approval'})};
  }
- return {ok:false,reason:'missing'};
+ return {ok:false,reason:invalid?'invalid':empty?'empty':'missing'};
 }
 
 export function buildStudioCheckInput(project:any,prepared:any,stage:string):StudioCheckInput{
@@ -189,12 +183,12 @@ export function buildRecipeBrief(project:any,prepared:any):string{
  if(skills.length)lines.push('', '## 外部 Skill 入口', '', ...skills.map((skill:any)=>`- ${path.join(skill.root,'SKILL.md')}`));
  const cards=Array.isArray(prepared?.motionLibrary?.cards)?prepared.motionLibrary.cards:[];
  lines.push('', '## 平台工具', '',
-  '- 报告进度：`node skills_producer/context/studio.mjs progress <节点> [说明]`（写入 progress.json，仅记录当前任务进度）',
+  '- 报告进度：`node skills_producer/context/studio.mjs progress <节点> [说明]`（写入 progress.json，仅记录当前任务进度；可用节点：read-style 读风格、read-input 看素材、plan 定方案、code 写作品、self-check 自查）',
   '- 自查：`node skills_producer/context/studio.mjs check`（读取 check-input.json，写入 check-report.json；检查项目入口、索引路径、timeline/storyboard 结构、未知动效组件/卡片、缺素材、字幕时间等）',
   '- check-input.json 是平台写好的检查输入快照；check-report.json 的 sourceDigest 必须对应当前工程（平台会用同一实现复跑，摘要不含 skills_producer/context/ 等平台目录）',
   `- 可用动效卡 ID：${cards.length?cards.map((card:any)=>card?.id).filter(Boolean).join('、'):'无（仅使用共享时间轴已注册组件）'}`);
  lines.push('', '## 节点与产出要求', '',
-  '- 方案：写出通过校验的 creative-plan.json（脚本先行项目写 creative-script.json），只回复摘要不算方案。',
+  '- 方案：写出通过校验的 creative-plan.json 或 creative-script.json（二选一），只回复摘要不算方案。',
   '- 作品：登记可识别的真实入口（如 studio-artifacts.json 指向的真实文件，或可自动发现的 storyboard.json / timeline.json / 原生工程）。',
   '- 自查：完成作品后运行 `studio.mjs check`，修到 0 error 并保留 check-report.json；不代替平台渲染或导出。',
   '- 审批由用户完成；平台会写 agent 总结消息，不新增 REPORT.md。');
