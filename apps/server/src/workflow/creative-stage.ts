@@ -418,7 +418,7 @@ async function finalizeUnifiedAudioReview({ctx,project,cwd,projectDir,job,prepar
   const beforeDigest=String(job.recipeAudioBeforeDigest||''),afterDigest=await studioSourceDigest(cwd);
   if(recipeCheckRequiredForAudio({project,beforeDigest,afterDigest})){
    const checkInfo:any={manifest,artifact,quality:{}};
-   await enforceRecipeSelfCheck({ctx,project,prepared,job,stage:'production',cwd,artifactInfo:checkInfo});
+   await enforceRecipeSelfCheck({ctx,project,prepared,job,stage:'production',cwd,artifactInfo:checkInfo,allowPlatformReport:true});
    recipeCheckReport=checkInfo.quality.checkReport||null;
   }else{
    markRecipeNode(ctx,job,'code','skipped','音频校准未改作品源码','audio-review');
@@ -665,16 +665,23 @@ async function runRecipeSelfCheckGate({ctx,project,job,cwd,prepared,artifactInfo
   if(job.recipe?.steps?.length)markRecipeNode(ctx,job,'self-check','skipped','无源码工程','无需结构检查');
   return artifactInfo;
  }
- try{await enforceRecipeSelfCheck({ctx,project,prepared,job,stage:stage||'production',cwd,artifactInfo});return artifactInfo}
+ try{await enforceRecipeSelfCheck({ctx,project,prepared,job,stage:stage||'production',cwd,artifactInfo,allowPlatformReport:!allowCorrection});return artifactInfo}
  catch(error:any){
-  if(!allowCorrection||job.recipeCheckRetried)throw error;
-  job.recipeCheckRetried=true;
-  job._task=task;
-  try{await executeCreativeAgent({ctx,project,job,cwd,prompt:recipeCorrectionPrompt(error.message),fallbackPrompt,readDirs,onLog,phaseLabel:'自查补轮'})}finally{delete job._task}
-  const collected=await collectArtifact({ctx,project,cwd,job,config,prepared,onLog});
-  if(job.recipe?.steps?.length)markRecipeNode(ctx,job,'code','done','已收集作品',collected.manifest?.entry||'studio-artifacts.json');
-  await enforceRecipeSelfCheck({ctx,project,prepared,job,stage:stage||'production',cwd,artifactInfo:collected});
-  return collected;
+  if(!allowCorrection)throw error;
+  let currentInfo=artifactInfo;
+  while((job.recipeCheckAttempts||0)<2){
+   if(error?.code==='check-errors')break;
+   job.recipeCheckAttempts=(job.recipeCheckAttempts||0)+1;
+   job._task=task;
+   try{await executeCreativeAgent({ctx,project,job,cwd,prompt:recipeCorrectionPrompt(error.message),fallbackPrompt,readDirs,onLog,phaseLabel:'自查补轮'})}finally{delete job._task}
+   currentInfo=await collectArtifact({ctx,project,cwd,job,config,prepared,onLog});
+   if(job.recipe?.steps?.length)markRecipeNode(ctx,job,'code','done','已收集作品',currentInfo.manifest?.entry||'studio-artifacts.json');
+   try{await enforceRecipeSelfCheck({ctx,project,prepared,job,stage:stage||'production',cwd,artifactInfo:currentInfo});return currentInfo}
+   catch(next:any){error=next;if(next?.code==='check-errors')throw next}
+  }
+  // 自查报告问题不能把用户卡死：平台复跑已经通过时由平台生成报告并继续（证据标明平台生成）。
+  await enforceRecipeSelfCheck({ctx,project,prepared,job,stage:stage||'production',cwd,artifactInfo:currentInfo,allowPlatformReport:true});
+  return currentInfo;
  }
 }
 export async function runCreativeStage(ctx:any,project:any,job:any,projectDir:string,cwd:string,_metaDir:string,onLog:(text:string)=>void){
@@ -893,7 +900,7 @@ export async function runCreativeStage(ctx:any,project:any,job:any,projectDir:st
    if(wasPlanApproved&&project.revisions?.production&&(artifactInfo.artifact.renderEngine&&stage!=='plan')){
     // Existing work modified via conversation: update the active work revision.
     const activeStage=project.revisions.production?'production':project.revisions.storyboard?'storyboard':'plan';
-    if(activeStage==='production'||activeStage==='storyboard'){if(recipeApplies(project))await enforceRecipeSelfCheck({ctx,project,prepared,job,stage:activeStage,cwd,artifactInfo});ctx.invalidate(project,activeStage);await ensureReviewable({ctx,project,cwd,projectDir,job,stage:activeStage,artifactInfo,prepared,onLog});await saveWorkRevision({ctx,project,cwd,projectDir,job,stage:activeStage,artifactInfo,prepared,onLog,sceneId:job.sceneId})}
+    if(activeStage==='production'||activeStage==='storyboard'){if(recipeApplies(project))await enforceRecipeSelfCheck({ctx,project,prepared,job,stage:activeStage,cwd,artifactInfo,allowPlatformReport:true});ctx.invalidate(project,activeStage);await ensureReviewable({ctx,project,cwd,projectDir,job,stage:activeStage,artifactInfo,prepared,onLog});await saveWorkRevision({ctx,project,cwd,projectDir,job,stage:activeStage,artifactInfo,prepared,onLog,sceneId:job.sceneId})}
     else{const planRaw=await readOptionalPlan(cwd);if(planRaw)await savePlanRevision({ctx,project,cwd,projectDir,job,plan:validateCreativePlan(planRaw),agentResult,prepared,artifactInfo,onLog})}
    }else if(project.revisions?.plan){
     const planRaw=await readOptionalPlan(cwd);

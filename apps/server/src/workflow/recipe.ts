@@ -108,7 +108,7 @@ export async function planBaselineDigest(cwd:string):Promise<string>{
 
 const hasScriptContent=(script:any)=>Boolean(Array.isArray(script?.paragraphs)&&script.paragraphs.length||Array.isArray(script?.sentences)&&script.sentences.length||String(script?.text||'').trim());
 
-export async function planOutputFresh({cwd,baseline,explicitApproval,scriptFirst}:{cwd:string;baseline?:string;explicitApproval:boolean;scriptFirst:boolean}):Promise<{ok:boolean;file?:string;reason?:string}>{
+export async function planOutputFresh({cwd,baseline,explicitApproval,scriptFirst}:{cwd:string;baseline?:string;explicitApproval:boolean;scriptFirst:boolean}):Promise<{ok:boolean;file?:string;reason?:string;fallback?:boolean}>{
  const order=scriptFirst?[SCRIPT_FILE,...PLAN_FILES]:[...PLAN_FILES,SCRIPT_FILE];
  let invalid=false,empty=false;
  for(const name of order){

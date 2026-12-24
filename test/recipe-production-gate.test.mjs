@@ -63,15 +63,25 @@ test('缺自查报告：一次补轮后通过，平台复跑并记录 checkRepor
  assert.equal(job.recipe.steps.find(s=>s.id==='self-check').state,'done');
 });
 
-test('报告写完后改源码：摘要过期，补轮仍不通过则 job 失败',async t=>{
+test('报告写完后改源码：两轮补轮仍过期，平台复跑通过后自动补报告继续',async t=>{
  const {store,p,calls}=await mk(t,async({cwd})=>{
   await writeBaseProject(cwd);
   await writeReport(cwd);
   await writeFile(path.join(cwd,'storyboard.json'),JSON.stringify({...sb,scenes:[{...sb.scenes[0],design:'改过'}]}));
  });
- const x=store.get(p.id);assert.equal(x.status,'FAILED');
- assert.match(x.error,/自查|check-report/);
- assert.equal(calls.filter(c=>c.stage==='production').length,2);
+ const x=store.get(p.id);assert.equal(x.status,'DELIVERY_REVIEW',x.error);
+ assert.equal(calls.filter(c=>c.stage==='production').length,3,'首轮加两轮补轮后由平台补报告');
+ assert.equal(x.revisions.production.quality.checkReport.generatedBy,'platform');
+ const job=store.jobs(p.id).find(j=>j.stage==='production');
+ assert.equal(job.recipe.steps.find(s=>s.id==='self-check').state,'done');
+});
+
+test('agent 一直不写报告：两轮补轮后平台复跑通过并自动补报告',async t=>{
+ const {store,p,calls}=await mk(t,async({cwd})=>{await writeBaseProject(cwd)});
+ const x=store.get(p.id);assert.equal(x.status,'DELIVERY_REVIEW',x.error);
+ assert.equal(calls.filter(c=>c.stage==='production').length,3);
+ assert.equal(x.revisions.production.quality.checkReport.ok,true);
+ assert.equal(x.revisions.production.quality.checkReport.generatedBy,'platform');
 });
 
 test('平台不信任 agent 报告：报告 ok 但工程有 error 时失败',async t=>{

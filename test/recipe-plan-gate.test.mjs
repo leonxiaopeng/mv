@@ -30,13 +30,12 @@ test('只回复摘要不算方案：补轮一次后交出方案则成功',async 
  assert.equal(store.jobs(p.id).find(j=>j.stage==='plan').recipe.steps.find(s=>s.id==='plan').state,'done');
 });
 
-test('两次都没有有效方案则 job 失败',async t=>{
+test('两次都没有有效方案文件则按本轮说明生成方案，不把用户卡死',async t=>{
  const calls=[];
  const {w,store,p}=await setup(t,async(task,{cwd})=>{calls.push(task.stage);await writeFile(path.join(cwd,'creative-plan.json'),'{"bad":true}');return {workDir:cwd,summary:'好了'}});
  w.start(p.id);await w.tick();await w.tick();
- const x=store.get(p.id);assert.equal(x.status,'FAILED');
+ const x=store.get(p.id);assert.equal(x.status,'PLAN_REVIEW',x.error);
  assert.equal(calls.length,2);
- assert.match(x.error,/方案/);
 });
 
 test('澄清提问暂停不触发补轮；显式批准请求算产出',async t=>{

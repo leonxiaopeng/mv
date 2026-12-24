@@ -67,10 +67,10 @@ OpenTake Standard 的写法值得借：填单 → 平台写一页 `BRIEF.md` →
 | --- | --- | --- | --- | --- | --- |
 | `read-style` | 软（plan / production） | `BRIEF.md`、风格摘要目录 | 读风格规则；`studio progress read-style` | `progress.json` 记录；无产物要求 | 标“未执行/跳过”，不阻塞 |
 | `read-input` | 软（plan / keyframes / production） | `BRIEF.md`、`asset-manifest.json`、真实素材 | 用 ffprobe/ffmpeg/抽帧看素材；`studio progress read-input` | 同上 | 同上 |
-| `plan` | 硬（plan） | `BRIEF.md`、风格摘要、素材、用户消息、已有脚本 | 产出可审方案；`studio progress plan` | `creative-plan.json`（且通过 `validateCreativePlan`）或 `creative-script.json`（自由创作脚本先行）；真实文件、非仅回复摘要 | 一次定向补轮（把缺失/校验错误告诉 agent）；仍缺则 job 失败并写明原因 |
+| `plan` | 硬（plan） | `BRIEF.md`、风格摘要、素材、用户消息、已有脚本 | 产出可审方案；`studio progress plan` | `creative-plan.json`（且通过 `validateCreativePlan`）或 `creative-script.json`（自由创作脚本先行）；真实文件、非仅回复摘要 | 一次定向补轮（把缺失/校验错误告诉 agent）；补轮后仍无文件时按本轮说明生成可审核方案并记录警告，不把用户卡在格式上 |
 | `keyframes` | 硬（keyframes，仅自由创作） | 已批准方案/脚本 | 现有 `collectKeyframes` | `keyframes.json` 与真实帧文件 | 沿用现有失败/重试语义 |
 | `code` | 硬（production 及返修类） | 已批准方案/脚本、`BRIEF.md`、产物收集契约 | 写作品工程并登记真实入口 | `collectArtifact` 成功且入口为真实文件；接受现有收集器识别的全部产物（nmt / timeline / comp / native / html 预览 / preview 既成视频） | 沿用现有一次 continuation 修复轮，但两条链路都生效；第二次仍失败则 job 失败 |
-| `self-check` | 硬（production 及返修类；仅源码工程） | 当前工程、`studio check` 命令、`check-input.json` | 运行 `studio check`，修复到零 error，写出 `check-report.json`；`studio progress self-check` | `check-report.json` 含 `ok`、`sourceDigest`、逐项结果；平台再独立复跑同一校验，并要求报告 `sourceDigest` 等于平台按当前工程算出的摘要。纯 `html` 预览 / 既成视频不要求报告，标 skipped 并记平台证据 | 报告缺失、过期或有 error：一次定向补轮；仍不满足则不进入渲染，job 失败并列出 error |
+| `self-check` | 硬（production 及返修类；仅源码工程） | 当前工程、`studio check` 命令、`check-input.json` | 运行 `studio check`，修复到零 error，写出 `check-report.json`；`studio progress self-check` | 平台独立复跑同一校验，并要求报告 `sourceDigest` 等于平台按当前工程算出的摘要。纯 `html` 预览 / 既成视频不要求报告，标 skipped 并记平台证据 | 平台复跑有 error：最多两轮定向补轮，仍 error 才阻断；仅报告缺失/过期/ok=false 而平台复跑为 0 error：最多两轮补轮后由平台生成 `check-report.json`（`generatedBy: platform`）并继续，不把用户卡死 |
 | `render` | 平台（production） | 已通过 `studio check` 的工程 | 现有渲染器出预览/实时预览并发布 loopback | 预览 MP4 / live preview、首播证据 | 沿用现有渲染/恢复逻辑；平台错误不假装成功 |
 | `review` | 平台（production） | 预览与产物 | 现有 `runVisualQa` / `runMaterialQa` 等 | 质检结果写入 revision 与审核界面 | 沿用现有硬/软分级 |
 | `deliver` | 平台 + 人工（production） | 通过校验的版本 | 现有 `ensureReviewable` + `saveWorkRevision`，打开成片审核检查点 | revision 哈希、成片审核 | 用户批准后才可高清导出 |
@@ -92,9 +92,9 @@ OpenTake Standard 的写法值得借：填单 → 平台写一页 `BRIEF.md` →
   - agent 以 `pauseForInteraction` 结束本轮（澄清问题、请求批准、素材缺口询问等），等用户回答后的下一轮再验收；
   - `production` 命中已批准草稿完整复用（`acceptedDraft`）或渲染恢复（`recoveredManifest`）：这是平台路径，不调用 AI，节点按平台证据标 done 或 skipped 并写 evidence，不要求本 job 生成新报告；
   - 纯对话且作品未变化（`conversation`）。
-- `plan` 硬产出：`creative-plan.json` / `plan.json`（现有 `readOptionalPlan` 搜索路径，含 `skills_producer/context/creative-plan.json`）之一通过 `validateCreativePlan`，或脚本先行项目的 `creative-script.json` 存在；并且满足其一：(a) 文件摘要与 job 开始时平台记录的基线不同（说明本 job 改写过）；(b) 本 job 的 agent 通过交互协议显式请求方案批准并引用该文件（现有 `explicitPlanApproval` 路径）。平台预写的 `creative-plan.json` / `creative-script.json` 只满足 (b) 的引用对象，不单独算产出。recipe 项目不再用 `planObjectFromContext` 从摘要兜底；不满足时一次定向补轮，仍不满足则 job 失败。
+- `plan` 硬产出：`creative-plan.json` / `plan.json`（现有 `readOptionalPlan` 搜索路径，含 `skills_producer/context/creative-plan.json`）之一通过 `validateCreativePlan`，或 `creative-script.json` 存在且有真实内容（两者二选一，不按脚本先行强制文件名）；并且满足其一：(a) 文件摘要与 job 开始时平台记录的基线不同（说明本 job 改写过）；(b) 本 job 的 agent 通过交互协议显式请求方案批准并引用该文件（现有 `explicitPlanApproval` 路径）。平台预写的 `creative-plan.json` / `creative-script.json` 只满足 (b) 的引用对象，不单独算产出。不满足时一次定向补轮；补轮后仍无文件时退回 `planObjectFromContext` 按本轮说明生成方案并记录警告（用户仍能进入审核），不再因格式直接失败。
 - `code` 硬产出：`collectArtifact` 成功且索引或自动发现指向真实入口。**不**要求产物相对 job 开始发生变化——素材创作的方案阶段可能已产出完整初稿，production 复用该初稿是合法路径；平台记录 job 开始时的清单摘要只用于诊断与进度展示。
-- `self-check` 硬产出：仅当产物是需渲染的源码工程（`nmt` / `timeline` / `comp` / `native`）时要求 `check-report.json`。`html` 纯网页预览与 `preview` / 既成视频没有可供结构检查的源码，不要求报告；`self-check` 标 skipped 并记平台证据，由 `review` 与成片审核把关（纯网页演示仍需用户明确选择，规则不变）。
+- `self-check` 硬产出：仅当产物是需渲染的源码工程（`nmt` / `timeline` / `comp` / `native`）时要求 `check-report.json`。`html` 纯网页预览与 `preview` / 既成视频没有可供结构检查的源码，不要求报告；`self-check` 标 skipped 并记平台证据，由 `review` 与成片审核把关（纯网页演示仍需用户明确选择，规则不变）。报告问题（缺失/过期/ok=false）在平台复跑零 error 时最多两轮补轮后由平台补写报告并继续，revision 的 `quality.checkReport` 记录 `generatedBy: platform`；只有平台复跑本身有 error 才阻断。
 - 返修、校准、工作台：
   - `review-repair`、`editor-apply`、改作品的 `conversation`：执行 `code` 与 `self-check`（全项目摘要，报告必须对应当前整工程，不按单镜缩范围，避免摘要规则分叉）；平台在各自保存版本或更新检查点前复跑校验，失败则 job 失败并列出错误（这两类 job 本次不加自动补轮）；`render`、`review`、`deliver` 沿用各自现有后处理（单镜重渲、版本记录、审批失效），由平台标 done。
   - `audio-review`：只在源文件被改动时要求 `self-check`；仅混音/响度变化时 `self-check` 标 skipped，声音结论以实际混音文件与 `audio/sound-review.json` 为准（现有规则）。

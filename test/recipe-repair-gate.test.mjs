@@ -18,6 +18,9 @@ test('返修类：无报告失败，报告与当前工程一致则通过并写�
  await writeFile(path.join(cwd,'storyboard.json'),JSON.stringify(sb));
  const a=argsFor(cwd);
  await assert.rejects(enforceRecipeSelfCheck(a),/自查|check-report/);
+ const auto=argsFor(cwd);
+ await enforceRecipeSelfCheck({...auto,allowPlatformReport:true});
+ assert.equal(auto.artifactInfo.quality.checkReport.generatedBy,'platform','平台复跑通过后可自动补报告');
  const sourceDigest=await studioSourceDigest(cwd);
  await mkdir(path.join(cwd,'skills_producer/context'),{recursive:true});
  await writeFile(path.join(cwd,'skills_producer/context/check-report.json'),JSON.stringify({ok:true,sourceDigest,checkedAt:new Date().toISOString(),items:[]}));

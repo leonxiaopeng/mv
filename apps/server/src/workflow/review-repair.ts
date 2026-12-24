@@ -150,7 +150,7 @@ ${priorArtifact.nmt?'现有作品是 NMT：保留真实入口索引，按本轮�
   note.log.push({at:renderStartAt,stage:'重渲中',owner:agentLabel});
   ctx.store.save(project);
   const collected=await collectArtifact({ctx,project,cwd,job});
-  if(recipeApplies(project))await enforceRecipeSelfCheck({ctx,project,prepared:collected.prepared,job,stage:'production',cwd,artifactInfo:collected});
+  if(recipeApplies(project))await enforceRecipeSelfCheck({ctx,project,prepared:collected.prepared,job,stage:'production',cwd,artifactInfo:collected,allowPlatformReport:true});
   const {manifest,artifact,quality}=collected;
   collected.prepared.primarySkill?.validateOutput?.(artifact,stage);
   // The repair Agent follows the Skill and the user's note. Structural side
