@@ -916,7 +916,7 @@ export async function runCreativeStage(ctx:any,project:any,job:any,projectDir:st
   return false;
  }else if(stage==='audio-review'){
   job.recipeAudioBeforeDigest=recipeApplies(project)?await studioSourceDigest(cwd):'';
-  const runAgentRound=async(promptText:string,roundCtx:any)=>executeCreativeAgent({ctx,roundCtx,project,job,cwd,prompt:promptText,fallbackPrompt:async()=>promptText,readDirs,onLog,phaseLabel:'音频复核'});
+  const runAgentRound=async(promptText:string,roundCtx:any)=>executeCreativeAgent({ctx:roundCtx,project,job,cwd,prompt:promptText,fallbackPrompt:async()=>promptText,readDirs,onLog,phaseLabel:'音频复核'});
   await finalizeUnifiedAudioReview({ctx,project,cwd,projectDir,job,prepared,onLog,runAgentRound});
   return false;
  }else{

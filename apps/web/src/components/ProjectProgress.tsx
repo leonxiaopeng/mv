@@ -73,6 +73,8 @@ export function ProjectProgress({project:p}:{project:any}){
   `正在渲染 ${frameProgress.done}/${frameProgress.total} 帧 · ${frameProgress.percent}%${frameProgress.workers? ` · ${frameProgress.workers} 路并发`:''}${frameProgress.remainingMinutes? ` · 预计剩余 ${frameProgress.remainingMinutes} 分钟`:''}`
  ):null;
  const statusMessage=renderStatus||statusText(p,working);
+ const recipeJob=currentJob?.recipe?.steps?.length?currentJob:(jobs.filter((job:any)=>job.recipe?.steps?.length).at(-1)||null);
+ const recipeStateLabels:Record<string,string>={waiting:'待执行',running:'进行中',done:'完成',skipped:'跳过',failed:'失败'};
  if(!expanded)return <section className={`project-progress compact ${failed?'failed':''} ${working?'working':''}`} aria-label="项目进度">
   <div className="progress-compact-row">
    <span className="eyebrow">PROGRESS</span>
@@ -120,6 +122,11 @@ export function ProjectProgress({project:p}:{project:any}){
    {frameProgress?<div className="job-frame-progress"><p className="muted">{renderStatus}</p><div className="progress-bar" role="progressbar" aria-label="真实渲染进度" aria-valuemin={0} aria-valuemax={100} aria-valuenow={frameProgress.percent}><div className="progress-bar-fill" style={{width:`${frameProgress.percent}%`}}/></div></div>:
     (currentJob.status==='running'||currentJob.status==='queued'||currentJob.status==='waiting')&&<div className="indeterminate-bar" aria-hidden="true"><span/></div>}
   </div>}
+  {recipeJob&&<ol className="recipe-steps" aria-label="制作节点">
+   {recipeJob.recipe.steps.map((step:any)=><li key={step.id} className={`recipe-step ${step.state}`} title={step.evidence||step.detail||''}>
+    <span className="recipe-dot" aria-hidden="true"/><strong>{step.label}</strong><small>{recipeStateLabels[step.state]||step.state}{step.detail?` · ${step.detail}`:''}</small>
+   </li>)}
+  </ol>}
   {engineering}
   <p className="progress-footnote muted">已完成 {doneCount} / {steps.length} 个阶段{p.status==='COMPLETED'?'':'，审批通过后才会进入下一阶段'}</p>
  </section>;
