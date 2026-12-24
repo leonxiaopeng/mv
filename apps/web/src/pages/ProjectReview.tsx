@@ -22,13 +22,15 @@ function LivePreviewPanel({project:p,live,heading='当前实时预览',inline=tr
  const jobId=live?.snapshotJobId||live?.jobId;
  if(!live?.contentHash||!jobId)return null;
  const url=livePlayerPath(p.id,jobId,live.contentHash);
+ const [aspectWidth,aspectHeight]=String(p?.aspect||'16:9').split(':').map(Number);
+ const previewRatio=aspectWidth>0&&aspectHeight>0?`${aspectWidth} / ${aspectHeight}`:'16 / 9';
  const active=(p.jobs||[]).find((job:any)=>job.status==='running'||job.status==='queued');
  const previous=Boolean(active&&active.id!==jobId);
  const label=live.stale?'上一有效预览 · 新源码待核验':previous?'上一任务预览 · 当前任务仍在制作':live.verified?(live.verification==='browser-display'?'实际网页显示已核验':'实际播放/寻址抽验已通过'):'候选 · 尚未核验播放';
  return <section className="panel live-preview-panel"><div className="style-review-header"><div><span className="eyebrow">LIVE PREVIEW</span><h3>{heading}</h3></div><span className={'badge '+(live.verified&&!live.stale?'ok':'')}>{label}</span></div>
   <p className="muted">{live.kind||'作品'}{Number.isFinite(live.durationSeconds)&&live.durationSeconds>0?` · ${Number(live.durationSeconds).toFixed(1)}s`:''}{live.audioReady===false?' · 音轨待就绪':''} · {live.publishedAt?new Date(live.publishedAt).toLocaleTimeString():''}。预览本身不代表已批准的成片。</p>
   <a href={url} target="_blank" rel="noreferrer">打开实时播放器 ↗</a>
-  {inline&&<iframe key={url} src={url} title={heading} sandbox="allow-scripts allow-same-origin" allow="autoplay; fullscreen" referrerPolicy="no-referrer" style={{border:0,width:'100%',height:420,marginTop:8,background:'#10131a'}}/>}
+  {inline&&<iframe key={url} src={url} title={heading} sandbox="allow-scripts allow-same-origin" allow="autoplay; fullscreen" referrerPolicy="no-referrer" style={{border:0,width:'100%',aspectRatio:previewRatio,height:'auto',minHeight:240,marginTop:8,background:'#10131a'}}/>}
  </section>;
 }
 
