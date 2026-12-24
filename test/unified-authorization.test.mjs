@@ -16,7 +16,7 @@ async function setup(t){
 }
 test('新项目不能借旧 preset 及任意 flow 绕开方案或交付审批',()=>{
  assert.throws(()=>flowForNewProject({explicitFlow:['production']}),/审批/);
- assert.deepEqual(flowForNewProject({config:{creation:{skillIds:['video-talkcraft']}}}),['plan','keyframes','production']);
+ assert.deepEqual(flowForNewProject({config:{creation:{skillIds:['video-talkcraft']}}}),['plan','storyboard','production']);
  assert.deepEqual(flowFor({preset:'table-sop-complete',checkpoints:{plan:{},keyframes:{},storyboard:{}}}),['plan','keyframes','storyboard','production']);
 });
 test('历史阶段设置优先且不误用正式制作模型',()=>{

@@ -36,7 +36,8 @@ export function flowForNewProject({presetId,explicitFlow,config,creationMode}:{p
   assert(JSON.stringify(explicitFlow)===JSON.stringify(defaultFlow)||JSON.stringify(explicitFlow)===JSON.stringify(conversationFlow)||JSON.stringify(explicitFlow)===JSON.stringify(['plan','storyboard','production'])||(!config?.creation&&JSON.stringify(explicitFlow)===JSON.stringify(legacyFlow)),'审批流程必须先审核方案，再审核正式作品');
   return [...explicitFlow] as Stage[];
  }
- if((!presetId||presetId==='custom')&&config?.creation)return [...conversationFlow];
+ // 自由创作入口已合并进素材创作：无外部 Skill 的新建创作统一 plan→production（不再确认关键帧）。
+ if((!presetId||presetId==='custom')&&config?.creation&&!config.creation.skillIds?.length)return [...defaultFlow];
  const ids=config?.creation?.skillIds;
  if(Array.isArray(ids)){
   const declared=Object.values(presets).find(p=>p.skillId===ids[0]&&!p.experimental);

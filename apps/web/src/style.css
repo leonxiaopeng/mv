@@ -1168,7 +1168,7 @@ button:active:not(:disabled),.nmt-review button:active:not(:disabled) {transform
 .sfx-asset-list li{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .sfx-asset-list audio{height:30px;max-width:240px}
 
-/* 内置创作流程（自由创作 / 素材创作）的节点子列表 */
+/* 内置创作流程（素材创作）的节点子列表 */
 .recipe-steps{list-style:none;display:flex;flex-wrap:wrap;gap:6px 14px;margin:10px 0 0;padding:10px 0 0;border-top:1px solid var(--line, #2a2a2a)}
 .recipe-step{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--muted,#8a8a8a)}
 .recipe-step strong{font-weight:600}

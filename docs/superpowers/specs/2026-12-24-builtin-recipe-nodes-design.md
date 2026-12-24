@@ -185,3 +185,9 @@ OpenTake Standard 的写法值得借：填单 → 平台写一页 `BRIEF.md` →
 - `revision.quality` 中 `checkReport` 字段的具体形态与审核页展示位置。
 - 是否顺手补 `timeline.json` 的 JSON Schema 校验并纳入 `studio check`（不改变现有编译降级规则）——可作为本次首个硬规则，也可单独提交。
 - `plan` 基线摘要的存储位置（job 字段或 workspace 快照）与 `plan` 文件搜索路径的先后顺序，按现有 `readOptionalPlan` 习惯实现。
+
+---
+
+## 2026-12-24 调整：自由创作并入素材创作
+
+创建页不再提供独立的「自由创作」入口，默认使用「素材创作」。无外部 Skill 的新建项目统一 flow 为 `plan → production`（不再有独立的关键帧确认步骤）；外部 Skill 按其声明流程运行；历史项目继续使用已冻结的 flow（含 `plan → keyframes → production`）。内置 recipe 仍对无 Skill 的 `custom` 与 `chaipian-remake` 生效，两条入口现在走同一套方案→制作→自查/机检→审核→导出链路。

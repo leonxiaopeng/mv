@@ -9,10 +9,11 @@ import {IndexedArtifactAdapter} from '../apps/server/src/artifacts/collector.ts'
 import {flowFor,flowForNewProject} from '../apps/server/src/workflow/flow.ts';
 const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a6XcAAAAASUVORK5CYII=','base64');
 const config={creation:{agent:'agent',artifact:'indexed',skillIds:[]}};
-test('新自由创作通过脚本、关键帧进入制作，历史 flow 不迁移',()=>{
- assert.deepEqual(flowForNewProject({presetId:'custom',config}),['plan','keyframes','production']);
+test('自由创作已并入素材创作：新项目统一 plan→production，历史 flow 不迁移',()=>{
+ assert.deepEqual(flowForNewProject({presetId:'custom',config}),['plan','production']);
  assert.deepEqual(flowFor({preset:'custom',config,flow:['plan','production']}),['plan','production']);
- assert.deepEqual(flowForNewProject({presetId:'custom',config:{creation:{...config.creation,skillIds:['onetake']}}}),['plan','keyframes','production']);
+ assert.deepEqual(flowFor({preset:'custom',config,flow:['plan','keyframes','production']}),['plan','keyframes','production']);
+ assert.deepEqual(flowForNewProject({presetId:'custom',config:{creation:{...config.creation,skillIds:['onetake']}}}),['plan','production']);
 });
 test('脚本获批后只生成真实关键帧，等待批准才进入制作，篡改图片不能批准',async t=>{
  const root=await mkdtemp(path.join(os.tmpdir(),'conversation-flow-'));
@@ -28,7 +29,7 @@ test('脚本获批后只生成真实关键帧，等待批准才进入制作，�
   }
   return {workDir:cwd,summary:task.stage==='plan'?undefined:'本轮完成'};
  }}},skills:{},artifacts:{indexed:new IndexedArtifactAdapter()},renderer:{check:async()=>{},render:async()=>assert.fail('不应在讨论/关键帧阶段渲染视频')}});
- const p=w.create({title:'讨论',brief:'根据素材讨论脚本',preset:'custom',config});
+ const p=w.create({title:'讨论',brief:'根据素材讨论脚本',preset:'custom',config,flow:['plan','keyframes','production']});
  w.start(p.id);await w.tick();
  let x=store.get(p.id);assert.equal(x.status,'PLAN_REVIEW',x.error);
  assert.equal(x.script.paragraphs[0].rhythm,'停顿');
@@ -49,7 +50,7 @@ test('导演脚本画面修改失效已确认脚本及关键帧，并保存原�
  const root=await mkdtemp(path.join(os.tmpdir(),'director-edit-'));t.after(()=>rm(root,{recursive:true,force:true}));
  const store=new Store(root);t.after(()=>store.db.close());
  const w=new Workflow({root,store,agents:{agent:{id:'agent'}},skills:{},artifacts:{indexed:new IndexedArtifactAdapter()}});
- const p=w.create({title:'修改导演脚本',brief:'讨论',preset:'custom',config});
+ const p=w.create({title:'修改导演脚本',brief:'讨论',preset:'custom',config,flow:['plan','keyframes','production']});
  const current=store.get(p.id);
  current.script={paragraphs:[{id:'p1',narration:'原文',visualAction:'展开',rhythm:'慢'}]};
  current.scriptUpdatedAt=new Date().toISOString();
@@ -78,7 +79,7 @@ test('已批准关键帧在对话中替换会重新确认，历史图片保留�
   if(task.stage==='conversation'&&replacement)await writeFile(path.join(cwd,'frame.png'),Buffer.concat([png,Buffer.from('new version')]));
   return {workDir:cwd,summary:'本轮修改完成'};
  }}},skills:{},artifacts:{indexed:new IndexedArtifactAdapter()},renderer:{check:async()=>{},render:async()=>{}}});
- const p=w.create({title:'画面版本',brief:'讨论',preset:'custom',config});
+ const p=w.create({title:'画面版本',brief:'讨论',preset:'custom',config,flow:['plan','keyframes','production']});
  w.start(p.id);await w.tick();let x=store.get(p.id);
  w.approve(p.id,'plan',x.revisions.plan.hash);await w.tick();x=store.get(p.id);
  const previous=x.revisions.keyframes;
@@ -105,7 +106,7 @@ test('脚本和关键帧的原生确认合并到同一平台节点，避免重�
   else{await writeFile(path.join(cwd,'frame.png'),png);await writeFile(path.join(cwd,'keyframes.json'),JSON.stringify({frames:[{path:'frame.png'}]}));}
   return {workDir:cwd,interaction:{type:'approval',question:'请确认本轮结果',approvalScope:task.stage,artifactRefs:[task.stage==='plan'?'creative-script.json':'keyframes.json']}};
  }}},skills:{},artifacts:{indexed:new IndexedArtifactAdapter()},renderer:{}});
- const p=w.create({title:'统一确认',brief:'讨论',preset:'custom',config});
+ const p=w.create({title:'统一确认',brief:'讨论',preset:'custom',config,flow:['plan','keyframes','production']});
  w.start(p.id);await w.tick();
  let current=store.get(p.id);
  assert.ok(current.checkpoints.plan.interactionId);

@@ -25,7 +25,7 @@ export function CreateProject({capabilities,capabilitiesLoading=false,onCreate,o
  // Picked on this computer by the local controller: the folder itself is the
  // project workspace, so nothing is uploaded or copied.
  const [sourceDir,setSourceDir]=useState<string>(''),[scan,setScan]=useState<any>(null),[picking,setPicking]=useState(false);
- const [preset,setPreset]=useState('custom'),[title,setTitle]=useState(DEFAULT_TITLE),[brief,setBrief]=useState(DEFAULT_BRIEF);
+ const [preset,setPreset]=useState('chaipian-remake'),[title,setTitle]=useState(DEFAULT_TITLE),[brief,setBrief]=useState(DEFAULT_BRIEF);
  const [aspect,setAspect]=useState(defaults.aspect);
  const [agent,setAgent]=useState('');
  const [effort,setEffort]=useState('');
@@ -76,7 +76,7 @@ export function CreateProject({capabilities,capabilitiesLoading=false,onCreate,o
  const primaryPreset=current?.skillId===primarySkillId?current:presets.find((item:any)=>item.skillId===primarySkillId&&!item.experimental);
  const choosePreset=(id:string)=>{setPreset(id);const item=presets.find((entry:any)=>entry.id===id);setSkillIds([...new Set([item?.skillId,item?.motionSkillId].filter(Boolean))] as string[]);setCreationMode('')};
  const selectPrimary=(id:string)=>{
-  setPreset('custom');
+  setPreset(id?'custom':'chaipian-remake');
   setSkillIds(ids=>id?[id,...ids.slice(1).filter(value=>value!==id)]:[]);
  };
  const remakeMode=Boolean(current?.referenceMode);
@@ -169,7 +169,6 @@ export function CreateProject({capabilities,capabilitiesLoading=false,onCreate,o
   </section>
   <section className="create-section" id="create-preset"><div className="create-section-head"><h3>创作能力</h3><span>可选快捷配置</span></div>
    <fieldset className="create-presets" disabled={busy} aria-label="选择快捷配置">
-   <label className={'preset-option '+(activePreset==='custom'?'active':'')}><input type="radio" name="preset" checked={activePreset==='custom'} onChange={()=>choosePreset('custom')}/><span className="preset-content"><strong>自由创作</strong><small>由需求和素材决定创作方法，可不选择任何 Skill。</small></span></label>
    {presets.map((item:any)=><label key={item.id} className={'preset-option '+(activePreset===item.id?'active':'')}>
     <input type="radio" name="preset" value={item.id} checked={activePreset===item.id} onChange={()=>choosePreset(item.id)}/>
     <span className="preset-content"><span className="preset-visual" data-kind={item.requiresReference?'reference':item.nativeEditor==='preferred'?'editor':'video'} aria-hidden="true"><i/><i/><i/></span><strong>{item.title}</strong>{item.experimental&&<span className="badge experimental">实验</span>}<small>{item.description}</small>
@@ -183,7 +182,7 @@ export function CreateProject({capabilities,capabilitiesLoading=false,onCreate,o
    <legend>选择 Skill</legend>
    <label className="create-field">主方法
     <select name="primarySkill" value={primarySkillId} onChange={e=>selectPrimary(e.target.value)}>
-     <option value="">自由创作</option>
+     <option value="">不使用外部 Skill（素材创作）</option>
      {allSkills.map((item:any)=><option key={item.id} value={item.id} disabled={!item.ok}>{item.title||item.id}{!item.ok?'（当前不可用）':''}</option>)}
     </select>
    </label>
