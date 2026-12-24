@@ -3,16 +3,19 @@ import {api} from '../../api/client';
 import {buildConversationStream, pendingInteractions} from './turns.ts';
 import {MessageHistory} from './MessageHistory';
 import {Composer} from './Composer';
+import {PlanScriptCard} from './PlanScriptCard';
 import {Icon} from './icons';
 import './conversation.css';
 
 const LIVE_STATUSES = ['ANALYZING', 'PLANNING', 'PRODUCTION', 'WAITING_INPUT', 'REVISION_REQUIRED'];
 
-export function ConversationWorkspace({project, onCancel, onSettings, agents = []}: {
+export function ConversationWorkspace({project, onCancel, onSettings, agents = [], onApprovePlan, onOpenWorkspace}: {
  project: any;
  onCancel: () => Promise<boolean>;
  onSettings?: (data: any) => Promise<boolean>;
  agents?: any[];
+ onApprovePlan?: () => Promise<boolean>;
+ onOpenWorkspace?: () => void;
 }) {
  const [data, setData] = useState<any>({messages: [], interactions: []});
  const [text, setText] = useState('');
@@ -115,6 +118,7 @@ export function ConversationWorkspace({project, onCancel, onSettings, agents = [
       <p>讨论脚本、画面或具体修改，执行过程会显示在这里。</p>
      </div>
     : <MessageHistory entries={stream.entries} busy={busy} interactionErrors={interactionErrors} onAnswer={(item, value) => void answer(item, value)} onDismiss={(item) => setDismissed((current) => current.includes(item.interactionId) ? current : [...current, item.interactionId])} dismissed={dismissed}/>}
+   <PlanScriptCard project={project} onApprovePlan={onApprovePlan} onOpenWorkspace={onOpenWorkspace}/>
    <Composer
     project={project}
     text={text}

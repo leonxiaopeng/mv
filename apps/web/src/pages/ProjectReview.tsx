@@ -192,7 +192,7 @@ export function ProjectReview({project:p,action,onDelete,capabilities}:{project:
    {scriptFirst&&<nav className="creation-nodes" aria-label="创作节点">{[['脚本讨论',p.checkpoints?.plan],['画面确认',p.checkpoints?.keyframes],['制作与审片',p.checkpoints?.delivery]].map(([label,checkpoint]:any)=><span key={label} className={checkpoint?.status==='approved'?'approved':''}>{label}{checkpoint?.status==='approved'?' ✓':''}</span>)}</nav>}
   </div>
   {!workOpen
-   ? <div className="creation-conversation"><AgentConversation project={p} onCancel={()=>action('cancel')} onSettings={data=>action('creation/settings',data)} agents={(capabilities?.adapters||[]).filter((adapter:any)=>adapter.kind==='agent'&&adapter.ok)}/></div>
+   ? <div className="creation-conversation"><AgentConversation project={p} onCancel={()=>action('cancel')} onSettings={data=>action('creation/settings',data)} agents={(capabilities?.adapters||[]).filter((adapter:any)=>adapter.kind==='agent'&&adapter.ok)} onApprovePlan={()=>action('plan/approve',{hash:p.revisions?.plan?.hash,styleConfirmed:true,confirmOpenNeeds:false,confirmRenderIssues:false})} onOpenWorkspace={()=>setWorkOpen(true)}/></div>
    : <aside className="creation-work" id="current-work">
   {p.livePreview?.contentHash&&!p.revisions?.production&&<LivePreviewPanel project={p} live={p.livePreview} inline={true}/>}
   {showProduction&&<ProductionReview p={p} action={action}/>}

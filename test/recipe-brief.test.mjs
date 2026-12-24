@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,writeFile,rm} from 'node:fs/promises';
 import os from 'node:os';import path from 'node:path';
-import {RECIPE_ID,recipeApplies,recipeMarkerFor,recipeStepsForStage,initRecipeJob,advanceRecipeStep,finishRecipeJob,failRecipeJob,planOutputFresh,planBaselineDigest,buildRecipeBrief} from '../apps/server/src/workflow/recipe.ts';
+import {RECIPE_ID,recipeApplies,recipeMarkerFor,recipeStepsForStage,initRecipeJob,advanceRecipeStep,finishRecipeJob,failRecipeJob,planOutputFresh,planBaselineDigest,buildRecipeBrief,hasUserProvidedScript} from '../apps/server/src/workflow/recipe.ts';
 const ids=job=>job.recipe.steps.map(s=>`${s.id}:${s.state}`);
 
 test('适用判定与冻结标记',()=>{
@@ -71,6 +71,14 @@ test('方案新鲜度：本 job 改写或显式批准才算产出，plan/script 
 
 test('BRIEF 列出任务、画幅、风格、素材、口播事实与工具',()=>{
  const text=buildRecipeBrief({title:'产品发布',brief:'做一个 30 秒开场，讲三件事',aspect:'9:16',preset:'chaipian-remake',assets:[{relativePath:'video-001/a.mp4'}],assetManifest:{assets:[{relativePath:'video-001/a.mp4',kind:'video',duration:3.2,width:1920,height:1080,fps:30,hasAudio:true}]},template:{style:{name:'Paper',nameCn:'纸质'}},script:{paragraphs:[{narration:'原话',startSeconds:0.5,endSeconds:2}]}},{skillManifest:[],motionLibrary:{cards:[{id:'kinetic-title'}]},styleContext:{dir:'skills_producer/context/style'}});
- for(const piece of ['产品发布','做一个 30 秒开场','9:16','1080×1920','video-001/a.mp4','3.2','1920×1080','纸质','skills_producer/context/style','不复制','已有口播','原话','studio.mjs','check-report.json','creative-plan.json','kinetic-title'])assert.match(text,new RegExp(piece.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')),`缺少：${piece}`);
+ for(const piece of ['产品发布','做一个 30 秒开场','9:16','1080×1920','video-001/a.mp4','3.2','1920×1080','纸质','skills_producer/context/style','不复制','已有口播','原话','studio.mjs','check-report.json','creative-plan.json','script.paragraphs','导演脚本','kinetic-title'])assert.match(text,new RegExp(piece.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')),`缺少：${piece}`);
  assert.match(text,/按内容定|时长/);
+});
+
+test('识别用户已上传脚本/字幕：BRIEF 要求沿用原文、先讨论是否修改',()=>{
+ const project={title:'已有脚本',brief:'按脚本做片',aspect:'16:9',preset:'chaipian-remake',assets:[],assetManifest:{assets:[{relativePath:'video-001/导演脚本.md',kind:'document'},{relativePath:'video-001/口播.srt',kind:'subtitle'}]}};
+ assert.equal(hasUserProvidedScript(project),true);
+ assert.equal(hasUserProvidedScript({assetManifest:{assets:[{relativePath:'video-001/a.mp4',kind:'video'}]}}),false);
+ const text=buildRecipeBrief(project,{skillManifest:[],motionLibrary:{cards:[]}});
+ for(const piece of ['用户已提供的脚本','导演脚本.md','口播.srt','不要重写','问用户是否需要修改'])assert.match(text,new RegExp(piece));
 });

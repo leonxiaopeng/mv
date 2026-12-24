@@ -38,7 +38,7 @@ test('recipe 项目冻结标记、写 BRIEF/check-input/studio.mjs、提示词�
  assert.match(cli,/studio-check\.ts/);
  assert.equal(seen[0].task.briefFile,'skills_producer/context/BRIEF.md');
  assert.equal(seen[0].task.tools.studio,'skills_producer/context/studio.mjs');
- assert.match(seen[0].prompt,/BRIEF\.md/);assert.match(seen[0].prompt,/studio\.mjs/);
+ assert.match(seen[0].prompt,/BRIEF\.md/);assert.match(seen[0].prompt,/studio\.mjs/);assert.match(seen[0].prompt,/导演脚本|Markdown 表格/);
  await access(path.join(ctxDir,'studio.mjs'));
  await writeFile(path.join(ctxDir,'task.json'),JSON.stringify({id:'job-x'}));
  await execFileAsync(process.execPath,[path.join(ctxDir,'studio.mjs'),'check'],{cwd});
@@ -57,4 +57,14 @@ test('非 recipe 项目不写 BRIEF，提示词不含 BRIEF',async t=>{
  await assert.rejects(access(path.join(ctxDir,'BRIEF.md')));
  assert.doesNotMatch(seen[0].prompt,/BRIEF\.md/);
  assert.equal(seen[0].task.briefFile,undefined);
+});
+
+test('用户已上传脚本：方案提示先沿用原文并问是否需要修改，不重写',async t=>{
+ const {w,store,p,seen}=await setup(t,{title:'有脚本',brief:'按我的脚本做',aspect:'16:9',preset:'chaipian-remake',config:{creation:{agent:'replacement',artifact:'indexed'}}});
+ const project=store.get(p.id);project.script={title:'已有脚本',paragraphs:[{id:'p1',title:'开头',narration:'这是用户上传的口播原文',visualAction:'标题',rhythm:'慢'}]};store.save(project);
+ w.start(p.id);await w.tick();await w.tick();
+ assert.equal(store.get(p.id).status,'PLAN_REVIEW',store.get(p.id).error);
+ assert.match(seen[0].prompt,/已经上传脚本/);assert.match(seen[0].prompt,/不要重写/);assert.match(seen[0].prompt,/是否需要修改/);
+ const brief=await readFile(path.join(w.projectDirFor(store.get(p.id)),'skills_producer','context','BRIEF.md'),'utf8');
+ assert.match(brief,/已有口播/);assert.match(brief,/这是用户上传的口播原文/);
 });

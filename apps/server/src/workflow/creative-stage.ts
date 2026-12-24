@@ -467,8 +467,13 @@ async function finalizeUnifiedAudioReview({ctx,project,cwd,projectDir,job,prepar
 
 async function savePlanRevision({ctx,project,cwd,projectDir,job,plan,prepared,artifactInfo,onLog,draftSnapshot}:any){
  if(ctx.abort.signal.aborted)throw new Error('用户取消');
- const script=project.script||plan.script||null;
- if(script&&!project.script){project.script=script;project.scriptUpdatedAt=new Date().toISOString()}
+ const incomingScript=plan.script??null;
+ const script=incomingScript??project.script??null;
+ // 方案里的导演脚本是本轮讨论后的最新版本：更新项目脚本并保留历史版本。
+ if(incomingScript&&hash(incomingScript)!==hash(project.script||null)){
+  if(project.script){project.scriptHistory||=[];project.scriptHistory.push({script:project.script,updatedAt:project.scriptUpdatedAt||null})}
+  project.script=incomingScript;project.scriptUpdatedAt=new Date().toISOString();
+ }
  // Warning-only checks: unknown motion cards remain in the plan and are shown
  // for review; observed Skill reads are recorded as evidence when transcripts exist.
  const motionFamilies=[...(prepared.skillIds||[])].filter(Boolean);
@@ -542,7 +547,11 @@ async function savePlanRevision({ctx,project,cwd,projectDir,job,plan,prepared,ar
  if(prior&&prior.hash!==planHash){project.revisionHistory||=[];project.revisionHistory.push({stage:'plan',revision:prior})}
  project.revisions.plan=revision;
  // Native plan files remain untouched; a summary-only plan lives in the DB.
- if(plan.script&&!existsSync(path.join(cwd,'creative-script.json'))){project.script=plan.script;project.scriptUpdatedAt=new Date().toISOString();await writeFile(path.join(cwd,'creative-script.json'),JSON.stringify(plan.script,null,2))}
+ if(plan.script){
+  const scriptFile=path.join(cwd,'creative-script.json');
+  let existing:any=null;try{existing=JSON.parse(await readFile(scriptFile,'utf8'))}catch{}
+  if(hash(existing)!==hash(plan.script))await writeFile(scriptFile,JSON.stringify(plan.script,null,2));
+ }
  project.assetNeeds=plan.assets?.needs||project.assetNeeds||[];
  if(!wasApproved||prior?.hash!==planHash)ctx.openCheckpoint(project,'plan');
  if(wasApproved&&prior?.hash!==planHash)await invalidatePlanAndDownstream({ctx,project,onLog,reason:'方案已批准后被更新'});
@@ -986,6 +995,18 @@ export async function runCreativeStage(ctx:any,project:any,job:any,projectDir:st
   else ctx.enqueue(project,'storyboard');
   return false;
  }else if(stage==='conversation'){
+  // 方案尚未批准时，对话讨论对 creative-plan.json 的修改直接更新方案并保持待批准。
+  let planUpdatedDuringConversation=false;
+  if(project.revisions?.plan&&project.checkpoints?.plan?.status!=='approved'){
+   const planRaw=await readOptionalPlan(cwd);
+   if(planRaw){
+    const plan=validateCreativePlan(planRaw);
+    if(hash(plan)!==hash(project.revisions.plan.plan)){
+     await savePlanRevision({ctx,project,cwd,projectDir,job,plan,agentResult,prepared,artifactInfo,onLog});
+     planUpdatedDuringConversation=true;
+    }
+   }
+  }
   // A conversation turn does not require a work artifact: plain conversation is
   // valid. If it changed an existing work, save a new revision for re-approval.
   const changed=job.reviewStage!=='keyframes'&&artifactInfo?await conversationChanged({project,artifactInfo,projectDir}):false;
@@ -1005,8 +1026,8 @@ export async function runCreativeStage(ctx:any,project:any,job:any,projectDir:st
      }else await ensureReviewable({ctx,project,cwd,projectDir,job,stage:activeStage,artifactInfo,prepared,onLog});
      await saveWorkRevision({ctx,project,cwd,projectDir,job,stage:activeStage,artifactInfo,prepared,onLog,sceneId:job.sceneId});
     }
-    else{const planRaw=await readOptionalPlan(cwd);if(planRaw)await savePlanRevision({ctx,project,cwd,projectDir,job,plan:validateCreativePlan(planRaw),agentResult,prepared,artifactInfo,onLog})}
-   }else if(project.revisions?.plan){
+    else{const planRaw=await readOptionalPlan(cwd);if(planRaw&&!planUpdatedDuringConversation)await savePlanRevision({ctx,project,cwd,projectDir,job,plan:validateCreativePlan(planRaw),agentResult,prepared,artifactInfo,onLog})}
+   }else if(project.revisions?.plan&&!planUpdatedDuringConversation){
     const planRaw=await readOptionalPlan(cwd);
     if(planRaw){
      const plan=validateCreativePlan(planRaw);

@@ -374,3 +374,21 @@
   .turn-nav-rail-btn, .turn-nav-tick, .turn-nav-popover, .turn-nav-item {transition: none !important;}
   .message.is-turn-nav-target .user-bubble {animation: none !important;}
 }
+
+/* 创作方案导演脚本：对话里先讨论、确认后再批准进入后续流程 */
+.cw-plan-script{margin:0 0 10px;border:1px solid rgba(148,163,184,.24);border-radius:14px;background:rgba(15,23,42,.55);overflow:hidden}
+.cw-plan-script summary{display:flex;gap:10px;align-items:baseline;flex-wrap:wrap;padding:12px 14px;cursor:pointer;list-style:none}
+.cw-plan-script summary::-webkit-details-marker{display:none}
+.cw-plan-eyebrow{font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:#7dd3fc}
+.cw-plan-script summary strong{font-size:15px}
+.cw-plan-meta{font-size:12px;color:#94a3b8}
+.cw-plan-table-wrap{max-height:42vh;overflow:auto;border-top:1px solid rgba(148,163,184,.18);border-bottom:1px solid rgba(148,163,184,.18)}
+.cw-plan-table{width:100%;border-collapse:collapse;font-size:13px;line-height:1.55}
+.cw-plan-table th{position:sticky;top:0;background:#111c30;color:#cbd5e1;text-align:left;font-weight:600;padding:8px 10px;white-space:nowrap;border-bottom:1px solid rgba(148,163,184,.22)}
+.cw-plan-table td{padding:9px 10px;vertical-align:top;border-bottom:1px solid rgba(148,163,184,.1);color:#cbd5e1}
+.cw-plan-table td:first-child{min-width:118px}
+.cw-plan-table td:nth-child(2){min-width:180px}
+.cw-plan-index{display:inline-block;margin-right:6px;color:#38bdf8;font-variant-numeric:tabular-nums}
+.cw-plan-footer{padding:10px 14px 12px;display:flex;flex-direction:column;gap:8px}
+.cw-plan-footer p{margin:0}
+.cw-plan-blocked{display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:13px;color:#fbbf24}

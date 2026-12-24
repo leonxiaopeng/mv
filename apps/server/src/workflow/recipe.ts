@@ -142,6 +142,22 @@ export function buildStudioCheckInput(project:any,prepared:any,stage:string):Stu
 
 const frameSize=(aspect:string)=>aspect==='9:16'?{width:1080,height:1920}:aspect==='1:1'?{width:1080,height:1080}:{width:1920,height:1080};
 
+const SCRIPT_LIKE=/[.](srt|vtt|md|markdown|txt|docx?|rtf)$/i;
+/** 用户已上传的脚本/字幕/文稿（或项目里已有脚本）：方案阶段应沿用原文先讨论，而不是重写。 */
+export function userProvidedScriptAssets(project:any):any[]{
+ const assets=Array.isArray(project?.assetManifest?.assets)?project.assetManifest.assets:[];
+ return assets.filter((asset:any)=>{
+  const kind=String(asset?.kind||asset?.type||'').toLowerCase();
+  const relative=String(asset?.relativePath||'');
+  return ['subtitle','document','text','script'].includes(kind)||SCRIPT_LIKE.test(relative);
+ });
+}
+export function hasUserProvidedScript(project:any):boolean{
+ const script=project?.script;
+ const hasScript=Boolean((Array.isArray(script?.paragraphs)&&script.paragraphs.length)||String(script?.text||'').trim());
+ return hasScript||userProvidedScriptAssets(project).length>0;
+}
+
 export function buildRecipeBrief(project:any,prepared:any):string{
  const aspect=project?.aspect||'16:9';
  const {width,height}=frameSize(aspect);
@@ -173,10 +189,14 @@ export function buildRecipeBrief(project:any,prepared:any):string{
   if(asset.license?.status)parts.push(`授权 ${asset.license.status}${asset.license.note?`（${asset.license.note}）`:''}`);
   lines.push(`- ${asset.relativePath}${parts.filter(Boolean).length?'：'+parts.filter(Boolean).join('，'):''}`);
  }
+ const scriptAssets=userProvidedScriptAssets(project);
+ if(scriptAssets.length){
+  lines.push('', '## 用户已提供的脚本 / 文稿', '', '- 用户已经上传脚本、字幕或文稿：默认直接沿用原文与真实时间，不要重写或重新创作一份脚本。', '- 方案阶段只整理画面与节奏，并在对话里问用户是否需要修改（哪一段、改口播还是改画面/节奏）；用户没有要求就不要改写口播。', ...scriptAssets.slice(0,8).map((asset:any)=>`- ${asset.relativePath}`));
+ }
  const paragraphs=Array.isArray(project?.script?.paragraphs)?project.script.paragraphs:[];
  const narrated=paragraphs.filter((item:any)=>String(item?.narration||'').trim());
  if(narrated.length){
-  lines.push('', '## 已有口播 / 字幕', '', '- 以下内容来自已有录音或字幕：真实时间保持原文，不得把拟写口播称为逐字稿。');
+  lines.push('', '## 已有口播 / 字幕', '', '- 以下内容来自已有录音或字幕：真实时间保持原文，不得把拟写口播称为逐字稿；默认不重写，是否需要修改由用户决定。');
   for(const item of narrated.slice(0,6))lines.push(`- ${item.startSeconds??'?'}–${item.endSeconds??'?'} 秒：${String(item.narration).replace(/\s+/g,' ').slice(0,80)}`);
  }
  if(project?.referenceBreakdown||project?.referenceSource)lines.push('', '## 参考材料', '', '- 参考材料只借鉴做法与节奏，不进入成片。');
@@ -190,7 +210,7 @@ export function buildRecipeBrief(project:any,prepared:any):string{
   `- 可用动效卡 ID：${cards.length?cards.map((card:any)=>card?.id).filter(Boolean).join('、'):'无（仅使用共享时间轴已注册组件）'}`);
  lines.push('', '## 节点与产出要求', '',
   '- 自己做完：制作轮不要向用户提问，拿不准的按合理默认决定并写进 REPORT.md；只有方案阶段允许向用户确认方向。',
-  '- 方案：写出通过校验的 creative-plan.json 或 creative-script.json（二选一），只回复摘要不算方案。',
+  '- 方案：写出通过校验的 creative-plan.json 或 creative-script.json（二选一），里面带导演脚本 script.paragraphs（段落标题、口播、画面与动作、节奏）；如果用户已上传脚本/字幕/文稿，直接沿用原文写入并在对话中确认是否需要修改，不要重写；回复用户时用 Markdown 表格展示，先讨论后确认，只回复摘要不算方案。',
   '- 作品：登记可识别的真实入口（如 studio-artifacts.json 指向的真实文件，或可自动发现的 storyboard.json / timeline.json / 原生工程）。',
   '- 自查：完成作品后运行 `studio.mjs check`，修到 0 error 并保留 check-report.json；不代替平台渲染或导出。',
   '- 报告：写 REPORT.md，把用户的每条要求逐行对照，写做到没有、怎么做到及已知问题；平台会在渲染后做真实机检，有问题会再让 Agent 修一轮。',
