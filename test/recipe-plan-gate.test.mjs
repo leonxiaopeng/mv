@@ -47,3 +47,16 @@ test('澄清提问暂停不触发补轮；显式批准请求算产出',async t=>
  w.start(p.id);await w.tick();await w.tick();
  assert.equal(store.get(p.id).status,'WAITING_INPUT');assert.equal(calls.length,1);
 });
+
+test('模型繁忙/暂时不可用：自动重试一次后继续，不把瞬时失败丢给用户',async t=>{
+ process.env.MV_AGENT_BUSY_RETRY_MS='5';t.after(()=>{delete process.env.MV_AGENT_BUSY_RETRY_MS});
+ let calls=0;
+ const {w,store,p}=await setup(t,async(task,{cwd})=>{
+  calls++;
+  if(calls===1)throw new Error('model overloaded (503)');
+  await writeFile(path.join(cwd,'creative-plan.json'),JSON.stringify(plan));
+  return {workDir:cwd,summary:'重试后完成'};
+ });
+ w.start(p.id);await w.tick();await w.tick();
+ const x=store.get(p.id);assert.equal(x.status,'PLAN_REVIEW',x.error);assert.equal(calls,2);
+});

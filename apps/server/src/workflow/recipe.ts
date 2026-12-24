@@ -80,7 +80,10 @@ export function advanceRecipeStep(job:any,id:RecipeNodeId,state:RecipeNodeState,
 export function finishRecipeJob(job:any,at:string):void{
  const steps=job?.recipe?.steps as RecipeNode[]|undefined;
  if(!steps)return;
- for(const step of steps)if(step.state==='waiting'){step.state='skipped';step.detail='未执行';step.endedAt=at}
+ for(const step of steps){
+  if(step.state==='waiting'){step.state='skipped';step.detail='未执行';step.endedAt=at}
+  else if(step.state==='running'){step.state='done';step.endedAt=at;step.detail=step.detail||'本轮已结束'}
+ }
 }
 
 export function failRecipeJob(job:any,error:string,at:string):void{
@@ -190,9 +193,11 @@ export function buildRecipeBrief(project:any,prepared:any):string{
   '- check-input.json 是平台写好的检查输入快照；check-report.json 的 sourceDigest 必须对应当前工程（平台会用同一实现复跑，摘要不含 skills_producer/context/ 等平台目录）',
   `- 可用动效卡 ID：${cards.length?cards.map((card:any)=>card?.id).filter(Boolean).join('、'):'无（仅使用共享时间轴已注册组件）'}`);
  lines.push('', '## 节点与产出要求', '',
+  '- 自己做完：制作轮不要向用户提问，拿不准的按合理默认决定并写进 REPORT.md；只有方案阶段允许向用户确认方向。',
   '- 方案：写出通过校验的 creative-plan.json 或 creative-script.json（二选一），只回复摘要不算方案。',
   '- 作品：登记可识别的真实入口（如 studio-artifacts.json 指向的真实文件，或可自动发现的 storyboard.json / timeline.json / 原生工程）。',
   '- 自查：完成作品后运行 `studio.mjs check`，修到 0 error 并保留 check-report.json；不代替平台渲染或导出。',
-  '- 审批由用户完成；平台会写 agent 总结消息，不新增 REPORT.md。');
+  '- 报告：写 REPORT.md，把用户的每条要求逐行对照，写做到没有、怎么做到及已知问题；平台会在渲染后做真实机检，有问题会再让 Agent 修一轮。',
+  '- 审批由用户完成；平台会写 agent 总结消息。');
  return lines.join('\n')+'\n';
 }

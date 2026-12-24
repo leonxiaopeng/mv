@@ -17,6 +17,7 @@ import {recipeApplies,planBaselineDigest} from './recipe.ts';
 import {assertProductionGate} from './production.ts';
 import {prepareCreativeContext,writeTaskContext,buildCreativePrompt,resolveAgent,effectiveCreationConfig} from './creative-context.ts';
 import {initRecipeRun,startRecipeProgress,syncRecipeProgress,markRecipeNode,enforceRecipePlanGate,explicitPlanApproval,needsRecipeSelfCheck,enforceRecipeSelfCheck,recipeCorrectionPrompt,recipeCheckRequiredForAudio} from './recipe-runtime.ts';
+import {finishRecipeJob} from './recipe.ts';
 import {studioSourceDigest} from '../../../../packages/shared/src/studio-check.ts';
 import {publishFinalPreview,watchCreativePreview,previewMatchesManifest} from '../artifacts/live-preview.ts';
 import {sourceDigestOf,previewDigestOf,revisionHashV2,revisionHashInput,CURRENT_HASH_VERSION,hashPlanRevision,approvalPlanDecision} from './revision-hash.ts';
@@ -28,6 +29,19 @@ import {sceneContentHashes,changedMaterialScenes} from '../artifacts/nmt-cache.t
 // goes through runCreativeStage: one context, one Agent session, one result
 // handler. Skills, references, scripts, storyboards and helper files are
 // optional inputs; completion is based on an actually playable work.
+
+function isTransientAgentFailure(error:any){
+ const detail=`${error?.message||''} ${error?.code||''} ${error?.status||''}`;
+ return /overloaded|too many requests|rate.?limit|\b429\b|\b529\b|\b503\b|temporarily unavailable|server busy|服务繁忙|过载/i.test(detail);
+}
+function waitForRetry(signal:AbortSignal,ms:number){
+ return new Promise<void>(resolve=>{
+  if(signal.aborted)return resolve();
+  const timer=setTimeout(done,Math.max(0,ms));
+  function done(){signal.removeEventListener('abort',done);clearTimeout(timer);resolve()}
+  signal.addEventListener('abort',done,{once:true});
+ });
+}
 
 export async function executeCreativeAgent({ctx,project,job,cwd,prompt,fallbackPrompt,readDirs,onLog,phaseLabel='AI 执行'}:{
  ctx:any;project:any;job:any;cwd:string;prompt:string;fallbackPrompt:()=>Promise<string>;readDirs?:string[];onLog:(text:string)=>void;phaseLabel?:string;
@@ -46,16 +60,24 @@ export async function executeCreativeAgent({ctx,project,job,cwd,prompt,fallbackP
  let result:any;
  let usage:any=null,callError:any=null;
  const actualResume=Boolean(job.sessionId);
+ const call=()=>agent.execute({...job._task,sessionId:job.sessionId,model:config.model,effort:config.effort||null},{
+  cwd,prompt,onLog,signal:ctx.abort.signal,readDirs:readDirs&&readDirs.length?readDirs:undefined,
+  onSession,fallbackPrompt,onEvent:activity.onEvent,
+ });
+ const remember=(error:any)=>{if(error?.sessionId){job.sessionId=error.sessionId;saveAgentSession(project,config,agent.id,error.sessionId,job);ctx.store.job(job);ctx.store.save(project)}};
  try{
-  result=await agent.execute({...job._task,sessionId:job.sessionId,model:config.model,effort:config.effort||null},{
-   cwd,prompt,onLog,signal:ctx.abort.signal,readDirs:readDirs&&readDirs.length?readDirs:undefined,
-   onSession,fallbackPrompt,onEvent:activity.onEvent,
-  });
- }catch(error:any){
-  callError=error;
-  if(error?.sessionId){job.sessionId=error.sessionId;saveAgentSession(project,config,agent.id,error.sessionId,job);ctx.store.job(job);ctx.store.save(project)}
-  error.message=`${phaseLabel}失败：${error.message}`;
-  throw error;
+  result=await call();
+ }catch(first:any){
+  remember(first);
+  if(!ctx.abort.signal.aborted&&isTransientAgentFailure(first)){
+   // 参考 OpenTake：模型繁忙/暂时不可用只自动重试一次，保留会话与工程，不让用户看到一次瞬时失败。
+   onLog(`\n[自动重试] ${phaseLabel}遇到临时失败（${String(first.message||'').slice(0,120)}），稍后重试一次。\n`);
+   await waitForRetry(ctx.abort.signal,Number(process.env.MV_AGENT_BUSY_RETRY_MS||3000));
+   if(!ctx.abort.signal.aborted){
+    try{result=await call()}catch(second:any){remember(second);callError=second;second.message=`${phaseLabel}失败：${second.message}`;throw second}
+   }
+  }
+  if(!result){callError=first;first.message=`${phaseLabel}失败：${first.message}`;throw first}
  }finally{
   stopProgress();
   if(job?.recipe?.steps?.length){await syncRecipeProgress(job,cwd);ctx.store.job(job)}
@@ -686,6 +708,58 @@ async function runRecipeSelfCheckGate({ctx,project,job,cwd,prepared,artifactInfo
   return currentInfo;
  }
 }
+
+/** 生产阶段渲染 + 成片机检 + 最多一轮自动修复（参考 OpenTake：渲染后机检，不过才改一轮）。 */
+async function runRecipeProductionRenderGate({ctx,project,job,cwd,projectDir,prepared,artifactInfo,stage,config,onLog,prompt,fallbackPrompt,readDirs,task}:any):Promise<{ok:boolean;artifactInfo:any}>{
+ const rerender=async()=>{await ensureReviewable({ctx,project,cwd,projectDir,job,stage,artifactInfo,prepared,onLog,forceRender:true})};
+ const collect=async()=>{
+  artifactInfo=await collectArtifact({ctx,project,cwd,job,config,prepared,onLog});
+  if(job.recipe?.steps?.length)markRecipeNode(ctx,job,'code','done','已收集作品',artifactInfo.manifest?.entry||'studio-artifacts.json');
+ };
+ try{await rerender()}
+ catch(error:any){
+  if(job.recipeRenderRepairAttempted)throw error;
+  job.recipeRenderRepairAttempted=true;
+  if(job.recipe?.steps?.length)markRecipeNode(ctx,job,'render','running','渲染失败，自动修复一轮',String(error?.message||error).slice(0,180));
+  const correction=`平台渲染失败：${String(error?.message||error).slice(0,800)}。请先检查并修复源作品中的实际错误（不要重建无关文件），修复后运行 node skills_producer/context/studio.mjs check 并更新 REPORT.md，然后结束本轮，平台会重新渲染。`;
+  job._task=task;let result:any;
+  try{result=await executeCreativeAgent({ctx,project,job,cwd,prompt:correction,fallbackPrompt,readDirs,onLog,phaseLabel:'渲染修复'})}finally{delete job._task}
+  if(result?.interaction){ctx.pauseForInteraction(project,job,result.interaction,result.sessionId);return {ok:false,artifactInfo}}
+  await collect();
+  await enforceRecipeSelfCheck({ctx,project,prepared,job,stage,cwd,artifactInfo,allowPlatformReport:true});
+  await rerender();
+ }
+ const video=path.join(projectDir,'previews',job.id+'.mp4');
+ if(recipeApplies(project)&&existsSync(video)&&needsRecipeSelfCheck(artifactInfo)){
+  const {runRecipeMediaQa}=await import('../qa/recipe-media.ts');
+  const qaDir=path.join(projectDir,'.studio','qa',job.id);
+  const runQa=async()=>{
+   const qa=await runRecipeMediaQa({video,artifact:artifactInfo.artifact,manifest:artifactInfo.manifest,outputDir:qaDir});
+   artifactInfo.quality.mediaQa={...qa,frames:undefined};
+   artifactInfo.artifact.reviewWarnings=[...new Set([...(artifactInfo.artifact.reviewWarnings||[]),...qa.warnings])];
+   if(job.recipe?.steps?.length)markRecipeNode(ctx,job,'review',qa.ok?'done':'running',qa.ok?'机检通过':`机检待修复：${qa.warnings.slice(0,2).join('；')}`);
+   return qa;
+  };
+  let mediaQa=await runQa();
+  if(!mediaQa.ok&&!job.recipeMediaRepairAttempted){
+   job.recipeMediaRepairAttempted=true;
+   const issues=mediaQa.warnings.slice(0,8).map((warning:string,index:number)=>`${index+1}. ${warning}`).join('\n');
+   const sheetNote=mediaQa.sheetPath?`\n平台生成的接触表：${mediaQa.sheetPath}（如果你能查看图片，请先看这张图再改；不能看就按上面的检查项修）。`:'';
+   const correction=`平台成片机检未通过，请先修复源作品再结束本轮（不要只改报告或说明）：\n${issues}${sheetNote}\n修复后运行 node skills_producer/context/studio.mjs check 确认 0 error 与最新 check-report.json，并更新 REPORT.md。`;
+   job._task=task;let result:any;
+   try{result=await executeCreativeAgent({ctx,project,job,cwd,prompt:correction,fallbackPrompt,readDirs,onLog,phaseLabel:'机检修复'})}finally{delete job._task}
+   if(result?.interaction){ctx.pauseForInteraction(project,job,result.interaction,result.sessionId);return {ok:false,artifactInfo}}
+   await collect();
+   await enforceRecipeSelfCheck({ctx,project,prepared,job,stage,cwd,artifactInfo,allowPlatformReport:true});
+   await rerender();
+   mediaQa=await runQa();
+   if(job.recipe?.steps?.length)markRecipeNode(ctx,job,'review','done',mediaQa.ok?'自动修复后机检通过':`机检仍有提示：${mediaQa.warnings.slice(0,2).join('；')}`);
+  }
+  if(job.recipe?.steps?.length&&mediaQa.ok)markRecipeNode(ctx,job,'review','done','机检通过');
+ }
+ return {ok:true,artifactInfo};
+}
+
 export async function runCreativeStage(ctx:any,project:any,job:any,projectDir:string,cwd:string,_metaDir:string,onLog:(text:string)=>void){
  const stage=job.stage;
  // These intents need existing review/editor version finalization, but their
@@ -927,6 +1001,7 @@ export async function runCreativeStage(ctx:any,project:any,job:any,projectDir:st
  }else if(stage==='audio-review'){
   const runAgentRound=async(promptText:string,roundCtx:any)=>executeCreativeAgent({ctx:roundCtx,project,job,cwd,prompt:promptText,fallbackPrompt:async()=>promptText,readDirs,onLog,phaseLabel:'音频复核'});
   await finalizeUnifiedAudioReview({ctx,project,cwd,projectDir,job,prepared,onLog,runAgentRound});
+  if(job.recipe?.steps?.length){finishRecipeJob(job,new Date().toISOString());ctx.store.job(job)}
   return false;
  }else{
   if(!artifactInfo)throw new Error(collectError||'没有可交付的作品');
@@ -938,17 +1013,21 @@ export async function runCreativeStage(ctx:any,project:any,job:any,projectDir:st
   // without export capability, record that fact (user can still review or
   // request a renderable format). No forced full render here.
   if(stage==='production'&&project.checkpoints?.plan?.status!=='approved')throw new Error('创作方案尚未批准，不能进入制作');
-  await ensureReviewable({ctx,project,cwd,projectDir,job,stage,artifactInfo,prepared,onLog});
+  if(stage==='production'&&recipeApplies(project)){
+   const gated=await runRecipeProductionRenderGate({ctx,project,job,cwd,projectDir,prepared,artifactInfo,stage,config,onLog,prompt,fallbackPrompt:freshPrompt,readDirs,task:taskBundle.task});
+   if(!gated.ok)return false;
+   artifactInfo=gated.artifactInfo;
+  }else await ensureReviewable({ctx,project,cwd,projectDir,job,stage,artifactInfo,prepared,onLog});
   await saveWorkRevision({ctx,project,cwd,projectDir,job,stage:stage==='storyboard'?'storyboard':'production',artifactInfo,prepared,onLog,repairOnly:job.repairOnly,sceneId:job.sceneId});
   return true;
  }
 }
 
-export async function ensureReviewable({ctx,cwd,projectDir,job,stage,artifactInfo,prepared=artifactInfo.prepared,onLog}:any){
+export async function ensureReviewable({ctx,cwd,projectDir,job,stage,artifactInfo,prepared=artifactInfo.prepared,onLog,forceRender=false}:any){
  const {artifact,manifest}=artifactInfo;
  const live=job.livePreview;
  if(job?.recipe?.steps?.length)markRecipeNode(ctx,job,'render','running','逐帧渲染');
- if(live?.snapshotJobId===job.id&&previewMatchesManifest(live,manifest)&&!job.resumeRenderFromJobId){if(job?.recipe?.steps?.length)markRecipeNode(ctx,job,'render','done','实时预览已核验');return}
+ if(!forceRender&&live?.snapshotJobId===job.id&&previewMatchesManifest(live,manifest)&&!job.resumeRenderFromJobId){if(job?.recipe?.steps?.length)markRecipeNode(ctx,job,'render','done','实时预览已核验');return}
  const exportability=artifactInfo.exportability||await workExportable({cwd,artifact,manifest});
  if(!exportability.exportable){
   assert(live?.snapshotJobId===job.id&&previewMatchesManifest(live,manifest),'网页演示尚未通过当前实际工程的同源指纹核验');

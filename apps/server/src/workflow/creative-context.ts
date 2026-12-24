@@ -221,7 +221,7 @@ export async function buildCreativePrompt({project,job,prepared,task,contextFile
  return [
   intro,
   recipe&&['plan','plan-update','draft-update'].includes(String(task.stage))?'本轮要交出可审核方案：写入通过校验的 creative-plan.json 或 creative-script.json（二选一，脚本先行的项目可只写 creative-script.json）；只回复摘要不算方案。需要报告进度时用 node skills_producer/context/studio.mjs progress <节点> [说明]。':'',
-  recipe&&['production','keyframes','review-repair','editor-apply','audio-review','conversation'].includes(String(task.stage))?'作品要有可识别的真实入口（如 studio-artifacts.json 指向的真实文件）。完成后运行 node skills_producer/context/studio.mjs check，修到 0 error 并保留 check-report.json；不要代替平台渲染、导出或调整审批。需要报告进度时用 node skills_producer/context/studio.mjs progress <节点> [说明]。':'',
+  recipe&&['production','keyframes','review-repair','editor-apply','audio-review','conversation'].includes(String(task.stage))?'作品要有可识别的真实入口（如 studio-artifacts.json 指向的真实文件）。完成后运行 node skills_producer/context/studio.mjs check，修到 0 error 并保留 check-report.json；写 REPORT.md 逐条对照用户要求（做到没有、怎么做到）；本轮自行完成，不要向用户提问，拿不准按合理默认并在 REPORT.md 说明；不要代替平台渲染、导出或调整审批。需要报告进度时用 node skills_producer/context/studio.mjs progress <节点> [说明]。':'',
   isScriptFirstProject(project)&&task.stage==='plan'?'自由创作先讨论导演脚本，按需要分析素材、整理口播与逐字稿。可在脚本中记录段落、口播、visualAction（画面动作）、rhythm（节奏）。已有录音/字幕保留来源与真实时间；转录工具不可用时说明缺口，不能把拟写口播称为逐字稿。脚本由用户确认后才进入关键帧。':'',
   isScriptFirstProject(project)&&task.stage==='keyframes'?'本轮生成供用户确认的关键帧，选择代表画面和来源，登记 keyframes.json 的 frames 数组（path、sceneId、label、source），也可沿用分镜中的 keyframes 字段；不要求视频工程。等待用户确认画面后才制作整片。':'',
   '当前授权：'+(scopes[task.stage==='keyframes'?'keyframes':intent]||'按用户要求继续当前工作。'),
