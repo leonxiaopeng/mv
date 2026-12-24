@@ -392,3 +392,15 @@
 .cw-plan-footer{padding:10px 14px 12px;display:flex;flex-direction:column;gap:8px}
 .cw-plan-footer p{margin:0}
 .cw-plan-blocked{display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:13px;color:#fbbf24}
+
+/* 对话里的下一步/平台进度：让用户知道当前在等谁、下一步去哪里 */
+.cw-next-step{margin:0 0 10px;padding:11px 14px;border:1px solid rgba(125,211,252,.3);border-radius:14px;background:rgba(14,38,54,.7);display:flex;flex-direction:column;gap:4px}
+.cw-next-step.is-ready{border-color:rgba(74,222,128,.35);background:rgba(15,45,38,.7)}
+.cw-next-step strong{font-size:14px}
+.cw-next-step p{margin:0;font-size:13px;color:#cbd5e1}
+.cw-next-step small{color:#94a3b8;font-size:12px}
+.cw-next-badge{font-size:10px;letter-spacing:.12em;text-transform:uppercase;color:#7dd3fc}
+.cw-next-step.is-ready .cw-next-badge{color:#86efac}
+.cw-next-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:4px}
+.cw-artifact-link{text-decoration:none;border-bottom:1px dotted rgba(125,211,252,.55)}
+.cw-artifact-link:hover{border-bottom-style:solid}

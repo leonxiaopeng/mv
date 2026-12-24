@@ -72,5 +72,5 @@ test('用户已上传脚本：方案提示先沿用原文并问是否需要修�
 
 test('制作提示词要求一轮做完、及时结束并保持 check-report 新鲜',async()=>{
  const prompt=await buildCreativePrompt({project:{preset:'chaipian-remake',recipe:'builtin-nodes',flow:['plan','production'],brief:'做片'},job:{},prepared:{},task:{stage:'production'},contextFile:'skills_producer/context/task.json'});
- assert.match(prompt,/不要写临时 Puppeteer/);assert.match(prompt,/源文件比 check-report/);
+ assert.match(prompt,/不要写临时 Puppeteer/);assert.match(prompt,/源文件比 check-report/);assert.match(prompt,/立即结束本轮/);assert.match(prompt,/审片台/);assert.match(prompt,/由用户审阅/);assert.match(prompt,/不要自行逐帧巡检/);
 });

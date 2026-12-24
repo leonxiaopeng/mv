@@ -213,7 +213,7 @@ export function buildRecipeBrief(project:any,prepared:any):string{
   '- 方案：写出通过校验的 creative-plan.json 或 creative-script.json（二选一），里面带导演脚本 script.paragraphs（段落标题、口播、画面与动作、节奏）；如果用户已上传脚本/字幕/文稿，直接沿用原文写入并在对话中确认是否需要修改，不要重写；回复用户时用 Markdown 表格展示，先讨论后确认，只回复摘要不算方案。',
   '- 作品：登记可识别的真实入口（如 studio-artifacts.json 指向的真实文件，或可自动发现的 storyboard.json / timeline.json / 原生工程）。',
   '- 自查：完成作品后运行 `studio.mjs check`，修到 0 error 并保留 check-report.json；改了源码后必须重新运行 check，结束前不要让源文件比 check-report.json 更新；不代替平台渲染或导出。',
-  '- 节奏：一轮做完，目标 10 分钟内；作品可播放且 check 0 error 后就结束本轮，不要写临时 Puppeteer/截图脚本逐像素反复调样式，不要为打磨反复返工；平台会真实渲染并做成片机检，机检/审核发现问题会再让你定向修一轮。',
+  '- 节奏：一轮做完，目标 10 分钟内；作品可播放、音轨就绪且 check 0 error 后立即结束本轮，不要写临时 Puppeteer/截图脚本、逐帧巡检、逐像素调样式或为打磨反复返工；画面与声音细节交给审片台由用户审阅，平台会真实渲染整片并记录机检提示后直接进入审片。',
   '- 报告：写 REPORT.md，把用户的每条要求逐行对照，写做到没有、怎么做到及已知问题；平台会在渲染后做真实机检，有问题会再让 Agent 修一轮。',
   '- 审批由用户完成；平台会写 agent 总结消息。');
  return lines.join('\n')+'\n';

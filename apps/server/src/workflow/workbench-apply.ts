@@ -76,18 +76,7 @@ export async function runWorkbenchApply(ctx:any, project:any,job:any,projectDir:
   const args={ctx,project,job,projectDir,cwd,stage:'production',artifactInfo,onLog};
   await ensureReviewable({...args,forceRender:recipeApplies(project)});
   if(recipeApplies(project)){
-   const media=await runRecipeMediaGate({ctx,project,job,cwd,projectDir,artifactInfo,stage:'production',onLog,repair:async(promptText:string,sheetPath:string|null)=>{
-    const fixed=await executeCreativeRevision({ctx,project,job,cwd,projectDir,onLog,extraPrompt:promptText,...(sheetPath?{taskFields:{images:[sheetPath]}}:{})});
-    if(ctx.abort.signal.aborted)throw new Error('用户取消');
-    if(fixed?.interaction){ctx.pauseForInteraction(project,job,fixed.interaction,fixed.sessionId);return {paused:true}}
-    if(fixed?.summary)ctx.store.message({id:randomUUID(),projectId:project.id,taskId:job.id,role:'agent',text:fixed.summary,createdAt:new Date().toISOString()});
-    artifactInfo=await collectArtifact({ctx,project,cwd,job});
-    await enforceRecipeSelfCheck({ctx,project,prepared:artifactInfo.prepared,job,stage:'production',cwd,artifactInfo,allowPlatformReport:true});
-    if(job.recipe?.steps?.length)markRecipeNode(ctx,job,'code','done','机检修复已应用');
-    args.artifactInfo=artifactInfo;
-    await ensureReviewable({...args,forceRender:true});
-    return {artifactInfo};
-   }});
+   const media=await runRecipeMediaGate({ctx,project,job,cwd,projectDir,artifactInfo,stage:'production',onLog});
    if(!media.ok)return;
    args.artifactInfo=media.artifactInfo;
   }

@@ -68,7 +68,7 @@ function activeTurnFor(turns: TurnSummary[], scroller: HTMLDivElement | null): n
 }
 
 export function MessageHistory({
- entries, busy, interactionErrors, onAnswer, onDismiss, dismissed,
+ entries, busy, interactionErrors, onAnswer, onDismiss, dismissed, artifactHref,
 }: {
  entries: StreamEntry[];
  busy: boolean;
@@ -76,6 +76,7 @@ export function MessageHistory({
  onAnswer: (item: any, value: any) => void;
  onDismiss: (item: any) => void;
  dismissed: string[];
+ artifactHref?: (value: string) => string | null;
 }) {
  const [first, setFirst] = useState(0);
  const [activeTurn, setActiveTurn] = useState(-1);
@@ -207,7 +208,7 @@ export function MessageHistory({
     <ReplyTrace job={entry.job} live={live} startedAt={entry.job?.startedAt || entry.job?.createdAt || entry.at} finishedAt={entry.job?.finishedAt} fallbackLog={entry.job?.log}/>
     {hasBody && (
      <div className="message-body">
-      {entry.text && <RichText text={entry.text}/>}
+      {entry.text && <RichText text={entry.text} artifactHref={artifactHref}/>}
       {entry.linkedInteractions.map((item) => <InteractionCard key={item.interactionId} item={item} busy={busy} onAnswer={onAnswer} linked/>)}
       {visibleInteractions.map((item) => (
        <InteractionCard key={`${item.interactionId}-${item.version}`} item={item} busy={busy} error={interactionErrors[item.interactionId]} onAnswer={onAnswer} onDismiss={() => onDismiss(item)}/>

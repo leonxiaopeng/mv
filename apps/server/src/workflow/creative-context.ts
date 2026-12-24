@@ -221,7 +221,7 @@ export async function buildCreativePrompt({project,job,prepared,task,contextFile
  return [
   intro,
   recipe&&['plan','plan-update','draft-update'].includes(String(task.stage))?'本轮要交出可审核方案：写入通过校验的 creative-plan.json 或 creative-script.json（二选一，脚本先行的项目可只写 creative-script.json）；方案必须包含可读的导演脚本，字段 title、estimatedDurationSeconds、paragraphs[{title,narration,visualAction,rhythm}]（放在 creative-plan.json 的 script 或 creative-script.json 顶层）；已有口播/字幕保留真实原文与时间，未定稿的句子在回复中明确标注待确认。回复用户时用中文 Markdown 表格列出 段落/口播/画面与动作/节奏（可加预计时长），方便用户直接在对话里讨论修改；等用户确认后由平台审批，本轮不要自行开始制作。只回复摘要不算方案。需要报告进度时用 node skills_producer/context/studio.mjs progress <节点> [说明]。':'',
-  recipe&&['production','keyframes','review-repair','editor-apply','audio-review','conversation'].includes(String(task.stage))?'作品要有可识别的真实入口（如 studio-artifacts.json 指向的真实文件）。完成后运行 node skills_producer/context/studio.mjs check，修到 0 error 并保留 check-report.json；改了源码后必须重新运行 check，结束前不要让源文件比 check-report.json 更新；写 REPORT.md 逐条对照用户要求（做到没有、怎么做到）；本轮自行完成，不要向用户提问，拿不准按合理默认并在 REPORT.md 说明；一轮做完，目标 10 分钟内，作品可播放且 check 通过后就结束本轮，不要写临时 Puppeteer/截图脚本逐像素反复调样式或为打磨反复返工——平台会真实渲染并做成片机检，发现问题会再让你定向修一轮；不要代替平台渲染、导出或调整审批。需要报告进度时用 node skills_producer/context/studio.mjs progress <节点> [说明]。':'',
+  recipe&&['production','keyframes','review-repair','editor-apply','audio-review','conversation'].includes(String(task.stage))?'作品要有可识别的真实入口（如 studio-artifacts.json 指向的真实文件）。完成后运行 node skills_producer/context/studio.mjs check，修到 0 error 并保留 check-report.json；改了源码后必须重新运行 check，结束前不要让源文件比 check-report.json 更新；写 REPORT.md 逐条对照用户要求（做到没有、怎么做到）；本轮自行完成，不要向用户提问，拿不准按合理默认并在 REPORT.md 说明；一轮做完，目标 10 分钟内；作品可播放、音轨就绪且 check 0 error 后立即结束本轮，不要写临时 Puppeteer/截图脚本、逐帧巡检或逐像素调样式，不要为打磨反复返工——平台会真实渲染整片并记录机检提示后直接进入审片台，由用户审阅并在审片/对话中提出修改；不要代替平台渲染、导出或调整审批。需要报告进度时用 node skills_producer/context/studio.mjs progress <节点> [说明]。':'',
   recipe&&['plan','plan-update','draft-update'].includes(String(task.stage))&&hasUserProvidedScript(project)?'用户已经上传脚本/字幕/文稿（见 BRIEF.md 的「用户已提供的脚本 / 文稿」与「已有口播 / 字幕」）：直接沿用原文和真实时间作为导演脚本，不要重写或另写一份；本轮只整理画面与节奏，并在回复里明确问用户是否需要修改（哪一段、改口播还是改画面/节奏）。用户没有要求时保持原文，不自行改写。':'',
   isScriptFirstProject(project)&&task.stage==='plan'?'本轮先讨论导演脚本，按需要分析素材、整理口播与逐字稿。可在脚本中记录段落、口播、visualAction（画面动作）、rhythm（节奏）。已有录音/字幕保留来源与真实时间；转录工具不可用时说明缺口，不能把拟写口播称为逐字稿。脚本由用户确认后才进入制作。':'',
   isScriptFirstProject(project)&&task.stage==='keyframes'?'本轮生成供用户确认的关键帧，选择代表画面和来源，登记 keyframes.json 的 frames 数组（path、sceneId、label、source），也可沿用分镜中的 keyframes 字段；不要求视频工程。等待用户确认画面后才制作整片。':'',
@@ -234,7 +234,7 @@ export async function buildCreativePrompt({project,job,prepared,task,contextFile
   !resumable?'方案、分镜与脚本为可选 script，使用时保留 Skill 原生字段，可写 creative-plan.json 或 creative-script.json。作品登记方式（可选）：无法自动识别时用 studio-artifacts.json 登记真实入口。':'',
   project.script&&hasRecordedNarration(project,project.script)?'已有录音或字幕的真实口播内容及时间来自原素材，保持原文。':'',
   '平台阶段边界：只写当前项目工作目录；平台控制代码、数据库、审批记录和工具安装目录只读，审批由用户完成。',
-  '验证视频的画面、声音、时长和播放效果。共享运行时通过 STUDIO_RUNTIME_MODULES / NODE_PATH 提供，浏览器使用 CHROME_PATH。',
+  recipe&&['production','keyframes','review-repair','editor-apply','audio-review','conversation'].includes(String(task.stage))?'快速确认入口可播放、音轨和时长正确即可；画面与声音细节交给审片台由用户审阅，不要自行逐帧巡检。共享运行时通过 STUDIO_RUNTIME_MODULES / NODE_PATH 提供，浏览器使用 CHROME_PATH。':'验证视频的画面、声音、时长和播放效果。共享运行时通过 STUDIO_RUNTIME_MODULES / NODE_PATH 提供，浏览器使用 CHROME_PATH。',
   interactionProtocol,
   sourceDiscipline,
  ].filter(Boolean).join('\n');

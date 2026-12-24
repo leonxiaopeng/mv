@@ -718,40 +718,23 @@ async function runRecipeSelfCheckGate({ctx,project,job,cwd,prepared,artifactInfo
  }
 }
 
-/** recipe 成片机检门禁：检查真实预览视频，最多一轮自动修复；修不动则保留结果与提示进入审核。 */
-export async function runRecipeMediaGate({ctx,project,job,cwd,projectDir,artifactInfo,stage='production',onLog,repair}:{
+/** recipe 成片机检：检查真实预览视频并记录提示；不自动返工，直接带提示进入审片台由用户审核与提出修改。 */
+export async function runRecipeMediaGate({ctx,project,job,cwd,projectDir,artifactInfo,stage='production',onLog}:{
  ctx:any;project:any;job:any;cwd:string;projectDir:string;artifactInfo:any;stage?:string;onLog:(text:string)=>void;
- repair:(prompt:string,sheetPath:string|null)=>Promise<{paused?:boolean;artifactInfo?:any}>;
 }):Promise<{ok:boolean;artifactInfo:any}>{
  if(!recipeApplies(project)||!needsRecipeSelfCheck(artifactInfo))return {ok:true,artifactInfo};
  const video=path.join(projectDir,'previews',job.id+'.mp4');
  if(!existsSync(video))return {ok:true,artifactInfo};
  const {runRecipeMediaQa}=await import('../qa/recipe-media.ts');
  const qaDir=path.join(projectDir,'.studio','qa',job.id);
- const runQa=async()=>{
-  const qa=await runRecipeMediaQa({video,artifact:artifactInfo.artifact,manifest:artifactInfo.manifest,outputDir:qaDir});
-  artifactInfo.quality.mediaQa={...qa,frames:undefined};
-  artifactInfo.artifact.reviewWarnings=[...new Set([...(artifactInfo.artifact.reviewWarnings||[]),...qa.warnings])];
-  if(job.recipe?.steps?.length)markRecipeNode(ctx,job,'review',qa.ok?'done':'running',qa.ok?'机检通过':`机检待修复：${qa.warnings.slice(0,2).join('；')}`);
-  return qa;
- };
- let mediaQa=await runQa();
- if(!mediaQa.ok&&!job.recipeMediaRepairAttempted){
-  job.recipeMediaRepairAttempted=true;
-  const issues=mediaQa.warnings.slice(0,8).map((warning:string,index:number)=>`${index+1}. ${warning}`).join('\n');
-  const sheetNote=mediaQa.sheetPath?`\n平台生成的接触表：${mediaQa.sheetPath}（如果你能查看图片，请先看这张图再改；不能看就按上面的检查项修）。`:'';
-  const prompt=`平台成片机检未通过，请先修复源作品再结束本轮（不要只改报告或说明）：\n${issues}${sheetNote}\n修复后运行 node skills_producer/context/studio.mjs check 确认 0 error 与最新 check-report.json，并更新 REPORT.md。`;
-  const result=await repair(prompt,mediaQa.sheetPath||null);
-  if(result?.paused)return {ok:false,artifactInfo};
-  if(result?.artifactInfo)artifactInfo=result.artifactInfo;
-  mediaQa=await runQa();
-  if(job.recipe?.steps?.length)markRecipeNode(ctx,job,'review','done',mediaQa.ok?'自动修复后机检通过':`机检仍有提示：${mediaQa.warnings.slice(0,2).join('；')}`);
- }
- if(job.recipe?.steps?.length&&mediaQa.ok)markRecipeNode(ctx,job,'review','done','机检通过');
+ const qa=await runRecipeMediaQa({video,artifact:artifactInfo.artifact,manifest:artifactInfo.manifest,outputDir:qaDir});
+ artifactInfo.quality.mediaQa={...qa,frames:undefined};
+ artifactInfo.artifact.reviewWarnings=[...new Set([...(artifactInfo.artifact.reviewWarnings||[]),...qa.warnings])];
+ if(job.recipe?.steps?.length)markRecipeNode(ctx,job,'review','done',qa.ok?'机检通过':`机检有提示，交审片台由用户决定：${qa.warnings.slice(0,2).join('；')}`);
  return {ok:true,artifactInfo};
 }
 
-/** 生产阶段渲染 + 成片机检 + 最多一轮自动修复（参考 OpenTake：渲染后机检，不过才改一轮）。 */
+/** 生产阶段渲染 + 成片机检：渲染失败最多自动修一轮；渲染成功但机检有提示时不自动返工，直接进入审片。 */
 async function runRecipeProductionRenderGate({ctx,project,job,cwd,projectDir,prepared,artifactInfo,stage,config,onLog,prompt,fallbackPrompt,readDirs,task}:any):Promise<{ok:boolean;artifactInfo:any}>{
  const rerender=async()=>{await ensureReviewable({ctx,project,cwd,projectDir,job,stage,artifactInfo,prepared,onLog,forceRender:true})};
  const collect=async()=>{
@@ -771,16 +754,7 @@ async function runRecipeProductionRenderGate({ctx,project,job,cwd,projectDir,pre
   await enforceRecipeSelfCheck({ctx,project,prepared,job,stage,cwd,artifactInfo,allowPlatformReport:true});
   await rerender();
  }
- const media=await runRecipeMediaGate({ctx,project,job,cwd,projectDir,artifactInfo,stage,onLog,repair:async(promptText:string,sheetPath:string|null)=>{
-  job._task=sheetPath?{...task,images:[...(Array.isArray(task?.images)?task.images:[]),sheetPath]}:task;
-  let result:any;
-  try{result=await executeCreativeAgent({ctx,project,job,cwd,prompt:promptText,fallbackPrompt,readDirs,onLog,phaseLabel:'机检修复'})}finally{delete job._task}
-  if(result?.interaction){ctx.pauseForInteraction(project,job,result.interaction,result.sessionId);return {paused:true,artifactInfo}}
-  await collect();
-  await enforceRecipeSelfCheck({ctx,project,prepared,job,stage,cwd,artifactInfo,allowPlatformReport:true});
-  await rerender();
-  return {artifactInfo};
- }});
+ const media=await runRecipeMediaGate({ctx,project,job,cwd,projectDir,artifactInfo,stage,onLog});
  if(!media.ok)return {ok:false,artifactInfo};
  artifactInfo=media.artifactInfo;
  return {ok:true,artifactInfo};

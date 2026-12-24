@@ -71,7 +71,7 @@ test('方案新鲜度：本 job 改写或显式批准才算产出，plan/script 
 
 test('BRIEF 列出任务、画幅、风格、素材、口播事实与工具',()=>{
  const text=buildRecipeBrief({title:'产品发布',brief:'做一个 30 秒开场，讲三件事',aspect:'9:16',preset:'chaipian-remake',assets:[{relativePath:'video-001/a.mp4'}],assetManifest:{assets:[{relativePath:'video-001/a.mp4',kind:'video',duration:3.2,width:1920,height:1080,fps:30,hasAudio:true}]},template:{style:{name:'Paper',nameCn:'纸质'}},script:{paragraphs:[{narration:'原话',startSeconds:0.5,endSeconds:2}]}},{skillManifest:[],motionLibrary:{cards:[{id:'kinetic-title'}]},styleContext:{dir:'skills_producer/context/style'}});
- for(const piece of ['产品发布','做一个 30 秒开场','9:16','1080×1920','video-001/a.mp4','3.2','1920×1080','纸质','skills_producer/context/style','不复制','已有口播','原话','studio.mjs','check-report.json','creative-plan.json','script.paragraphs','导演脚本','不要写临时 Puppeteer','check-report.json','kinetic-title'])assert.match(text,new RegExp(piece.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')),`缺少：${piece}`);
+ for(const piece of ['产品发布','做一个 30 秒开场','9:16','1080×1920','video-001/a.mp4','3.2','1920×1080','纸质','skills_producer/context/style','不复制','已有口播','原话','studio.mjs','check-report.json','creative-plan.json','script.paragraphs','导演脚本','不要写临时 Puppeteer','立即结束本轮','审片台','kinetic-title'])assert.match(text,new RegExp(piece.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')),`缺少：${piece}`);
  assert.match(text,/按内容定|时长/);
 });
 

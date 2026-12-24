@@ -56,6 +56,30 @@ export function ConversationWorkspace({project, onCancel, onSettings, agents = [
  }, [feedback]);
 
  const stream = useMemo(() => buildConversationStream({messages: data.messages, jobs, interactions: data.interactions}), [data, jobs]);
+ const artifactHref = useMemo(() => {
+  const previewUrl = project.livePreview?.url || project.revisions?.production?.livePreview?.url || null;
+  const revisionStage = project.revisions?.production ? 'production' : project.revisions?.plan ? 'plan' : project.revisions?.storyboard ? 'storyboard' : null;
+  return (raw: string) => {
+   const value = String(raw || '').trim().replace(/^\.\//, '');
+   if (!value || /\s/.test(value)) return null;
+   if (/^https?:\/\//i.test(value)) return value;
+   if (/(^|\/)index\.html$/i.test(value)) return previewUrl || null;
+   if (/\.mp4$/i.test(value)) {
+    if (/final\.mp4$/i.test(value)) return `/media/${encodeURIComponent(project.id)}/final`;
+    if (revisionStage) return `/media/${encodeURIComponent(project.id)}/${revisionStage}`;
+    return null;
+   }
+   if (!/\.(json|md|txt|srt|vtt|wav|mp3|m4a|png|jpe?g|webp|svg|webm)$/i.test(value)) return null;
+   let relative = value;
+   if (relative === 'check-report.json' || relative === 'BRIEF.md') relative = `skills_producer/context/${relative}`;
+   if (!/^(skills_producer\/context\/|audio\/|previews\/|output\/|tools\/|assets\/|public\/)/.test(relative) && !/^[\w.\-\u4e00-\u9fa5]+\.(json|md|txt|srt|vtt|wav|mp3|m4a|png|jpe?g|webp|svg)$/.test(relative)) return null;
+   return `/project-file/${encodeURIComponent(project.id)}/${relative.split('/').map(encodeURIComponent).join('/')}`;
+  };
+ }, [project.id, project.livePreview?.url, project.revisions?.plan?.hash, project.revisions?.production?.hash, project.revisions?.production?.livePreview?.url]);
+ const activeJobEntry = jobs.find((job) => ['running', 'queued', 'waiting'].includes(job.status));
+ const runningStep = activeJobEntry?.recipe?.steps?.find((step: any) => step.state === 'running');
+ const deliveryPending = project.status === 'DELIVERY_REVIEW' && project.checkpoints?.delivery?.status === 'pending' && Boolean(project.revisions?.production);
+ const deliveryRevision = project.revisions?.production;
  const pendingAll = useMemo(() => pendingInteractions(stream.entries), [stream]);
  const visiblePending = pendingAll.filter((item) => !dismissed.includes(item.interactionId));
 
@@ -117,7 +141,9 @@ export function ConversationWorkspace({project, onCancel, onSettings, agents = [
       <h3>一起创作</h3>
       <p>讨论脚本、画面或具体修改，执行过程会显示在这里。</p>
      </div>
-    : <MessageHistory entries={stream.entries} busy={busy} interactionErrors={interactionErrors} onAnswer={(item, value) => void answer(item, value)} onDismiss={(item) => setDismissed((current) => current.includes(item.interactionId) ? current : [...current, item.interactionId])} dismissed={dismissed}/>}
+    : <MessageHistory entries={stream.entries} busy={busy} interactionErrors={interactionErrors} onAnswer={(item, value) => void answer(item, value)} onDismiss={(item) => setDismissed((current) => current.includes(item.interactionId) ? current : [...current, item.interactionId])} dismissed={dismissed} artifactHref={artifactHref}/>}
+   {activeJobEntry && !deliveryPending && <section className="cw-next-step is-running" aria-label="平台进度"><span className="cw-next-badge">平台进行中</span><strong>{activeJobEntry.stage === 'production' ? '制作收尾与成片检查' : activeJobEntry.stage === 'plan' ? '生成创作方案' : '处理本轮任务'}</strong><p>{runningStep ? `${runningStep.label || runningStep.id}${runningStep.detail ? ` · ${runningStep.detail}` : ''}` : '等待 Agent 结束本轮；之后平台会自动自查、渲染并机检。'}</p><small>Agent 交回本轮后会自动进入下一步，完成后这里会出现成片审核入口。</small></section>}
+   {deliveryPending && deliveryRevision && <section className="cw-next-step is-ready" aria-label="成片待审核"><span className="cw-next-badge">下一步</span><strong>成片预览已准备好，等待你的审核</strong><p>审片、圈注或直接批准后即可进入高清导出。</p><div className="cw-next-actions"><a className="secondary" href={deliveryRevision.livePreview?.url || `/player/${encodeURIComponent(project.id)}/${encodeURIComponent(deliveryRevision.jobId)}/index.html`} target="_blank" rel="noreferrer">打开实时预览 ↗</a><a className="secondary" href={`/media/${encodeURIComponent(project.id)}/production`} target="_blank" rel="noreferrer">打开审核视频 ↗</a><button type="button" className="primary" onClick={() => onOpenWorkspace?.()}>去审核并批准成片</button></div></section>}
    <PlanScriptCard project={project} onApprovePlan={onApprovePlan} onOpenWorkspace={onOpenWorkspace}/>
    <Composer
     project={project}

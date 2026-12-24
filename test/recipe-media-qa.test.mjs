@@ -57,32 +57,33 @@ async function mk(t,{agentWrite,render}){
  return {store,p,calls,renders};
 }
 
-test('成片机检不过：自动让 agent 修一轮并重渲染，第二次通过',async t=>{
+test('成片机检不过：不自动返工，保留机检提示直接进入成片审核',async t=>{
  const {store,p,calls,renders}=await mk(t,{
-  agentWrite:async({cwd,round})=>{
-   await writeFile(path.join(cwd,'storyboard.json'),JSON.stringify(round===1?sb:{...sb,scenes:[{...sb.scenes[0],design:'修复后'}]}));
-   if(round===1)await writeReport(cwd);
-  },
-  render:async({output,round})=>makeVideo(output,{kind:round===1?'black':'moving'}),
- });
- const x=store.get(p.id);assert.equal(x.status,'DELIVERY_REVIEW',x.error);
- assert.equal(calls.filter(c=>c.stage==='production').length,2,'机检失败后只自动修一轮');
- assert.equal(renders.length,2);
- assert.equal(x.revisions.production.quality.mediaQa.ok,true);
-});
-
-test('成片机检修复一轮仍不过：保留结果并带提示进入审核，不失败',async t=>{
- const {store,p,calls}=await mk(t,{
-  agentWrite:async({cwd,round})=>{
-   await writeFile(path.join(cwd,'storyboard.json'),JSON.stringify(round===1?sb:{...sb,scenes:[{...sb.scenes[0],design:'仍然不行'}]}));
-   if(round===1)await writeReport(cwd);
+  agentWrite:async({cwd})=>{
+   await writeFile(path.join(cwd,'storyboard.json'),JSON.stringify(sb));
+   await writeReport(cwd);
   },
   render:async({output})=>makeVideo(output,{kind:'black'}),
  });
  const x=store.get(p.id);assert.equal(x.status,'DELIVERY_REVIEW',x.error);
- assert.equal(calls.filter(c=>c.stage==='production').length,2);
+ assert.equal(calls.filter(c=>c.stage==='production').length,1,'机检有提示也不自动返工，直接进审片台');
+ assert.equal(renders.length,1);
  assert.equal(x.revisions.production.quality.mediaQa.ok,false);
  assert.ok(x.revisions.production.quality.mediaQa.warnings.length>0);
+});
+
+test('成片机检通过：直接进入成片审核',async t=>{
+ const {store,p,calls,renders}=await mk(t,{
+  agentWrite:async({cwd})=>{
+   await writeFile(path.join(cwd,'storyboard.json'),JSON.stringify(sb));
+   await writeReport(cwd);
+  },
+  render:async({output})=>makeVideo(output,{kind:'moving'}),
+ });
+ const x=store.get(p.id);assert.equal(x.status,'DELIVERY_REVIEW',x.error);
+ assert.equal(calls.filter(c=>c.stage==='production').length,1);
+ assert.equal(renders.length,1);
+ assert.equal(x.revisions.production.quality.mediaQa.ok,true);
 });
 
 test('渲染执行失败：自动让 agent 修一轮并重渲染成功',async t=>{
