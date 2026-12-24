@@ -2,7 +2,7 @@ import {cp,mkdir,readFile,readdir,realpath,rename,rm,stat,writeFile} from 'node:
 import {randomUUID} from 'node:crypto';
 import {existsSync} from 'node:fs';
 import path from 'node:path';
-import {buildHtmlPlayer,installHtmlClock} from '../../../renderer/src/nmt.ts';
+import {buildHtmlPlayer,installHtmlClock,PLAYER_CONTROLS_CSS} from '../../../renderer/src/nmt.ts';
 import {previewSoundSeeds,mixNmtPreviewAudio} from './audio-mix.ts';
 import {safeFile,fileHash,IndexedArtifactAdapter,previewPath,safePreviewFile} from './collector.ts';
 import {buildNativePlayer,RemotionRenderer as NativeRemotionRenderer} from '../../../renderer/src/legacy/renderer.ts';
@@ -222,7 +222,7 @@ async function probeSourceSnapshot(staged:string,candidate:any):Promise<{verific
 function htmlPlayerShell(entry:string,width=1920,height=1080,duration:number|null=null,audioPath:string|null=null){
  const src='../project/'+entry.split('/').map(encodeURIComponent).join('/');
  const audioSrc=audioPath?'../project/'+audioPath.split('/').map(encodeURIComponent).join('/'):null;
- return `<!doctype html><meta charset="utf-8"><style>html,body{margin:0;background:#10131a;color:#fff;font:14px sans-serif;height:100%;overflow:hidden}body{display:flex;flex-direction:column}#wrap{position:relative;flex:1;overflow:hidden}#frame{position:absolute;inset:0;width:100%;height:100%;border:0}nav{display:flex;gap:8px;padding:8px}input{flex:1}</style><div id="wrap"><iframe id="frame" src="${src}" sandbox="allow-scripts allow-same-origin"></iframe></div><nav><button id="play" disabled>播放</button><input id="seek" type="range" min="0" step="0.01" max="0" disabled><output id="time">等待画面</output></nav><audio id="audio"${audioSrc?` src="${audioSrc}"`:''} preload="metadata"></audio><script>
+ return `<!doctype html><meta charset="utf-8"><style>html,body{margin:0;background:#10131a;color:#fff;color-scheme:dark;font:14px sans-serif;height:100%;overflow:hidden}body{display:flex;flex-direction:column}#wrap{position:relative;flex:1;overflow:hidden;background:#0d0f14}#frame{position:absolute;inset:0;width:100%;height:100%;border:0}${PLAYER_CONTROLS_CSS}</style><div id="wrap"><iframe id="frame" src="${src}" sandbox="allow-scripts allow-same-origin"></iframe></div><nav><button id="play" type="button" disabled>播放</button><input id="seek" type="range" min="0" step="0.01" max="0" disabled aria-label="播放进度"><output id="time">等待画面</output></nav><audio id="audio"${audioSrc?` src="${audioSrc}"`:''} preload="metadata"></audio><script>
 const frame=document.querySelector('#frame'),button=document.querySelector('#play'),slider=document.querySelector('#seek'),time=document.querySelector('#time'),audio=document.querySelector('#audio');
 let playing=false,seconds=${JSON.stringify(duration)},at=0,last=0,draw=null,busy=false;
 const fit=()=>{const scale=Math.min(frame.parentNode.clientWidth/${Number(width)||1920},frame.parentNode.clientHeight/${Number(height)||1080});frame.style.width=${Number(width)||1920}+'px';frame.style.height=${Number(height)||1080}+'px';frame.style.transformOrigin='top left';frame.style.transform='scale('+scale+')';frame.style.left=(frame.parentNode.clientWidth-${Number(width)||1920}*scale)/2+'px';frame.style.top=(frame.parentNode.clientHeight-${Number(height)||1080}*scale)/2+'px'};

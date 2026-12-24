@@ -82,10 +82,30 @@ export async function seekHtmlPage(page:any,time:number){
  },time);
 }
 
+export const PLAYER_CONTROLS_CSS=`
+*{box-sizing:border-box}
+nav{display:flex;align-items:center;gap:10px;padding:10px 14px;flex:none;background:#161922;border-top:1px solid rgba(255,255,255,.08);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;font-size:13px}
+button{appearance:none;border:0;border-radius:999px;padding:8px 16px;min-width:64px;background:#f3f5f9;color:#12151c;font-family:inherit;font-size:13px;font-weight:600;line-height:1;cursor:pointer;transition:background .15s,transform .15s}
+button:hover:not(:disabled){background:#fff}
+button:active:not(:disabled){transform:scale(.97)}
+button:disabled{opacity:.45;cursor:default}
+select{appearance:none;border:1px solid rgba(255,255,255,.16);border-radius:999px;padding:7px 30px 7px 12px;max-width:180px;background:#222735 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23b9c2d3' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") no-repeat right 12px center/10px 6px;color:#e8ecf4;font-family:inherit;font-size:13px;font-weight:500;line-height:1.2;cursor:pointer}
+select:hover{border-color:rgba(255,255,255,.28);background-color:#2a3040}
+select option{background:#222735;color:#e8ecf4}
+select:focus-visible,button:focus-visible,input[type=range]:focus-visible{outline:2px solid #7aa7ff;outline-offset:2px}
+input[type=range]{appearance:none;-webkit-appearance:none;flex:1;min-width:0;height:18px;margin:0;background:transparent;cursor:pointer}
+input[type=range]::-webkit-slider-runnable-track{height:4px;border-radius:999px;background:rgba(255,255,255,.2)}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:14px;height:14px;margin-top:-5px;border:0;border-radius:50%;background:#fff;box-shadow:0 1px 4px rgba(0,0,0,.45)}
+input[type=range]::-moz-range-track{height:4px;border-radius:999px;background:rgba(255,255,255,.2)}
+input[type=range]::-moz-range-thumb{width:14px;height:14px;border:0;border-radius:50%;background:#fff;box-shadow:0 1px 4px rgba(0,0,0,.45)}
+input[type=range]:disabled{opacity:.4;cursor:default}
+output{min-width:54px;text-align:right;color:#b8c1d2;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;line-height:1.2;font-variant-numeric:tabular-nums}
+`;
+
 export async function buildHtmlPlayer(cwd:string,a:any,{audioSrc='audio.m4a' as string|null}={}){
  await mkdir(path.join(cwd,'player'),{recursive:true});
  const spec=JSON.stringify({nmt:a.nmt,fps:a.fps,width:a.width,height:a.height,scenes:a.scenes}).replace(/</g,'\\u003c');
- await writeFile(path.join(cwd,'player/index.html'),`<!doctype html><meta charset="utf-8"><style>html,body{margin:0;height:100%;background:#151820;color:white;font:14px sans-serif}body{display:flex;flex-direction:column;overflow:hidden}#stage{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;overflow:hidden;background:#0d0f14}#view{position:relative;overflow:hidden;flex:none}iframe{border:0;transform-origin:0 0;position:absolute;left:0;top:0}nav{display:flex;gap:8px;padding:8px;flex:none}input{flex:1}</style><div id="stage"><div id="view"><iframe id="picture" sandbox="allow-scripts allow-same-origin"></iframe></div></div><audio id="audio"${audioSrc?` src="${audioSrc}"`:''} preload="metadata"></audio><nav><button id="play">播放</button><select id="scene"><option value="">整片</option></select><input id="seek" type="range" min="0" step="1"><output id="time"></output></nav><script>
+ await writeFile(path.join(cwd,'player/index.html'),`<!doctype html><meta charset="utf-8"><style>html,body{margin:0;height:100%;background:#151820;color:white;color-scheme:dark;font:14px sans-serif}body{display:flex;flex-direction:column;overflow:hidden}#stage{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;overflow:hidden;background:#0d0f14}#view{position:relative;overflow:hidden;flex:none}iframe{border:0;transform-origin:0 0;position:absolute;left:0;top:0}${PLAYER_CONTROLS_CSS}</style><div id="stage"><div id="view"><iframe id="picture" sandbox="allow-scripts allow-same-origin"></iframe></div></div><audio id="audio"${audioSrc?` src="${audioSrc}"`:''} preload="metadata"></audio><nav><button id="play" type="button">播放</button><select id="scene" aria-label="选择镜头"><option value="">整片</option></select><input id="seek" type="range" min="0" step="1" aria-label="播放进度"><output id="time"></output></nav><script>
 const spec=${spec};const picture=document.querySelector('#picture'),slider=document.querySelector('#seek'),select=document.querySelector('#scene');
 const audio=document.querySelector('#audio');function stop(){playing=false;audio.pause()}
 const total=spec.scenes.reduce((n,s)=>Math.max(n,s.startFrame+s.durationFrames),0);slider.max=total-1;let frame=0,playing=false,last=0,loaded='',pending=Promise.resolve();

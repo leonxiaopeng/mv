@@ -13,4 +13,6 @@ test('实时播放器按可用区域等比缩放画面，固定容器尺寸不�
  assert.match(html,/Math\.min\(stage\.clientWidth\/spec\.width,stage\.clientHeight\/spec\.height\)/);
  assert.match(html,/view\.style\.width=/);
  assert.doesNotMatch(html,/#view\{[^}]*aspect-ratio/,'不能只按宽度定高，否则窄高容器会溢出裁切');
+ assert.match(html,/button\{appearance:none;border:0;border-radius:999px/,'播放按钮使用统一的圆角控件样式');
+ assert.match(html,/select\{appearance:none;border:1px solid/,'镜头选择框使用统一的深色控件样式');
 });
