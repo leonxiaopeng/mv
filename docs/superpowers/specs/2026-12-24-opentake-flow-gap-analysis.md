@@ -26,7 +26,8 @@
 
 ## 本次实际改动
 - `apps/server/src/qa/recipe-media.ts`：成片机检（visual QA 复用 + 全局黑场 + 接触表）。
-- `apps/server/src/workflow/creative-stage.ts`：recipe 生产强制真实渲染；机检失败自动修一轮；渲染失败自动修一轮；机检提示写入 revision.quality 与 reviewWarnings；临时模型失败自动重试一次。
+- `apps/server/src/workflow/creative-stage.ts`：recipe 生产强制真实渲染；机检失败自动修一轮；渲染失败自动修一轮；机检提示写入 revision.quality 与 reviewWarnings；临时模型失败自动重试一次；对话修改作品也走同一渲染+机检+修复门禁。
+- `apps/server/src/workflow/workbench-apply.ts`：工作台修改应用后的整片渲染也跑机检并自动修一轮。
 - `apps/server/src/workflow/recipe.ts` / `creative-context.ts`：BRIEF/提示词补“自行完成、不提问、REPORT.md 逐条对照用户要求”。
 - `apps/server/src/workflow/recipe.ts`：`finishRecipeJob` 收尾 running 节点，避免完成后仍显示进行中；audio-review 结束补收尾。
 - 测试：`test/recipe-media-qa.test.mjs`（机检、自动修复、仍不过保留结果、渲染失败修复）、方案补轮/繁忙重试等。

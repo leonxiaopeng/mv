@@ -1,4 +1,4 @@
-import {executeCreativeRevision,collectArtifact,ensureReviewable,saveWorkRevision} from './creative-stage.ts';
+import {executeCreativeRevision,collectArtifact,ensureReviewable,saveWorkRevision,runRecipeMediaGate} from './creative-stage.ts';
 import {recipeApplies} from './recipe.ts';
 import {enforceRecipeSelfCheck,markRecipeNode} from './recipe-runtime.ts';
 import {assertProductionGate} from './production.ts';
@@ -69,12 +69,28 @@ export async function runWorkbenchApply(ctx:any, project:any,job:any,projectDir:
   if(ctx.abort.signal.aborted)throw new Error('用户取消');
   if(outcome?.interaction){ctx.pauseForInteraction(project,job,outcome.interaction,outcome.sessionId);return}
   if(outcome?.summary)ctx.store.message({id:randomUUID(),projectId:project.id,taskId:job.id,role:'agent',text:outcome.summary,createdAt:new Date().toISOString()});
-  const artifactInfo=await collectArtifact({ctx,project,cwd,job});
+  let artifactInfo=await collectArtifact({ctx,project,cwd,job});
   if(recipeApplies(project))await enforceRecipeSelfCheck({ctx,project,prepared:artifactInfo.prepared,job,stage:'production',cwd,artifactInfo,allowPlatformReport:true});
   if(job.recipe?.steps?.length)markRecipeNode(ctx,job,'code','done','工作台修改已应用');
   artifactInfo.prepared.primarySkill?.validateOutput?.(artifactInfo.artifact,'production');
   const args={ctx,project,job,projectDir,cwd,stage:'production',artifactInfo,onLog};
-  await ensureReviewable(args);
+  await ensureReviewable({...args,forceRender:recipeApplies(project)});
+  if(recipeApplies(project)){
+   const media=await runRecipeMediaGate({ctx,project,job,cwd,projectDir,artifactInfo,stage:'production',onLog,repair:async(promptText:string,sheetPath:string|null)=>{
+    const fixed=await executeCreativeRevision({ctx,project,job,cwd,projectDir,onLog,extraPrompt:promptText,...(sheetPath?{taskFields:{images:[sheetPath]}}:{})});
+    if(ctx.abort.signal.aborted)throw new Error('用户取消');
+    if(fixed?.interaction){ctx.pauseForInteraction(project,job,fixed.interaction,fixed.sessionId);return {paused:true}}
+    if(fixed?.summary)ctx.store.message({id:randomUUID(),projectId:project.id,taskId:job.id,role:'agent',text:fixed.summary,createdAt:new Date().toISOString()});
+    artifactInfo=await collectArtifact({ctx,project,cwd,job});
+    await enforceRecipeSelfCheck({ctx,project,prepared:artifactInfo.prepared,job,stage:'production',cwd,artifactInfo,allowPlatformReport:true});
+    if(job.recipe?.steps?.length)markRecipeNode(ctx,job,'code','done','机检修复已应用');
+    args.artifactInfo=artifactInfo;
+    await ensureReviewable({...args,forceRender:true});
+    return {artifactInfo};
+   }});
+   if(!media.ok)return;
+   args.artifactInfo=media.artifactInfo;
+  }
   ctx.invalidate(project,'production');delete project.editorDraft;
   await saveWorkRevision({...args,revisionFields:{workbenchSyncAt:new Date().toISOString(),workbenchOverrides:override,workbenchSummary:outcome?.summary||null}});
   job.status='completed';ctx.store.job(job);
