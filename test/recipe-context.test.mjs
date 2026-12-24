@@ -8,6 +8,7 @@ import os from 'node:os';import path from 'node:path';
 import {Store} from '../apps/server/src/database/store.ts';
 import {Workflow} from '../apps/server/src/workflow/machine.ts';
 import {IndexedArtifactAdapter} from '../apps/server/src/artifacts/collector.ts';
+import {buildCreativePrompt} from '../apps/server/src/workflow/creative-context.ts';
 const script=()=>({source:'用户要求',format:'script',paragraphs:[{id:'p1',narration:'开场',startSeconds:0,endSeconds:1,sceneId:'s1',visualIntent:'标题'}]});
 async function setup(t,createInput){
  const root=await mkdtemp(path.join(os.tmpdir(),'recipe-ctx-'));t.after(()=>rm(root,{recursive:true,force:true}));
@@ -67,4 +68,9 @@ test('用户已上传脚本：方案提示先沿用原文并问是否需要修�
  assert.match(seen[0].prompt,/已经上传脚本/);assert.match(seen[0].prompt,/不要重写/);assert.match(seen[0].prompt,/是否需要修改/);
  const brief=await readFile(path.join(w.projectDirFor(store.get(p.id)),'skills_producer','context','BRIEF.md'),'utf8');
  assert.match(brief,/已有口播/);assert.match(brief,/这是用户上传的口播原文/);
+});
+
+test('制作提示词要求一轮做完、及时结束并保持 check-report 新鲜',async()=>{
+ const prompt=await buildCreativePrompt({project:{preset:'chaipian-remake',recipe:'builtin-nodes',flow:['plan','production'],brief:'做片'},job:{},prepared:{},task:{stage:'production'},contextFile:'skills_producer/context/task.json'});
+ assert.match(prompt,/不要写临时 Puppeteer/);assert.match(prompt,/源文件比 check-report/);
 });
