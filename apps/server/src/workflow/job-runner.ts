@@ -6,6 +6,7 @@ import {cleanupJobTempDirs} from './cleanup.ts';
 import {assetDrift} from './asset-integrity.ts';
 import {runPreviewRefreshStage,runWorkbenchPreviewStage,runAnalysisStage,runEditorPreviewStage,runExportStage} from './stage-handlers.ts';
 import {runCreativeStage} from './creative-stage.ts';
+import {finishRecipeJob,failRecipeJob} from './recipe.ts';
 
 // Job runner: claims the next queued job, owns the log/abort/busy lifecycle,
 // dispatches non-creative stages to stage-handlers and creative stages to
@@ -52,6 +53,7 @@ export async function runJob(ctx:any){
     // still hold the bytes creation recorded.
     const drifted=project?.workspace?.external?await assetDrift(project,onLog):[];
     if(drifted.length)job.assetDrift=drifted;
+    if(job.recipe?.steps?.length){finishRecipeJob(job,new Date().toISOString());ctx.store.job(job)}
     ctx.store.save(project);job.status='completed';
    }
   }catch(e:any){
@@ -75,6 +77,7 @@ export async function runJob(ctx:any){
    }else if(['preview-refresh','workbench-preview','audio-review'].includes(job.stage))project.status=job.previousStatus||project.status;
    else {project.status='FAILED';project.failedStage=job.stage}
    project.error=e.message;ctx.store.save(project);
+   if(job.recipe?.steps?.length)failRecipeJob(job,e.message,new Date().toISOString());
    job.status=job.cancelRequested||ctx.abort?.signal.aborted?'cancelled':'failed';job.error=e.message;
   }finally{
    // Agent sandboxes and per-job renders leave large scratch directories behind

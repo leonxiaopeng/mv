@@ -66,7 +66,9 @@ export function advanceRecipeStep(job:any,id:RecipeNodeId,state:RecipeNodeState,
  }
  for(let i=0;i<index;i++){
   const earlier=steps[i];
-  if(earlier.state==='waiting'&&earlier.strength==='soft'){earlier.state='skipped';earlier.detail='未单独执行'}
+  if(earlier.strength!=='soft')continue;
+  if(earlier.state==='waiting'){earlier.state='skipped';earlier.detail='未单独执行'}
+  else if(earlier.state==='running'){earlier.state='done';earlier.endedAt=at}
  }
  node.state=state;
  if(detail!==undefined)node.detail=detail;

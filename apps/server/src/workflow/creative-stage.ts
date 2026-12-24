@@ -15,6 +15,7 @@ import {safeFile,fileHash} from '../artifacts/collector.ts';
 import {flowFor} from './flow.ts';
 import {assertProductionGate} from './production.ts';
 import {prepareCreativeContext,writeTaskContext,buildCreativePrompt,resolveAgent,effectiveCreationConfig} from './creative-context.ts';
+import {initRecipeRun,startRecipeProgress,syncRecipeProgress,markRecipeNode} from './recipe-runtime.ts';
 import {publishFinalPreview,watchCreativePreview,previewMatchesManifest} from '../artifacts/live-preview.ts';
 import {sourceDigestOf,previewDigestOf,revisionHashV2,revisionHashInput,CURRENT_HASH_VERSION,hashPlanRevision,approvalPlanDecision} from './revision-hash.ts';
 import {setState} from './transitions.ts';
@@ -39,6 +40,7 @@ export async function executeCreativeAgent({ctx,project,job,cwd,prompt,fallbackP
   ctx.store.save(project);
  };
  const started=Date.now();
+ const stopProgress=job?.recipe?.steps?.length?startRecipeProgress(ctx,job,cwd):()=>{};
  let result:any;
  let usage:any=null,callError:any=null;
  const actualResume=Boolean(job.sessionId);
@@ -53,6 +55,8 @@ export async function executeCreativeAgent({ctx,project,job,cwd,prompt,fallbackP
   error.message=`${phaseLabel}失败：${error.message}`;
   throw error;
  }finally{
+  stopProgress();
+  if(job?.recipe?.steps?.length){await syncRecipeProgress(job,cwd);ctx.store.job(job)}
   activity.finish();
   const durationMs=Date.now()-started;
   usage=result?.usage||callError?.usage||null;
@@ -508,6 +512,7 @@ async function savePlanRevision({ctx,project,cwd,projectDir,job,plan,prepared,ar
  if(wasApproved&&prior?.hash!==planHash)await invalidatePlanAndDownstream({ctx,project,onLog,reason:'方案已批准后被更新'});
  else if(!wasApproved){project.status='PLAN_REVIEW';project.checkpointState='plan'}
  await ctx.syncWorkspace(projectDir,project,onLog);
+ if(job?.recipe?.steps?.length){markRecipeNode(ctx,job,'review','done','成片检查完成');markRecipeNode(ctx,job,'deliver','done','已保存版本')}
  return revision;
 }
 
@@ -599,6 +604,7 @@ export async function saveWorkRevision({ctx,project,cwd,projectDir,job,stage,art
   if(note){const at=new Date().toISOString();note.status='待看';note.progressStage='已更新作品，等待人工复核';note.stageAt=at;note.doneAt=at;note.updatedAt=at;note.log.push({at,stage:'已更新作品，等待人工复核',owner:note.owner||''})}
  }
  await ctx.syncWorkspace(projectDir,project,onLog);
+ if(job?.recipe?.steps?.length){markRecipeNode(ctx,job,'review','done','成片检查完成');markRecipeNode(ctx,job,'deliver','done','已保存版本')}
  return revision;
 }
 
@@ -647,6 +653,7 @@ export async function runCreativeStage(ctx:any,project:any,job:any,projectDir:st
  // drafts may run before plan approval; formal production waits for approval.
  if(!['plan','keyframes','storyboard','production','conversation','draft-update','plan-update','audio-review'].includes(stage))throw new Error('未知创作阶段：'+stage);
  if(!['plan','conversation','draft-update','plan-update'].includes(stage))assertProductionGate(project,stage);
+ await initRecipeRun({ctx,project,job,stage,cwd});
  const resumeIntent:Record<string,string>={
   plan:'plan',keyframes:'production',storyboard:'storyboard',production:'production',
   conversation:'conversation','draft-update':'revision','plan-update':'revision','audio-review':'audio-review',
@@ -765,6 +772,7 @@ export async function runCreativeStage(ctx:any,project:any,job:any,projectDir:st
   try{artifactInfo=await collectArtifact({ctx,project,cwd,job,config,prepared,onLog})}
   catch(error:any){collectError=error.message}
  }
+ if(artifactInfo&&job.recipe?.steps?.length)markRecipeNode(ctx,job,'code','done','已收集作品',artifactInfo.manifest?.entry||'studio-artifacts.json');
  // Handle a real user-decision request from the Agent. When it asks to confirm
  // the current complete candidate, merge with the platform checkpoint (same
  // revision hash) so the UI shows a single confirmation action.
@@ -781,11 +789,11 @@ export async function runCreativeStage(ctx:any,project:any,job:any,projectDir:st
     // a fake plan revision; only an explicit approval request is merged with
     // the pending checkpoint and saved revision below.
     const explicitPlanApproval=agentResult.interaction?.type==='approval'&&agentResult.interaction?.approvalScope==='plan'&&Array.isArray(agentResult.interaction.artifactRefs)&&agentResult.interaction.artifactRefs.some((ref:any)=>['creative-plan.json','plan.json','skills_producer/context/creative-plan.json',...(isScriptFirstProject(project)&&project.script?['creative-script.json']:[])].includes(ref));
-    if((planRaw||isScriptFirstProject(project)&&project.script)&&explicitPlanApproval){const plan=planRaw?validateCreativePlan(planRaw):planObjectFromContext({project,agentResult,artifact:artifactInfo?.artifact});await savePlanRevision({ctx,project,cwd,projectDir,job,plan,agentResult,prepared,artifactInfo,onLog})}
+    if((planRaw||isScriptFirstProject(project)&&project.script)&&explicitPlanApproval){const plan=planRaw?validateCreativePlan(planRaw):planObjectFromContext({project,agentResult,artifact:artifactInfo?.artifact});await savePlanRevision({ctx,project,cwd,projectDir,job,plan,agentResult,prepared,artifactInfo,onLog});if(job.recipe?.steps?.length)markRecipeNode(ctx,job,'plan','done','已生成方案','creative-plan.json')}
 
     else{await ctx.syncWorkspace(projectDir,project,onLog);ctx.pauseForInteraction(project,job,agentResult.interaction,agentResult.sessionId);return false}
    }else if(stage==='keyframes'){
-    if(artifactInfo){await saveLegacyKeyframesRevision({ctx,project,cwd,projectDir,job,artifactInfo,prepared,onLog});if(isScriptFirstProject(project))ctx.openCheckpoint(project,'keyframes')}
+    if(artifactInfo){await saveLegacyKeyframesRevision({ctx,project,cwd,projectDir,job,artifactInfo,prepared,onLog});if(job.recipe?.steps?.length)markRecipeNode(ctx,job,'keyframes','done','关键帧已产出','keyframes.json');if(isScriptFirstProject(project))ctx.openCheckpoint(project,'keyframes')}
    }else if(artifactInfo){
     await ensureReviewable({ctx,project,cwd,projectDir,job,stage,artifactInfo,prepared,onLog});
     await saveWorkRevision({ctx,project,cwd,projectDir,job,stage,artifactInfo,prepared,onLog,repairOnly:job.repairOnly,sceneId:job.sceneId});
@@ -805,6 +813,7 @@ export async function runCreativeStage(ctx:any,project:any,job:any,projectDir:st
   if(ctx.abort.signal.aborted)throw new Error('用户取消');
   if(observePreview)await publishFinalPreview({ctx,project,job,cwd,projectDir,onLog});
   artifactInfo=await collectArtifact({ctx,project,cwd,job,config,prepared,onLog});collectError=null;
+  if(job.recipe?.steps?.length)markRecipeNode(ctx,job,'code','done','已收集作品',artifactInfo.manifest?.entry||'studio-artifacts.json');
  }
  if(stage==='plan'||stage==='draft-update'||stage==='plan-update'){
   const planRaw=await readOptionalPlan(cwd);
@@ -823,10 +832,12 @@ export async function runCreativeStage(ctx:any,project:any,job:any,projectDir:st
    try{const snapshots=await sceneContentHashes(cwd,artifactInfo.artifact);draftSnapshot={changedScenes:changedMaterialScenes(project.revisions?.plan?.draft?.sceneSnapshots||null,snapshots),snapshots}}catch{}
   }
   await savePlanRevision({ctx,project,cwd,projectDir,job,plan,agentResult,prepared,artifactInfo,onLog,draftSnapshot});
+  if(job.recipe?.steps?.length)markRecipeNode(ctx,job,'plan','done','已生成方案','creative-plan.json');
   return true;
  }else if(stage==='keyframes'){
   if(!artifactInfo)throw new Error(collectError||'没有可确认的关键帧/分镜产物');
   await saveLegacyKeyframesRevision({ctx,project,cwd,projectDir,job,artifactInfo,prepared,onLog});
+  if(job.recipe?.steps?.length)markRecipeNode(ctx,job,'keyframes','done','关键帧已产出','keyframes.json');
   job.status='completed';ctx.store.job(job);
   if(isScriptFirstProject(project)){ctx.openCheckpoint(project,'keyframes');ctx.store.save(project)}
   else ctx.enqueue(project,'storyboard');
@@ -880,10 +891,12 @@ export async function runCreativeStage(ctx:any,project:any,job:any,projectDir:st
 export async function ensureReviewable({ctx,cwd,projectDir,job,stage,artifactInfo,prepared=artifactInfo.prepared,onLog}:any){
  const {artifact,manifest}=artifactInfo;
  const live=job.livePreview;
- if(live?.snapshotJobId===job.id&&previewMatchesManifest(live,manifest)&&!job.resumeRenderFromJobId)return;
+ if(job?.recipe?.steps?.length)markRecipeNode(ctx,job,'render','running','逐帧渲染');
+ if(live?.snapshotJobId===job.id&&previewMatchesManifest(live,manifest)&&!job.resumeRenderFromJobId){if(job?.recipe?.steps?.length)markRecipeNode(ctx,job,'render','done','实时预览已核验');return}
  const exportability=artifactInfo.exportability||await workExportable({cwd,artifact,manifest});
  if(!exportability.exportable){
   assert(live?.snapshotJobId===job.id&&previewMatchesManifest(live,manifest),'网页演示尚未通过当前实际工程的同源指纹核验');
+  if(job?.recipe?.steps?.length)markRecipeNode(ctx,job,'render','done','网页演示已核验');
   return;
  }
  const sound=manifest.engine==='nmt'?await (await import('../artifacts/audio-mix.ts')).previewSoundSeeds(cwd,artifact):null;
@@ -910,6 +923,7 @@ export async function ensureReviewable({ctx,cwd,projectDir,job,stage,artifactInf
   }
 
   artifactInfo.quality.currentReviewVideo=await verifyCurrentReviewVideo(projectDir,job,ctx.abort.signal);
+  if(job?.recipe?.steps?.length)markRecipeNode(ctx,job,'render','done','预览已生成');
   if(stage==='production'&&manifest.engine==='nmt')await (await import('../artifacts/audio-mix.ts')).assertNmtReviewAudio(cwd,artifact,result,artifactInfo.quality.currentReviewVideo);
  }catch(error:any){if(manifest.engine==='nmt')error.renderRetryable=true;throw error}
  finally{job.renderDurationMs=(job.renderDurationMs||0)+(Date.now()-started);ctx.store.job(job)}
