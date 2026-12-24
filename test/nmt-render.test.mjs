@@ -5,7 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import puppeteer from 'puppeteer-core';
 import {writeHtmlFixture,htmlScene} from './fixtures/html-film.mjs';
-import {renderHtml,serveHtmlProject,openHtmlPage,seekHtmlPage} from '../apps/renderer/src/nmt.ts';
+import {renderHtml,serveHtmlProject,openHtmlPage,seekHtmlPage,ensureVideoProxy} from '../apps/renderer/src/nmt.ts';
 import {browserPath} from '../apps/renderer/src/engine.ts';
 import {IndexedArtifactAdapter} from '../apps/server/src/artifacts/collector.ts';
 import {RemotionRenderer} from '../apps/server/src/artifacts/renderer.ts';
@@ -31,6 +31,19 @@ test('HTML 真实渲染：确定性 seek、逐帧字幕、缓存与局部返修�
  const changed=await renderHtml({cwd:root,artifact:a,output:out});assert.equal(changed.captures,8);assert.deepEqual(changed.reusedScenes,['s1']);assert.deepEqual(changed.renderedScenes,['s2']);
  const one=await renderer.renderScene(root,a,path.join(root,'scene.mp4'),{sceneId:'s2'});assert.equal(one.captures,0);
  assert.deepEqual((await renderer.validateVideo(path.join(root,'scene.mp4'),a,8)).warnings,[]);
+});
+
+test('视频素材以全帧关键帧代理参与 HTML 渲染，避免每帧从稀疏关键帧重新解码',async t=>{
+ const {execFileSync}=await import('node:child_process');
+ const root=await mkdtemp(path.join(os.tmpdir(),'mv-nmt-video-proxy-'));t.after(()=>rm(root,{recursive:true,force:true}));
+ const source=path.join(root,'source.mp4');
+ execFileSync('ffmpeg',['-y','-v','error','-f','lavfi','-i','testsrc=size=64x48:rate=12:duration=1','-frames:v','12','-g','999','-pix_fmt','yuv420p',source]);
+ const proxy=await ensureVideoProxy(root,source);
+ assert.notEqual(proxy,source);
+ const keyframes=execFileSync('ffprobe',['-v','error','-select_streams','v:0','-skip_frame','nokey','-show_entries','frame=pts_time','-of','csv=p=0',proxy],{encoding:'utf8'}).trim().split('\n').filter(Boolean);
+ assert.equal(keyframes.length,12,'代理必须每帧都是关键帧，任意时间点都能立即解码');
+ const served=await (async()=>{const server=await serveHtmlProject(root,{videoProxy:true});try{return Buffer.from(await (await fetch(server.url+'/source.mp4')).arrayBuffer())}finally{await server.close()}})();
+ assert.deepEqual(served,await readFile(proxy),'渲染服务应直接返回代理，而不是原始稀疏关键帧视频');
 });
 
 test('声音校准按实际事件帧，保留未改镜头和来源，未实现动作不冒充同步',()=>{

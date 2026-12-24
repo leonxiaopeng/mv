@@ -27,14 +27,45 @@ export async function installHtmlClock(page:any){
 const digest=(value:any)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const quoted=(value:string)=>"'"+value.replace(/'/g,"'\\''")+"'";
 
-export async function serveHtmlProject(cwd:string){
+const VIDEO_PROXY_VERSION=1;
+/** 逐帧渲染会反复 seek 视频；手机录屏/AI 片段通常只有开头一个关键帧，
+ *  每帧都从头解码会拖慢整片导出。生成一次全帧关键帧代理，渲染读取它，
+ *  审核与导出仍绑定原始素材的哈希。 */
+export async function ensureVideoProxy(cwd:string,file:string){
+ const sha=await fileHash(file);
+ const dir=runtimePath(cwd,'nmt/proxies');await mkdir(dir,{recursive:true});
+ const target=path.join(dir,`v${VIDEO_PROXY_VERSION}-${sha}.mp4`);
+ const existing=await stat(target).catch(()=>null);
+ if(existing&&existing.size>0)return target;
+ const tmp=target+'.partial.mp4';
+ try{
+  await run('ffmpeg',['-y','-v','error','-i',file,'-map','0:v:0','-an','-vf','scale=trunc(iw/2)*2:trunc(ih/2)*2','-c:v','libx264','-preset','ultrafast','-crf','16','-g','1','-keyint_min','1','-sc_threshold','0','-pix_fmt','yuv420p','-movflags','+faststart',tmp],{timeout:600000});
+  await rename(tmp,target);
+  return target;
+ }catch(error){
+  await rm(tmp,{force:true}).catch(()=>{});
+  throw error;
+ }
+}
+
+export async function serveHtmlProject(cwd:string,{videoProxy=false}:{videoProxy?:boolean}={}){
+ const proxies=new Map<string,Promise<string>>();
  const server=createServer(async(req,res)=>{
   try{
    const relative=decodeURIComponent(new URL(req.url!,'http://localhost').pathname.slice(1));
    const safe=await safePreviewFile(cwd,relative);if(!safe)throw new Error('资源不属于作品依赖');
-   const file=safe.file,size=(await stat(file)).size;
+   let file=safe.file,mime=mimeForFile(file);
+   if(videoProxy&&mime.startsWith('video/')&&['.mp4','.mov','.m4v'].includes(path.extname(safe.file).toLowerCase())){
+    let pending=proxies.get(safe.file);
+    if(!pending){
+     pending=ensureVideoProxy(cwd,safe.file).catch(error=>{proxies.delete(safe.file);throw error});
+     proxies.set(safe.file,pending);
+    }
+    try{file=await pending;mime='video/mp4'}catch(error){console.warn('[NMT] 视频新关键帧代理生成失败，回退原始素材：'+String((error as any)?.message||error))}
+   }
+   const size=(await stat(file)).size;
    const range=/^bytes=(\d+)-(\d*)$/.exec(String(req.headers.range||''));
-   const headers={'Content-Type':mimeForFile(file),'Cache-Control':'no-store','Accept-Ranges':'bytes'};
+   const headers={'Content-Type':mime,'Cache-Control':'no-store','Accept-Ranges':'bytes'};
    if(range){
     const start=Number(range[1]),end=Math.min(Number(range[2]||size-1),size-1);
     if(start>end){res.writeHead(416);res.end();return}
@@ -145,7 +176,7 @@ export async function renderHtml({cwd,artifact:a,output,quality='preview',sceneI
  const scenes=(sceneId?a.scenes.filter((s:any)=>s.id===sceneId):quality==='pilot'?a.scenes.slice(0,1):a.scenes).filter((s:any)=>!only||only.has(s.id));
  if(!scenes.length)throw new Error('没有可渲染片段');
  const root=runtimePath(cwd,'nmt');await mkdir(root,{recursive:true});await mkdir(path.dirname(output),{recursive:true});
- const server=await serveHtmlProject(cwd);
+ const server=await serveHtmlProject(cwd,{videoProxy:true});
  const {default:puppeteer}=await import('puppeteer-core');let browser:any;
  const sceneResults:any[]=[];
  const clips:string[]=[],actual:any[]=[],renderedScenes:string[]=[],reusedScenes:string[]=[],failed:Array<{sceneId:string;error:string}>=[],renderedSceneIds:string[]=[];let captures=0;
@@ -175,10 +206,13 @@ export async function renderHtml({cwd,artifact:a,output,quality='preview',sceneI
      if(!browser)browser=await puppeteer.launch({executablePath:browserPath(),headless:true,pipe:true,args:['--force-color-profile=srgb','--hide-scrollbars','--disable-background-timer-throttling']});
      const dependencies=new Set(files),pages:any[]=[],errors:string[]=[];
      const frames=path.join(root,'frames-'+digest(scene.id));await rm(frames,{recursive:true,force:true});await mkdir(frames);
+     // PNG encoding dominates frame capture at 1080p (~7x slower than JPEG).
+     // Capture high-quality JPEG frames; the final H.264 encode is lossy anyway.
+     const jpegQuality=quality==='final'?98:92;
      try{
       const count=scene.durationFrames*samples,requested=Number(process.env.STUDIO_NMT_WORKERS||0);
-      const workers=Math.min(count,requested?Math.max(1,Math.min(6,Math.trunc(requested)||1)):count<120?1:Math.max(1,Math.min(6,(os.availableParallelism?.()||os.cpus().length)-2,Math.floor((os.totalmem()/2**30-6)/1.5))));
-      onLog(`[NMT] ${scene.id}: ${count} captures on ${workers} workers\n`);
+      const workers=Math.min(count,requested?Math.max(1,Math.min(6,Math.trunc(requested)||1)):count<48?1:Math.max(1,Math.min(6,(os.availableParallelism?.()||os.cpus().length)-2,Math.floor((os.totalmem()/2**30-6)/1.5))));
+      onLog(`[NMT] ${scene.id}: ${count} captures on ${workers} workers (jpeg q${jpegQuality})\n`);
       const openPage=async()=>{
        if(signal?.aborted)throw new Error('用户取消');
        const page=await browser.newPage();pages.push(page);await installHtmlClock(page);
@@ -212,7 +246,7 @@ export async function renderHtml({cwd,artifact:a,output,quality='preview',sceneI
          const t=((local?0:scene.startFrame)+frame+(samples===1?0:(sub+.5)/samples))/a.fps;
          await seekHtmlPage(page,t);
          if(errors.length)throw new Error(errors.join('；'));
-         await page.screenshot({type:'png',path:path.join(frames,String(index).padStart(6,'0')+'.png')});captures++;finished++;
+         await page.screenshot({type:'jpeg',quality:jpegQuality,path:path.join(frames,String(index).padStart(6,'0')+'.jpg')});captures++;finished++;
          if(finished%samples===0)onLog(`[NMT] ${scene.id} ${Math.floor(finished/samples)}/${scene.durationFrames} 帧\n`);
         }
        }catch(error){workerError||=error}
@@ -223,7 +257,7 @@ export async function renderHtml({cwd,artifact:a,output,quality='preview',sceneI
       const inputs=await inputHashes(cwd,[...dependencies]);remember(inputs);
       key=digest({settings,files:inputs});clip=path.join(root,key+'.mp4');
       const tmp=clip+'.partial.mp4';
-      const args=['-y','-v','error','-framerate',String(a.fps*samples),'-i',path.join(frames,'%06d.png')];
+      const args=['-y','-v','error','-framerate',String(a.fps*samples),'-i',path.join(frames,'%06d.jpg')];
       const filters:string[]=[];
       if(samples>1)filters.push(`tmix=frames=${samples},select=eq(mod(n\\,${samples})\\,${samples-1}),setpts=N/(${a.fps}*TB)`);
       if(scale!==1)filters.push(`scale=${a.width}:${a.height}`);
