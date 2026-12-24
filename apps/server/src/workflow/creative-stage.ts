@@ -16,7 +16,8 @@ import {flowFor} from './flow.ts';
 import {recipeApplies} from './recipe.ts';
 import {assertProductionGate} from './production.ts';
 import {prepareCreativeContext,writeTaskContext,buildCreativePrompt,resolveAgent,effectiveCreationConfig} from './creative-context.ts';
-import {initRecipeRun,startRecipeProgress,syncRecipeProgress,markRecipeNode,enforceRecipePlanGate,needsRecipeSelfCheck,enforceRecipeSelfCheck,recipeCorrectionPrompt} from './recipe-runtime.ts';
+import {initRecipeRun,startRecipeProgress,syncRecipeProgress,markRecipeNode,enforceRecipePlanGate,needsRecipeSelfCheck,enforceRecipeSelfCheck,recipeCorrectionPrompt,recipeCheckRequiredForAudio} from './recipe-runtime.ts';
+import {studioSourceDigest} from '../../../../packages/shared/src/studio-check.ts';
 import {publishFinalPreview,watchCreativePreview,previewMatchesManifest} from '../artifacts/live-preview.ts';
 import {sourceDigestOf,previewDigestOf,revisionHashV2,revisionHashInput,CURRENT_HASH_VERSION,hashPlanRevision,approvalPlanDecision} from './revision-hash.ts';
 import {setState} from './transitions.ts';
@@ -412,6 +413,18 @@ async function finalizeUnifiedAudioReview({ctx,project,cwd,projectDir,job,prepar
  // No visual/sound change: reuse the existing playable preview for the new version.
  if(!existsSync(previewOutput)||currentOutput!==previewOutput)await cp(currentOutput,previewOutput).catch(()=>{});
  if(!existsSync(previewOutput))throw new Error('当前成片预览文件不存在，无法记录音频校准版本');
+ let recipeCheckReport:any=null;
+ if(recipeApplies(project)){
+  const beforeDigest=String(job.recipeAudioBeforeDigest||''),afterDigest=await studioSourceDigest(cwd);
+  if(recipeCheckRequiredForAudio({project,beforeDigest,afterDigest})){
+   const checkInfo:any={manifest,artifact,quality:{}};
+   await enforceRecipeSelfCheck({ctx,project,prepared,job,stage:'production',cwd,artifactInfo:checkInfo});
+   recipeCheckReport=checkInfo.quality.checkReport||null;
+  }else{
+   markRecipeNode(ctx,job,'code','skipped','音频校准未改作品源码','audio-review');
+   markRecipeNode(ctx,job,'self-check','skipped','仅混音变化，未改源文件','audio-review');
+  }
+ }
  const qa=await runMaterialQa({cwd,artifact,previewFile:existsSync(previewOutput)?previewOutput:currentOutput});
  const hashInput=revisionHashInput({project,planDecision:project.revisions?.plan?.plan?planDecision(project.revisions.plan.plan):null,sourceDigest:sourceDigestOf(manifest),previewDigest:null,skillIds:prepared.skillIds||[],mediaConfig:{audioReviewJob:job.id,mixSha256:currentMix?.sha256||null}});
  const prior=project.revisions.production;
@@ -421,7 +434,7 @@ async function finalizeUnifiedAudioReview({ctx,project,cwd,projectDir,job,prepar
  const currentReviewVideo=await verifyCurrentReviewVideo(projectDir,job,ctx.abort?.signal);
  const previewDigest=previewDigestOf(currentReviewVideo||live);
  (hashInput as any).previewDigest=previewDigest;
- project.revisions.production={...prior,artifactManifest:manifest,artifactAdapterId:config.artifact,artifact,cwd,jobId:job.id,hash:revisionHashV2(hashInput),hashVersion:CURRENT_HASH_VERSION,hashInput,sourceDigest:hashInput.sourceDigest,previewDigest,livePreview:null,reviewVerified:true,previewStale:false,quality:{...(prior.quality||{}),qa,currentReviewVideo},draft:{...(prior.draft||{}),preview:path.posix.join('previews',job.id+'.mp4'),playerUrl:live?.url||`/player/${project.id}/${job.id}/index.html`,qa,changedScenes,mix:currentMix,sound:{assets:Object.keys(soundIndex.assets||{}).length,events:synced.events?.length||0}},createdAt:new Date().toISOString()};
+ project.revisions.production={...prior,artifactManifest:manifest,artifactAdapterId:config.artifact,artifact,cwd,jobId:job.id,hash:revisionHashV2(hashInput),hashVersion:CURRENT_HASH_VERSION,hashInput,sourceDigest:hashInput.sourceDigest,previewDigest,livePreview:null,reviewVerified:true,previewStale:false,quality:{...(prior.quality||{}),qa,currentReviewVideo,...(recipeCheckReport?{checkReport:recipeCheckReport}:{})},draft:{...(prior.draft||{}),preview:path.posix.join('previews',job.id+'.mp4'),playerUrl:live?.url||`/player/${project.id}/${job.id}/index.html`,qa,changedScenes,mix:currentMix,sound:{assets:Object.keys(soundIndex.assets||{}).length,events:synced.events?.length||0}},createdAt:new Date().toISOString()};
  await writeFile(path.join(projectDir,'.studio','render-manifest.json'),JSON.stringify(project.revisions.production,null,2)).catch(()=>{});
  await ctx.syncWorkspace(projectDir,project,onLog);
  ctx.invalidate(project,'production');delete project.outputJob;
@@ -880,7 +893,7 @@ export async function runCreativeStage(ctx:any,project:any,job:any,projectDir:st
    if(wasPlanApproved&&project.revisions?.production&&(artifactInfo.artifact.renderEngine&&stage!=='plan')){
     // Existing work modified via conversation: update the active work revision.
     const activeStage=project.revisions.production?'production':project.revisions.storyboard?'storyboard':'plan';
-    if(activeStage==='production'||activeStage==='storyboard'){ctx.invalidate(project,activeStage);await ensureReviewable({ctx,project,cwd,projectDir,job,stage:activeStage,artifactInfo,prepared,onLog});await saveWorkRevision({ctx,project,cwd,projectDir,job,stage:activeStage,artifactInfo,prepared,onLog,sceneId:job.sceneId})}
+    if(activeStage==='production'||activeStage==='storyboard'){if(recipeApplies(project))await enforceRecipeSelfCheck({ctx,project,prepared,job,stage:activeStage,cwd,artifactInfo});ctx.invalidate(project,activeStage);await ensureReviewable({ctx,project,cwd,projectDir,job,stage:activeStage,artifactInfo,prepared,onLog});await saveWorkRevision({ctx,project,cwd,projectDir,job,stage:activeStage,artifactInfo,prepared,onLog,sceneId:job.sceneId})}
     else{const planRaw=await readOptionalPlan(cwd);if(planRaw)await savePlanRevision({ctx,project,cwd,projectDir,job,plan:validateCreativePlan(planRaw),agentResult,prepared,artifactInfo,onLog})}
    }else if(project.revisions?.plan){
     const planRaw=await readOptionalPlan(cwd);
@@ -902,7 +915,8 @@ export async function runCreativeStage(ctx:any,project:any,job:any,projectDir:st
   job.status='completed';
   return false;
  }else if(stage==='audio-review'){
-  const runAgentRound=async(promptText:string,roundCtx:any)=>executeCreativeAgent({ctx:roundCtx,project,job,cwd,prompt:promptText,fallbackPrompt:async()=>promptText,readDirs,onLog,phaseLabel:'音频复核'});
+  job.recipeAudioBeforeDigest=recipeApplies(project)?await studioSourceDigest(cwd):'';
+  const runAgentRound=async(promptText:string,roundCtx:any)=>executeCreativeAgent({ctx,roundCtx,project,job,cwd,prompt:promptText,fallbackPrompt:async()=>promptText,readDirs,onLog,phaseLabel:'音频复核'});
   await finalizeUnifiedAudioReview({ctx,project,cwd,projectDir,job,prepared,onLog,runAgentRound});
   return false;
  }else{

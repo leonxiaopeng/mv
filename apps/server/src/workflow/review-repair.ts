@@ -1,4 +1,6 @@
 import {executeCreativeRevision,collectArtifact} from './creative-stage.ts';
+import {recipeApplies} from './recipe.ts';
+import {enforceRecipeSelfCheck,markRecipeNode} from './recipe-runtime.ts';
 import {assertProductionGate} from './production.ts';
 import {sceneContentHashes,changedMaterialScenes} from '../artifacts/nmt-cache.ts';
 import {previewMatchesManifest} from '../artifacts/live-preview.ts';
@@ -148,6 +150,7 @@ ${priorArtifact.nmt?'现有作品是 NMT：保留真实入口索引，按本轮�
   note.log.push({at:renderStartAt,stage:'重渲中',owner:agentLabel});
   ctx.store.save(project);
   const collected=await collectArtifact({ctx,project,cwd,job});
+  if(recipeApplies(project))await enforceRecipeSelfCheck({ctx,project,prepared:collected.prepared,job,stage:'production',cwd,artifactInfo:collected});
   const {manifest,artifact,quality}=collected;
   collected.prepared.primarySkill?.validateOutput?.(artifact,stage);
   // The repair Agent follows the Skill and the user's note. Structural side
@@ -261,5 +264,6 @@ ${priorArtifact.nmt?'现有作品是 NMT：保留真实入口索引，按本轮�
   if(stage==='storyboard'){ctx.openCheckpoint(project,'storyboard');setState(project,'PRODUCTION',x=>ctx.store.save(x))}
   else{ctx.openCheckpoint(project,'delivery');setState(project,'DELIVERY_REVIEW',x=>ctx.store.save(x))}
   await ctx.syncWorkspace(projectDir,project,onLog);
+  if(job.recipe?.steps?.length){markRecipeNode(ctx,job,'code','done','返修产物已收集');markRecipeNode(ctx,job,'render','done','受影响镜头已重渲');markRecipeNode(ctx,job,'review','done','返修版本已记录');markRecipeNode(ctx,job,'deliver','done','等待人工复核')}
   job.reviewResult={noteId:note.id,sceneId:scene.id,versionId,clipFile:clipRelative,revisionJobId:newJobId,agent:reviewAgentId};
 }

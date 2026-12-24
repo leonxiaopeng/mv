@@ -15,6 +15,7 @@ const CONTEXT_DIR='skills_producer/context';
 export function isExcludedFromDigest(relativePath:string){
  const rel=String(relativePath||'').replace(/\\/g,'/').replace(/^\.\//,'');
  if(rel===CONTEXT_DIR||rel.startsWith(CONTEXT_DIR+'/'))return true;
+ if(rel==='audio'||rel.startsWith('audio/'))return true;
  return rel.split('/').some(segment=>STUDIO_EXCLUDED_DIRS.includes(segment));
 }
 

@@ -270,9 +270,10 @@ a{color:#8eb4ff;text-decoration-color:rgba(142,180,255,.35);text-underline-offse
 .progress-step.active .progress-dot{border-color:rgba(91,140,255,.7);background:linear-gradient(135deg,#5b8cff,#3f6fe0);color:#fff;animation:dot-pulse 1.8s ease-in-out infinite}
 .progress-step.active strong{color:#eaf1ff}
 .progress-step.active small{color:#a9bbdc}
-.progress-step.error{border-color:rgba(255,127,120,.5);background:rgba(255,127,120,.09)}
-.progress-step.error .progress-dot{border-color:rgba(255,127,120,.65);background:rgba(255,127,120,.16);color:#ffaaa5}
-.progress-step.error strong{color:#ffd0cd}
+.progress-step.is-error{border-color:rgba(255,127,120,.5);background:linear-gradient(135deg,rgba(255,127,120,.13),rgba(255,127,120,.055));box-shadow:0 0 0 1px rgba(255,127,120,.14),0 8px 24px rgba(150,45,45,.2)}
+.progress-step.is-error .progress-dot{border-color:rgba(255,127,120,.7);background:rgba(255,127,120,.18);color:#ffb4af;font-weight:700;box-shadow:0 0 0 3px rgba(255,127,120,.1)}
+.progress-step.is-error strong{color:#ffd6d3}
+.progress-step.is-error small{color:#e0b1ad}
 .progress-step.pending{opacity:.62}
 .progress-footnote{margin:2px 0 0;font-size:11px}
 

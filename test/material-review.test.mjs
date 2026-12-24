@@ -36,11 +36,14 @@ test('素材创作成片审核：审片意见走单镜 review-repair，保留方
    await writeFile(path.join(cwd,'studio-artifacts.json'),JSON.stringify({engine:'nmt',storyboard:'storyboard.json',nmt:nmt()}));
    await writeFile(path.join(cwd,'draft-issues.json'),JSON.stringify({issues:[]}));
    await writeRecipeCheckReport(cwd);
+  }else if(task.stage==='production'){
+   await writeRecipeCheckReport(cwd);
   }else if(task.stage==='review-repair'){
    // 修复只改 s2 页面，并留下备份供版本记录
    const file=path.join(cwd,'s2.html');
    await writeFile(file+'.bak-'+task.note.id,await readFile(file));
    await writeFile(file,html('B2'));
+   await writeRecipeCheckReport(cwd);
    onLog?.('[review] 已修改镜头 s2\n');
   }
   return {workDir:cwd,summary:'done'};

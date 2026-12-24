@@ -55,7 +55,7 @@ export function explicitPlanApproval(interaction:any):boolean{
 
 export async function enforceRecipePlanGate({ctx,project,job,cwd,agentResult,retry}:{ctx:any;project:any;job:any;cwd:string;agentResult:any;retry:(reason:string)=>Promise<any>}):Promise<{ok:boolean;file?:string}>{
  if(!recipeApplies(project))return {ok:true};
- if(!['plan','plan-update','draft-update'].includes(String(job.stage)))return {ok:true};
+ if(String(job.stage)!=='plan'||['revision','conversation'].includes(String(job.intent)))return {ok:true};
  if(agentResult?.interaction&&!explicitPlanApproval(agentResult.interaction))return {ok:true};
  const scriptFirst=isScriptFirstProject(project);
  const evaluate=()=>planOutputFresh({cwd,baseline:job.recipeBaseline?.plan??'',explicitApproval:explicitPlanApproval(agentResult?.interaction),scriptFirst});
@@ -106,4 +106,8 @@ export async function enforceRecipeSelfCheck({ctx,project,prepared,job,stage,cwd
  if(artifactInfo?.quality)artifactInfo.quality.checkReport={reportPath:CHECK_REPORT_REL,sourceDigest:report.sourceDigest,ok:true,errorCount:0,warningCount:report.items.filter(item=>item.severity==='warning').length};
  markRecipeNode(ctx,job,'self-check','done','自查通过',CHECK_REPORT_REL);
  return report;
+}
+
+export function recipeCheckRequiredForAudio({project,beforeDigest,afterDigest}:{project:any;beforeDigest:string;afterDigest:string}):boolean{
+ return recipeApplies(project)&&beforeDigest!==afterDigest;
 }

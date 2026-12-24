@@ -101,9 +101,9 @@ export function ProjectProgress({project:p}:{project:any}){
   </div>
   <ol className="progress-steps">
    {steps.map((step,index)=>{
-    const state=step.check?'done':index===activeIndex?(failed?'error':'active'):'pending';
-    return <li key={step.title} className={`progress-step ${state}`}>
-     <span className="progress-dot" aria-hidden="true">{state==='done'?'✓':state==='error'?'!':index+1}</span>
+    const state=step.check?'done':index===activeIndex?(failed?'is-error':'active'):'pending';
+    return <li key={`${index}-${step.title}`} className={`progress-step ${state}`}>
+     <span className="progress-dot" aria-hidden="true">{state==='done'?'✓':state==='is-error'?'!':index+1}</span>
      <div><strong>{step.title}</strong><small>{step.hint}</small></div>
     </li>;
    })}

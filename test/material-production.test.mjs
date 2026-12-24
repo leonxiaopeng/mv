@@ -191,6 +191,7 @@ test('素材创作音频校准：Agent 改动画面后平台重新合成并再�
   if(round===1){
    // 第一轮改动镜头入口，触发重新合成与混音
    await writeFile(path.join(cwd,'s1.html'),html()+'<!-- tuned -->');
+   await writeRecipeCheckReport(cwd);
   }
   await mkdir(path.join(cwd,'audio'),{recursive:true});
   await writeFile(path.join(cwd,'audio','sound-review.json'),JSON.stringify({tool:'earshot',reviewedFile:task.mixManifest.file,reviewedSha256:task.mixManifest.sha256,overall:'passed',summary:'通过',tools:['earshot']},null,2));

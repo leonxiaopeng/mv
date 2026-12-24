@@ -20,6 +20,7 @@ import {materialReferenceNote} from '../breakdown/study.ts';
 import {styleLibraryNote} from '../styles/library.ts';
 import {interactionProtocol} from '../skills/shared-tools.ts';
 import {hasRecordedNarration} from './script.ts';
+import {recipeApplies,buildRecipeBrief,buildStudioCheckInput} from './recipe.ts';
 
 
 // Single context preparation shared by every creative entry (plan, production,
@@ -111,7 +112,16 @@ export async function prepareCreativeContext({ctx,project,job,cwd,onLog=()=>{}}:
  if(decisions.length)await writeChanged(contextPath(cwd,'user-decisions.json'),JSON.stringify(decisions,null,2));
  const supplies=Array.isArray(project.assetSupplies)?project.assetSupplies:[];
  if(supplies.length)await writeChanged(contextPath(cwd,'content-facts.json'),JSON.stringify(supplies.map((item:any)=>({id:item.id,needId:item.needId,needDescription:item.needDescription,scenes:item.scenes||[],text:item.text||'',urls:item.urls||[],note:item.note||'',at:item.at})),null,2)).catch(()=>{});
- return {config,agent,primarySkill,secondarySkills,skillIds,soundDirs,styleContext,motionLibrary,motionRoot,skillManifest,reference,caseReferences,libraryIndex,hasSfxSource};
+ let recipe:any=null;
+ if(recipeApplies(project)){
+  recipe={briefFile:'skills_producer/context/BRIEF.md',checkInput:'skills_producer/context/check-input.json',studioCli:'skills_producer/context/studio.mjs'};
+  const checkStage=['plan','keyframes','production'].includes(job.stage)?job.stage:(['plan-update','draft-update'].includes(job.stage)?'plan':'production');
+  await writeChanged(contextPath(cwd,'BRIEF.md'),buildRecipeBrief(project,{skillManifest,motionLibrary,styleContext}));
+  await writeChanged(contextPath(cwd,'check-input.json'),JSON.stringify(buildStudioCheckInput(project,{motionLibrary},checkStage),null,2));
+  const launcher='#!/usr/bin/env node\nimport {main} from '+JSON.stringify(new URL('../../../../packages/shared/src/studio-check.ts',import.meta.url).href)+';\nprocess.exitCode = await main(process.argv.slice(2), process.cwd());\n';
+  await writeChanged(contextPath(cwd,'studio.mjs'),launcher);
+ }
+ return {config,agent,primarySkill,secondarySkills,skillIds,soundDirs,styleContext,motionLibrary,motionRoot,skillManifest,reference,caseReferences,libraryIndex,hasSfxSource,...(recipe?{recipe}:{})};
 }
 
 /** Build the persisted task.json + prompt facts. The prompt is short and only
@@ -160,6 +170,7 @@ export async function writeTaskContext({ctx,project,job,cwd,prepared,extra={},in
   mixManifest:job.mixManifest||null,
   reviewNote:extra.note||null, note:extra.note||null,
   workbench:extra.workbench||null,
+  ...(prepared.recipe?{briefFile:prepared.recipe.briefFile,tools:{studio:prepared.recipe.studioCli,checkInput:prepared.recipe.checkInput,checkReport:'skills_producer/context/check-report.json'}}:{}),
  };
  const contextFile='skills_producer/context/task.json';
  await writeFile(contextPath(cwd,'task.json'),JSON.stringify({...task,assets:undefined,conversation:undefined,answeredInteractions:undefined,note:undefined,assetManifest:undefined,assetManifestFile:'skills_producer/context/asset-manifest.json',resourcePaths:contextResources(project,cwd,prepared),approvedStoryboard:undefined,script:undefined,approvedPlan:project.revisions?.plan?.plan?'skills_producer/context/approved-plan.json':null,approvedStoryboardFile:board?'skills_producer/context/approved-storyboard.json':null,scriptFile:project.script?'creative-script.json':null,contextFile},null,2));
@@ -173,6 +184,7 @@ function contextResources(project:any,cwd:string,prepared:any){
   ...(project.assetSupplies?.length?['content-facts.json']:[]),
   ...(prepared.hasSfxSource?['sfx-source.py']:[]),
   ...(project.template?.style&&prepared.styleContext?['style']:[]),
+  ...(prepared.recipe?['BRIEF.md','check-input.json','studio.mjs']:[]),
   ...(project.referenceSource&&prepared.reference?['reference']:[]),
   ...(hasReferenceBreakdown(project.referenceBreakdown)?['reference-breakdown']:[])];
  return ['public/assets/',...files.filter(name=>existsSync(contextPath(cwd,name))).map(name=>'skills_producer/context/'+name),...(prepared.libraryIndex?[prepared.libraryIndex]:[])];
@@ -199,13 +211,17 @@ export async function buildCreativePrompt({project,job,prepared,task,contextFile
  const skills=task.skillManifest||prepared.skillManifest||[];
  const skillEntries=skills.filter((skill:any)=>skill.root).map((skill:any)=>path.join(skill.root,'SKILL.md'));
  const paragraph=task.targetParagraph||task.scriptParagraph;
+ const recipe=recipeApplies(project);
+ const briefNote=recipe?'先读任务单 skills_producer/context/BRIEF.md：它列出任务、素材、风格、工具与节点产出要求。':'';
  const intro=resumable
   ? '继续当前项目会话，沿用已读规范和已确认决定，只处理本轮新增要求。'
   : skillEntries.length
-   ? 'Skill 入口：'+skillEntries.join('、')+'。按所选 Skill 的原生方法、工具、目录与验收规则推进。'
-   : '按用户需求自主选择创作方法。';
+   ? 'Skill 入口：'+skillEntries.join('、')+'。按所选 Skill 的原生方法、工具、目录与验收规则推进。'+(briefNote?'\n'+briefNote:'')
+   : (briefNote||'按用户需求自主选择创作方法。');
  return [
   intro,
+  recipe&&['plan','plan-update','draft-update'].includes(String(task.stage))?'本轮要交出可审核方案：写入通过校验的 creative-plan.json（脚本先行的项目写 creative-script.json 并符合脚本校验）；只回复摘要不算方案。需要报告进度时用 node skills_producer/context/studio.mjs progress <节点> [说明]。':'',
+  recipe&&['production','keyframes','review-repair','editor-apply','audio-review','conversation'].includes(String(task.stage))?'作品要有可识别的真实入口（如 studio-artifacts.json 指向的真实文件）。完成后运行 node skills_producer/context/studio.mjs check，修到 0 error 并保留 check-report.json；不要代替平台渲染、导出或调整审批。需要报告进度时用 node skills_producer/context/studio.mjs progress <节点> [说明]。':'',
   isScriptFirstProject(project)&&task.stage==='plan'?'自由创作先讨论导演脚本，按需要分析素材、整理口播与逐字稿。可在脚本中记录段落、口播、visualAction（画面动作）、rhythm（节奏）。已有录音/字幕保留来源与真实时间；转录工具不可用时说明缺口，不能把拟写口播称为逐字稿。脚本由用户确认后才进入关键帧。':'',
   isScriptFirstProject(project)&&task.stage==='keyframes'?'本轮生成供用户确认的关键帧，选择代表画面和来源，登记 keyframes.json 的 frames 数组（path、sceneId、label、source），也可沿用分镜中的 keyframes 字段；不要求视频工程。等待用户确认画面后才制作整片。':'',
   '当前授权：'+(scopes[task.stage==='keyframes'?'keyframes':intent]||'按用户要求继续当前工作。'),

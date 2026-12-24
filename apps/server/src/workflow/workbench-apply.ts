@@ -1,4 +1,6 @@
 import {executeCreativeRevision,collectArtifact,ensureReviewable,saveWorkRevision} from './creative-stage.ts';
+import {recipeApplies} from './recipe.ts';
+import {enforceRecipeSelfCheck,markRecipeNode} from './recipe-runtime.ts';
 import {assertProductionGate} from './production.ts';
 import {randomUUID} from 'node:crypto';
 import {writeFile} from 'node:fs/promises';
@@ -68,6 +70,8 @@ export async function runWorkbenchApply(ctx:any, project:any,job:any,projectDir:
   if(outcome?.interaction){ctx.pauseForInteraction(project,job,outcome.interaction,outcome.sessionId);return}
   if(outcome?.summary)ctx.store.message({id:randomUUID(),projectId:project.id,taskId:job.id,role:'agent',text:outcome.summary,createdAt:new Date().toISOString()});
   const artifactInfo=await collectArtifact({ctx,project,cwd,job});
+  if(recipeApplies(project))await enforceRecipeSelfCheck({ctx,project,prepared:artifactInfo.prepared,job,stage:'production',cwd,artifactInfo});
+  if(job.recipe?.steps?.length)markRecipeNode(ctx,job,'code','done','工作台修改已应用');
   artifactInfo.prepared.primarySkill?.validateOutput?.(artifactInfo.artifact,'production');
   const args={ctx,project,job,projectDir,cwd,stage:'production',artifactInfo,onLog};
   await ensureReviewable(args);

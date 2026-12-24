@@ -39,6 +39,8 @@ async function setup(t){
    await writeFile(path.join(cwd,'studio-artifacts.json'),JSON.stringify({engine:'nmt',storyboard:'storyboard.json',nmt:nmt()}));
    await writeFile(path.join(cwd,'draft-issues.json'),JSON.stringify({issues:[]}));
    await writeRecipeCheckReport(cwd);
+  }else if(task.stage==='production'){
+   await writeRecipeCheckReport(cwd);
   }else if(task.intent==='revision'||task.intent==='conversation'){
    const target=(task.scriptParagraph?.sceneId||task.feedback?.[0]?.sceneId||(task.conversation?.at(-1)?.text?.includes('第二镜')?'s2':'s1'));
    if(target==='s1')await writeFile(path.join(cwd,'s1.html'),html('#22aa55'));

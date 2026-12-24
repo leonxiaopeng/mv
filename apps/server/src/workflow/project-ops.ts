@@ -12,6 +12,7 @@ import {assert,hash,aspectRatio,normalizeAgentEffort} from '../../../../packages
 import {setState,statusForStage} from './transitions.ts';
 import {projectDirectoryName} from '../artifacts/workspace.ts';
 import {assertPreset} from '../skills/presets.ts';
+import {recipeMarkerFor} from './recipe.ts';
 import {hasReferenceBreakdown} from '../breakdown/reference.ts';
 import {referenceStyleFromImage} from '../artifacts/style-options.ts';
 import {invalidateApprovals,checkpointIdFor} from './domain.ts';
@@ -178,6 +179,7 @@ export function create(ctx:any, input){
   const artifactId=input.config?.creation?.artifact||stageArtifact;
   assert(ctx.artifacts[artifactId],'未知产物适配器：'+artifactId);
   for(const id of skillIds)assert(ctx.skills?.[id],'Unknown selected Skill or not installed: '+id);
+  const recipeMarker=recipeMarkerFor({presetId,hasCreationConfig:Boolean(input.config?.creation),skillIds});
   // New projects persist one effective creation config; per-stage entries are
   // still filled for legacy readers/old jobs. Stage-specific overrides from an
   // explicit legacy input are preserved as-is.
@@ -255,7 +257,7 @@ export function create(ctx:any, input){
   }
   return ctx.store.save({
    id,title:input.title,brief:input.brief,
-   aspect,preset:presetId,flow,
+   aspect,preset:presetId,flow,...(recipeMarker?{recipe:recipeMarker}:{}),
    // The Skill's creative mode (e.g. Shotcraft: template / free / guided). The
    // platform maps its review gates onto the chosen mode; unsupported modes are
    // rejected instead of being silently downgraded.
