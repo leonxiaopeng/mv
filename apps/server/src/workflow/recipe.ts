@@ -1,0 +1,195 @@
+// 内置创作流程（自由创作 / 素材创作）的节点模型、任务单与方案新鲜度判定。
+// 只描述平台契约：不执行 Agent、不写文件以外的状态；运行时接线在 recipe-runtime.ts。
+import {createHash} from 'node:crypto';
+import {readFile} from 'node:fs/promises';
+import path from 'node:path';
+import {validateCreativePlan,validateScript} from '../../../../packages/shared/src/contracts.ts';
+import {isScriptFirstProject} from '../../../../packages/shared/src/review.ts';
+import type {StudioCheckInput} from '../../../../packages/shared/src/studio-check.ts';
+
+export const RECIPE_ID='builtin-nodes';
+export type RecipeNodeId='read-style'|'read-input'|'plan'|'keyframes'|'code'|'self-check'|'render'|'review'|'deliver';
+export type RecipeNodeState='waiting'|'running'|'done'|'skipped'|'failed';
+export type RecipeNode={id:RecipeNodeId;label:string;strength:'soft'|'hard'|'platform';state:RecipeNodeState;startedAt?:string;endedAt?:string;detail?:string;evidence?:string};
+export type JobRecipe={id:typeof RECIPE_ID;steps:RecipeNode[]};
+
+const labels:Record<RecipeNodeId,string>={'read-style':'读风格','read-input':'看素材',plan:'定方案',keyframes:'确认关键帧',code:'写作品','self-check':'自查',render:'渲染',review:'检查成片',deliver:'交付'};
+const strengths:Record<RecipeNodeId,'soft'|'hard'|'platform'>={
+ 'read-style':'soft','read-input':'soft',plan:'hard',keyframes:'hard',code:'hard','self-check':'hard',render:'platform',review:'platform',deliver:'platform',
+};
+const STAGE_NODES:Record<string,RecipeNodeId[]>={
+ plan:['read-style','read-input','plan'],
+ 'plan-update':['read-style','read-input','plan'],
+ 'draft-update':['read-style','read-input','plan'],
+ keyframes:['read-input','keyframes'],
+ production:['read-style','read-input','code','self-check','render','review','deliver'],
+ 'review-repair':['code','self-check','render','review','deliver'],
+ 'editor-apply':['code','self-check','render','review','deliver'],
+ 'audio-review':['code','self-check','render','review','deliver'],
+ conversation:[],
+};
+
+export function recipeApplies(project:any):boolean{
+ if(!project||project.recipe!==RECIPE_ID)return false;
+ const skills=project.config?.creation?.skillIds;
+ if(Array.isArray(skills)&&skills.length)return false;
+ if(project.preset==='chaipian-remake')return true;
+ if((project.preset==='custom'||!project.preset)&&project.config?.creation)return true;
+ return false;
+}
+
+export function recipeMarkerFor(input:{presetId:string;hasCreationConfig:boolean;skillIds:string[]}):string|null{
+ if(input.skillIds?.length)return null;
+ if(input.presetId==='chaipian-remake')return RECIPE_ID;
+ if(input.presetId==='custom'&&input.hasCreationConfig)return RECIPE_ID;
+ return null;
+}
+
+export function recipeStepsForStage(stage:string):RecipeNode[]{
+ return (STAGE_NODES[stage]||[]).map(id=>({id,label:labels[id],strength:strengths[id],state:'waiting'}));
+}
+
+export function initRecipeJob(job:any,stage:string):void{
+ job.recipe={id:RECIPE_ID,steps:recipeStepsForStage(stage)} satisfies JobRecipe;
+}
+
+export function advanceRecipeStep(job:any,id:RecipeNodeId,state:RecipeNodeState,at:string,detail?:string,evidence?:string):void{
+ const steps=job?.recipe?.steps as RecipeNode[]|undefined;
+ if(!steps)return;
+ const index=steps.findIndex(step=>step.id===id);
+ if(index<0)return;
+ const node=steps[index];
+ if(node.state==='done'&&state!=='done'){
+  if(detail!==undefined)node.detail=detail;
+  if(evidence!==undefined)node.evidence=evidence;
+  return;
+ }
+ for(let i=0;i<index;i++){
+  const earlier=steps[i];
+  if(earlier.state==='waiting'&&earlier.strength==='soft'){earlier.state='skipped';earlier.detail='未单独执行'}
+ }
+ node.state=state;
+ if(detail!==undefined)node.detail=detail;
+ if(evidence!==undefined)node.evidence=evidence;
+ if(state==='running'&&!node.startedAt)node.startedAt=at;
+ if(state==='done'||state==='skipped'||state==='failed')node.endedAt=at;
+}
+
+export function finishRecipeJob(job:any,at:string):void{
+ const steps=job?.recipe?.steps as RecipeNode[]|undefined;
+ if(!steps)return;
+ for(const step of steps)if(step.state==='waiting'){step.state='skipped';step.detail='未执行';step.endedAt=at}
+}
+
+export function failRecipeJob(job:any,error:string,at:string):void{
+ const steps=job?.recipe?.steps as RecipeNode[]|undefined;
+ if(!steps)return;
+ for(const step of steps){
+  if(step.state==='running'){step.state='failed';step.detail=error;step.endedAt=at}
+  else if(step.state==='waiting'){step.state='skipped';step.detail='任务失败未执行';step.endedAt=at}
+ }
+}
+
+const sha256=(value:string|Buffer)=>createHash('sha256').update(value).digest('hex');
+const PLAN_FILES=['creative-plan.json','plan.json','skills_producer/context/creative-plan.json'];
+const SCRIPT_FILE='creative-script.json';
+
+/** Digest of the plan/script files present at job start. Changed digest means
+ *  this job rewrote something; empty string means there was no plan file. */
+export async function planBaselineDigest(cwd:string):Promise<string>{
+ const parts:string[]=[];
+ for(const name of [...PLAN_FILES,SCRIPT_FILE]){
+  try{const text=await readFile(path.join(cwd,...name.split('/')),'utf8');parts.push(`${name}\0${sha256(text)}`)}catch{}
+ }
+ return parts.length?sha256(parts.join('\n')):'';
+}
+
+export async function planOutputFresh({cwd,baseline,explicitApproval,scriptFirst}:{cwd:string;baseline?:string;explicitApproval:boolean;scriptFirst:boolean}):Promise<{ok:boolean;file?:string;reason?:string}>{
+ if(scriptFirst){
+  let text:string;
+  try{text=await readFile(path.join(cwd,SCRIPT_FILE),'utf8')}catch{return {ok:false,reason:'missing'}}
+  let parsed:any;
+  try{parsed=JSON.parse(text);validateScript(parsed)}catch{return {ok:false,reason:'invalid'}}
+  const changed=(await planBaselineDigest(cwd))!==(baseline??'');
+  if(!changed&&!explicitApproval)return {ok:false,reason:'unchanged'};
+  return {ok:true,file:SCRIPT_FILE,...(changed?{}:{reason:'explicit-approval'})};
+ }
+ for(const name of PLAN_FILES){
+  let text:string;
+  try{text=await readFile(path.join(cwd,...name.split('/')),'utf8')}catch{continue}
+  let parsed:any;
+  try{parsed=JSON.parse(text);validateCreativePlan(parsed)}catch{return {ok:false,reason:'invalid'}}
+  const changed=(await planBaselineDigest(cwd))!==(baseline??'');
+  if(!changed&&!explicitApproval)return {ok:false,reason:'unchanged'};
+  return {ok:true,file:name,...(changed?{}:{reason:'explicit-approval'})};
+ }
+ return {ok:false,reason:'missing'};
+}
+
+export function buildStudioCheckInput(project:any,prepared:any,stage:string):StudioCheckInput{
+ const cards=Array.isArray(prepared?.motionLibrary?.cards)?prepared.motionLibrary.cards:[];
+ return {
+  stage,
+  aspect:project?.aspect||'16:9',
+  scriptFirst:isScriptFirstProject(project),
+  motionCardIds:cards.map((card:any)=>String(card?.id)).filter(Boolean),
+  assetPaths:(project?.assets||[]).map((asset:any)=>String(asset?.relativePath||'')).filter(Boolean),
+ };
+}
+
+const frameSize=(aspect:string)=>aspect==='9:16'?{width:1080,height:1920}:aspect==='1:1'?{width:1080,height:1080}:{width:1920,height:1080};
+
+export function buildRecipeBrief(project:any,prepared:any):string{
+ const aspect=project?.aspect||'16:9';
+ const {width,height}=frameSize(aspect);
+ const free=(project?.preset==='custom'||!project?.preset);
+ const lines:string[]=[
+  `# ${project?.title||'未命名项目'} · 制作任务单`,
+  '',
+  `- 模式：${free?'自由创作':'素材创作'}`,
+  `- 创作要求：${String(project?.brief||'').trim()||'（未填写）'}`,
+  `- 画幅：${aspect}（${width}×${height}），帧率 30`,
+  '- 时长：按内容定（由方案记录并说明）；用户的创作要求里写了时长时以用户要求为准',
+ ];
+ const style=project?.template?.style;
+ if(style){
+  const styleDir=prepared?.styleContext?.dir||'skills_producer/context/style';
+  lines.push(`- 风格：${[style.nameCn,style.name,style.category].filter(Boolean).join(' · ')||'已选择风格'}；风格摘要规则在 ${styleDir}（不复制原 STYLE.md，按摘要与已有 styleGuidance 参考）`);
+ }else lines.push('- 风格：未指定风格（不用风格），按用户要求与素材设计');
+ lines.push('', '## 素材（只读，位于 public/assets/）', '');
+ const manifestAssets=Array.isArray(project?.assetManifest?.assets)?project.assetManifest.assets:[];
+ const listed=(project?.assets||[]).map((asset:any)=>asset.relativePath).filter(Boolean);
+ const assetRows=manifestAssets.length?manifestAssets:(listed.map((relativePath:string)=>({relativePath})));
+ if(!assetRows.length)lines.push('- 没有用户素材');
+ for(const asset of assetRows){
+  const parts=[asset.kind||asset.type||''];
+  if(Number.isFinite(Number(asset.duration)))parts.push(`时长 ${asset.duration} 秒`);
+  if(asset.width&&asset.height)parts.push(`${asset.width}×${asset.height}`);
+  if(asset.fps)parts.push(`${asset.fps} fps`);
+  if(asset.hasAudio!==undefined)parts.push(asset.hasAudio?'有音轨':'无音轨');
+  if(asset.source)parts.push(`来源 ${asset.source}`);
+  if(asset.license?.status)parts.push(`授权 ${asset.license.status}${asset.license.note?`（${asset.license.note}）`:''}`);
+  lines.push(`- ${asset.relativePath}${parts.filter(Boolean).length?'：'+parts.filter(Boolean).join('，'):''}`);
+ }
+ const paragraphs=Array.isArray(project?.script?.paragraphs)?project.script.paragraphs:[];
+ const narrated=paragraphs.filter((item:any)=>String(item?.narration||'').trim());
+ if(narrated.length){
+  lines.push('', '## 已有口播 / 字幕', '', '- 以下内容来自已有录音或字幕：真实时间保持原文，不得把拟写口播称为逐字稿。');
+  for(const item of narrated.slice(0,6))lines.push(`- ${item.startSeconds??'?'}–${item.endSeconds??'?'} 秒：${String(item.narration).replace(/\s+/g,' ').slice(0,80)}`);
+ }
+ if(project?.referenceBreakdown||project?.referenceSource)lines.push('', '## 参考材料', '', '- 参考材料只借鉴做法与节奏，不进入成片。');
+ const skills=(prepared?.skillManifest||[]).filter((skill:any)=>skill?.root);
+ if(skills.length)lines.push('', '## 外部 Skill 入口', '', ...skills.map((skill:any)=>`- ${path.join(skill.root,'SKILL.md')}`));
+ const cards=Array.isArray(prepared?.motionLibrary?.cards)?prepared.motionLibrary.cards:[];
+ lines.push('', '## 平台工具', '',
+  '- 报告进度：`node skills_producer/context/studio.mjs progress <节点> [说明]`（写入 progress.json，仅记录当前任务进度）',
+  '- 自查：`node skills_producer/context/studio.mjs check`（读取 check-input.json，写入 check-report.json；检查项目入口、索引路径、timeline/storyboard 结构、未知动效组件/卡片、缺素材、字幕时间等）',
+  '- check-input.json 是平台写好的检查输入快照；check-report.json 的 sourceDigest 必须对应当前工程（平台会用同一实现复跑，摘要不含 skills_producer/context/ 等平台目录）',
+  `- 可用动效卡 ID：${cards.length?cards.map((card:any)=>card?.id).filter(Boolean).join('、'):'无（仅使用共享时间轴已注册组件）'}`);
+ lines.push('', '## 节点与产出要求', '',
+  '- 方案：写出通过校验的 creative-plan.json（脚本先行项目写 creative-script.json），只回复摘要不算方案。',
+  '- 作品：登记可识别的真实入口（如 studio-artifacts.json 指向的真实文件，或可自动发现的 storyboard.json / timeline.json / 原生工程）。',
+  '- 自查：完成作品后运行 `studio.mjs check`，修到 0 error 并保留 check-report.json；不代替平台渲染或导出。',
+  '- 审批由用户完成；平台会写 agent 总结消息，不新增 REPORT.md。');
+ return lines.join('\n')+'\n';
+}
