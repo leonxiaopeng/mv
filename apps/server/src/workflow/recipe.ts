@@ -33,15 +33,12 @@ export function recipeApplies(project:any):boolean{
  if(!project||project.recipe!==RECIPE_ID)return false;
  const skills=project.config?.creation?.skillIds;
  if(Array.isArray(skills)&&skills.length)return false;
- if(project.preset==='chaipian-remake')return true;
- if((project.preset==='custom'||!project.preset)&&project.config?.creation)return true;
- return false;
+ return project.preset==='chaipian-remake';
 }
 
 export function recipeMarkerFor(input:{presetId:string;hasCreationConfig:boolean;skillIds:string[]}):string|null{
  if(input.skillIds?.length)return null;
  if(input.presetId==='chaipian-remake')return RECIPE_ID;
- if(input.presetId==='custom'&&input.hasCreationConfig)return RECIPE_ID;
  return null;
 }
 

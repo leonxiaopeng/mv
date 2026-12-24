@@ -6,13 +6,13 @@ import {RECIPE_ID,recipeApplies,recipeMarkerFor,recipeStepsForStage,initRecipeJo
 const ids=job=>job.recipe.steps.map(s=>`${s.id}:${s.state}`);
 
 test('适用判定与冻结标记',()=>{
- assert.equal(recipeApplies({preset:'custom',recipe:RECIPE_ID,config:{creation:{skillIds:[]}}}),true);
+ assert.equal(recipeApplies({preset:'custom',recipe:RECIPE_ID,config:{creation:{skillIds:[]}}}),false,'自由创作已并入素材创作，custom 不再走内置 recipe');
  assert.equal(recipeApplies({preset:'chaipian-remake',recipe:RECIPE_ID}),true);
  assert.equal(recipeApplies({preset:'custom',config:{creation:{skillIds:[]}}}),false,'未冻结的项目不生效');
  assert.equal(recipeApplies({preset:'custom',recipe:RECIPE_ID,config:{creation:{skillIds:['video-talkcraft']}}}),false);
  assert.equal(recipeApplies({preset:'chaipian-remake',recipe:RECIPE_ID,config:{creation:{skillIds:['video-talkcraft']}}}),false);
  assert.equal(recipeApplies({preset:'talkcraft-complete',recipe:RECIPE_ID}),false);
- assert.equal(recipeMarkerFor({presetId:'custom',hasCreationConfig:true,skillIds:[]}),RECIPE_ID);
+ assert.equal(recipeMarkerFor({presetId:'custom',hasCreationConfig:true,skillIds:[]}),null);
  assert.equal(recipeMarkerFor({presetId:'custom',hasCreationConfig:true,skillIds:['video-talkcraft']}),null);
  assert.equal(recipeMarkerFor({presetId:'custom',hasCreationConfig:false,skillIds:[]}),null);
  assert.equal(recipeMarkerFor({presetId:'chaipian-remake',hasCreationConfig:false,skillIds:[]}),RECIPE_ID);

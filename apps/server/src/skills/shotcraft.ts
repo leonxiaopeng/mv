@@ -14,7 +14,7 @@ import type {MotionRecipe,SkillRuntimeInfo} from '../../../../packages/shared/sr
 // falling back to another mode.
 export const shotcraftModes=[
  {id:'template',label:'直接使用模板（Ink Press）',supported:true,note:'保持模板镜头结构，逐镜头替换为目标产品的素材与文案'},
- {id:'free',label:'自主自由创作',supported:true,note:'Agent 自主决定方向、分镜与素材，连续推进；用户审核在平台方案/分镜/首镜/成片节点'},
+ {id:'free',label:'自主创作',supported:true,note:'Agent 自主决定方向、分镜与素材，连续推进；用户审核在平台方案/分镜/首镜/成片节点'},
  {id:'guided',label:'共同创作',supported:true,note:'按 Skill 节点逐级确认产品简报、视觉方向、镜头映射与最终分镜；普通决定使用真实用户交互，完整方案和首镜以同版本平台审批记录'},
 ];
 

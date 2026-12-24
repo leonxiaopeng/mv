@@ -151,7 +151,7 @@ export function create(ctx:any, input){
   }
   // Presets are convenience combinations; a project may also run without a
   // Skill at all. Explicit per-stage configs are kept as legacy overrides.
-  const presetId=input.preset||input.config?.preset||(input.config?'custom':ctx.defaults?.preset||'custom');
+  let presetId=input.preset||input.config?.preset||(input.config?'custom':ctx.defaults?.preset||'custom');
   const preset=presetId==='custom'?null:assertPreset(presetId);
   // 「拆片复刻」项目必须绑定一次已完成的拆片：快照在创建时冻结并存进项目，
   // 后续拆片记录被删除或修订也不会偷偷改变已批准的参考。
@@ -179,6 +179,8 @@ export function create(ctx:any, input){
   const artifactId=input.config?.creation?.artifact||stageArtifact;
   assert(ctx.artifacts[artifactId],'未知产物适配器：'+artifactId);
   for(const id of skillIds)assert(ctx.skills?.[id],'Unknown selected Skill or not installed: '+id);
+  // 自由创作入口已取消：未选择外部 Skill 的新项目一律归为「素材创作」。
+  if(presetId==='custom'&&!skillIds.length&&input.config?.creation)presetId='chaipian-remake';
   const recipeMarker=recipeMarkerFor({presetId,hasCreationConfig:Boolean(input.config?.creation),skillIds});
   // New projects persist one effective creation config; per-stage entries are
   // still filled for legacy readers/old jobs. Stage-specific overrides from an

@@ -190,4 +190,4 @@ OpenTake Standard 的写法值得借：填单 → 平台写一页 `BRIEF.md` →
 
 ## 2026-12-24 调整：自由创作并入素材创作
 
-创建页不再提供独立的「自由创作」入口，默认使用「素材创作」。无外部 Skill 的新建项目统一 flow 为 `plan → production`（不再有独立的关键帧确认步骤）；外部 Skill 按其声明流程运行；历史项目继续使用已冻结的 flow（含 `plan → keyframes → production`）。内置 recipe 仍对无 Skill 的 `custom` 与 `chaipian-remake` 生效，两条入口现在走同一套方案→制作→自查/机检→审核→导出链路。
+创建页不再提供独立的「自由创作」入口，默认使用「素材创作」。未选择外部 Skill 的新建项目即使从 API 以 `custom` 创建也会归一为 `chaipian-remake`，统一 flow 为 `plan → production`（不再有独立的关键帧确认步骤）；外部 Skill 按其声明流程运行；历史项目继续使用已冻结的 flow（含 `plan → keyframes → production`）。内置 recipe 只对 `chaipian-remake` 生效，`custom` 仅保留给外部 Skill 组合与历史项目。

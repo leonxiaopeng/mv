@@ -51,7 +51,7 @@ export const presets:Record<string,PresetDefinition>={
     nativeEditor:'preferred',
     flow:['plan','production'],
     styleLibrary:null,
-    guidance:['使用 Shotcraft 的镜头卡与 Ink Press 模板','真实页面截图与素材的缺口如实说明','支持模板、自主自由创作和原生共同创作模式；共同创作按真实用户决策暂停','声音设计可使用 Skill 自带的 Freesound 选材工具（sfx-source.py）与 BGM 卡拍方法','成片审核后可在 Shotcraft 动效工作台手动微调并回传平台重新渲染'],
+    guidance:['使用 Shotcraft 的镜头卡与 Ink Press 模板','真实页面截图与素材的缺口如实说明','支持模板、自主创作和原生共同创作模式；共同创作按真实用户决策暂停','声音设计可使用 Skill 自带的 Freesound 选材工具（sfx-source.py）与 BGM 卡拍方法','成片审核后可在 Shotcraft 动效工作台手动微调并回传平台重新渲染'],
   },
   'table-sop-complete':{
     id:'table-sop-complete',
